@@ -91,12 +91,19 @@ def build_svg(base, lit, rating, digits):
     return svg
 
 
-def render(svg):
+def render(svg, full_size=False):
     im = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).convert('RGBA')
     assert im.size == SRC_SIZE, im.size
     flat = Image.new('RGB', im.size, (255, 255, 255))
     flat.paste(im, mask=im.split()[3])
-    return flat.resize(OUT_SIZE, Image.LANCZOS)
+    return flat if full_size else flat.resize(OUT_SIZE, Image.LANCZOS)
+
+
+def save(im, path, lossless=False):
+    if lossless:
+        im.save(path, 'WEBP', lossless=True, quality=100, method=6, exact=True)
+    else:
+        im.save(path, 'WEBP', quality=100, method=6)
 
 
 def file_name(codes):
@@ -110,6 +117,8 @@ def main():
                     help='Link rating to build (repeatable); default all 1-8')
     ap.add_argument('-o', '--out', default=DEFAULT_OUT, help='output folder (default: %(default)s)')
     ap.add_argument('--font', default=None, help='Link digit font (default: assets/fonts/Link-Scale-*.otf)')
+    ap.add_argument('--lossless', action='store_true',
+                    help='lossless WebP at the full 813x1185 source size (default: lossy q100 at 421x614)')
     args = ap.parse_args()
 
     font = args.font or (sorted(glob.glob(FONT_GLOB)) or [None])[0]
@@ -124,8 +133,8 @@ def main():
         os.makedirs(out_dir, exist_ok=True)
         combos = list(itertools.combinations([c for c, _ in ARROWS], rating))
         for combo in combos:
-            render(build_svg(base, set(combo), rating, digits)).save(
-                os.path.join(out_dir, file_name(combo)), 'WEBP', quality=100, method=6)
+            save(render(build_svg(base, set(combo), rating, digits), full_size=args.lossless),
+                 os.path.join(out_dir, file_name(combo)), lossless=args.lossless)
         print('link-%d: %d files' % (rating, len(combos)))
         total += len(combos)
     print('total: %d files -> %s' % (total, args.out))
