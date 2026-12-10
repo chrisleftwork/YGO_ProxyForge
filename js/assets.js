@@ -15,9 +15,43 @@ const FRAME_FILES = {
   ritual: 'frames/Card-ritual.webp',
   fusion: 'frames/Card-fusion.webp',
   synchro: 'frames/Card-synchro.webp',
+  xyz: 'frames/Card-xyz.webp',
+  token: 'frames/Card-token.webp',
+  'token-no-stats': 'frames/Card-token-no-stats.webp',
+  'dark-synchro': 'frames/Card-dark-synchro.webp',
+  legendary: 'frames/Card-legendary.webp',
+  obelisk: 'frames/Card-obelisk.webp',
+  slifer: 'frames/Card-slifer.webp',
+  ra: 'frames/Card-ra.webp',
+  'pendulum-normal': 'frames/Card-pendulum-normal.webp',
+  'pendulum-effect': 'frames/Card-pendulum-effect.webp',
+  'pendulum-ritual': 'frames/Card-pendulum-ritual.webp',
+  'pendulum-fusion': 'frames/Card-pendulum-fusion.webp',
+  'pendulum-synchro': 'frames/Card-pendulum-synchro.webp',
+  'pendulum-xyz': 'frames/Card-pendulum-xyz.webp',
   spell: 'frames/Card-spell.webp',
   trap: 'frames/Card-trap.webp',
+  'spell-icon': 'frames/Card-spell-icon.webp',
+  'trap-icon': 'frames/Card-trap-icon.webp',
+  skill: 'frames/Card-skill.webp',
 };
+
+// Frames worth warming up at startup; the rest load on first use.
+const PRELOAD_FRAMES = ['normal', 'effect', 'ritual', 'fusion', 'synchro', 'xyz', 'spell', 'trap'];
+
+// Link frames: one file per arrow combination, with the Link Rating printed on it.
+// Codes are listed in this fixed order in the file name, e.g. link-3/Card-link-TL-T-BR.webp
+export const LINK_ARROW_ORDER = ['TL', 'T', 'TR', 'L', 'R', 'BL', 'B', 'BR'];
+
+/**
+ * Returns the asset path of the Link frame for the given arrow codes, or null if none are lit.
+ */
+export function linkFramePath(arrows) {
+  const lit = new Set(arrows || []);
+  const codes = LINK_ARROW_ORDER.filter((c) => lit.has(c));
+  if (codes.length === 0) return null;
+  return `frames/link frames/link-${codes.length}/Card-link-${codes.join('-')}.webp`;
+}
 
 const ATTRIBUTE_FILES = {
   DARK: 'attributes/Dark_cn.webp',
@@ -33,6 +67,7 @@ const ATTRIBUTE_FILES = {
 
 const ICON_FILES = {
   level: 'icons/Level1_Star.png',
+  rank: 'icons/Rank1_Star.png',
   'quick-play': 'icons/Quick-Play.webp',
   continuous: 'icons/Continuous.webp',
   equip: 'icons/Equip.webp',
@@ -52,6 +87,7 @@ const FONT_FILES = {
   YGOEffect: 'fonts/card-effect.ttf',
   YGOLoreItalic: 'fonts/card-lore-italic.ttf',
   YGOEdition: 'fonts/card-edition.ttf',
+  YGOPendulumScale: 'fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf',
 };
 
 const imageCache = new Map();
@@ -94,8 +130,9 @@ function ensureFrameTransparency(img) {
   }
 
   // Restrict flood-fill strictly inside the artwork box bounds so outer frame/Synchro white is untouched
-  const minX = Math.floor(w * 0.08);
-  const maxX = Math.ceil(w * 0.92);
+  // (wide enough for the Pendulum artwork window, which runs almost edge to edge)
+  const minX = Math.floor(w * 0.05);
+  const maxX = Math.ceil(w * 0.95);
   const minY = Math.floor(h * 0.16);
   const maxY = Math.ceil(h * 0.72);
 
@@ -220,12 +257,24 @@ export async function loadArtworkImage(primaryUrl, fallbackUrl = '') {
   return null;
 }
 
-export async function getFrameImage(frameType) {
-  const key = FRAME_FILES[frameType] ? frameType : 'effect';
+/**
+ * Returns the processed frame for a frame type. For 'link', pass the lit arrow codes;
+ * an unknown type, or a Link card with no arrows, falls back to the Effect frame.
+ */
+export async function getFrameImage(frameType, linkArrows = null) {
+  let key = FRAME_FILES[frameType] ? frameType : 'effect';
+  let rel = FRAME_FILES[key];
+  if (frameType === 'link') {
+    const linkRel = linkFramePath(linkArrows);
+    if (linkRel) {
+      key = linkRel;
+      rel = linkRel;
+    }
+  }
   if (processedFrameCache.has(key)) {
     return processedFrameCache.get(key);
   }
-  const url = `${ASSET_BASE_URL}/${FRAME_FILES[key]}`;
+  const url = `${ASSET_BASE_URL}/${encodeURI(rel)}`;
   const img = await loadImageSafe(url);
   if (!img) return null;
   const processed = ensureFrameTransparency(img);
@@ -310,7 +359,7 @@ export async function preloadCoreAssets() {
   await Promise.all([
     ensureFontsLoaded(),
     getEffectLogoImage(),
-    ...Object.keys(FRAME_FILES).map((frameKey) => getFrameImage(frameKey)),
+    ...PRELOAD_FRAMES.map((frameKey) => getFrameImage(frameKey)),
     ...urls.map((url) => loadImageSafe(url)),
   ]);
 }

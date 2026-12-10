@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 
@@ -26,9 +28,38 @@ FRAME_FILES = {
     "ritual": "frames/Card-ritual.webp",
     "fusion": "frames/Card-fusion.webp",
     "synchro": "frames/Card-synchro.webp",
+    "xyz": "frames/Card-xyz.webp",
+    "token": "frames/Card-token.webp",
+    "token-no-stats": "frames/Card-token-no-stats.webp",
+    "dark-synchro": "frames/Card-dark-synchro.webp",
+    "legendary": "frames/Card-legendary.webp",
+    "obelisk": "frames/Card-obelisk.webp",
+    "slifer": "frames/Card-slifer.webp",
+    "ra": "frames/Card-ra.webp",
+    "pendulum-normal": "frames/Card-pendulum-normal.webp",
+    "pendulum-effect": "frames/Card-pendulum-effect.webp",
+    "pendulum-ritual": "frames/Card-pendulum-ritual.webp",
+    "pendulum-fusion": "frames/Card-pendulum-fusion.webp",
+    "pendulum-synchro": "frames/Card-pendulum-synchro.webp",
+    "pendulum-xyz": "frames/Card-pendulum-xyz.webp",
     "spell": "frames/Card-spell.webp",
     "trap": "frames/Card-trap.webp",
+    "spell-icon": "frames/Card-spell-icon.webp",
+    "trap-icon": "frames/Card-trap-icon.webp",
+    "skill": "frames/Card-skill.webp",
 }
+
+# Link frames: one file per arrow combination, Link Rating printed on the frame.
+LINK_ARROW_ORDER = ("TL", "T", "TR", "L", "R", "BL", "B", "BR")
+
+
+def link_frame_path(arrows) -> str | None:
+    """Asset path of the Link frame for the lit arrow codes, or None if none are lit."""
+    lit = set(arrows or ())
+    codes = [c for c in LINK_ARROW_ORDER if c in lit]
+    if not codes:
+        return None
+    return f"frames/link frames/link-{len(codes)}/Card-link-{'-'.join(codes)}.webp"
 
 ATTRIBUTE_FILES = {
     "DARK": "attributes/Dark_cn.webp",
@@ -44,6 +75,7 @@ ATTRIBUTE_FILES = {
 
 ICON_FILES = {
     "level": "icons/Level1_Star.png",
+    "rank": "icons/Rank1_Star.png",
     "quick-play": "icons/Quick-Play.webp",
     "continuous": "icons/Continuous.webp",
     "equip": "icons/Equip.webp",
@@ -63,4 +95,5 @@ FONT_FILES = {
     "effect": "fonts/card-effect.ttf",
     "lore_italic": "fonts/card-lore-italic.ttf",
     "edition": "fonts/card-edition.ttf",
+    "pendulum_scale": "fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf",
 }
