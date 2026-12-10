@@ -22,7 +22,31 @@ from .config import (
     FONT_FILES,
     FRAME_FILES,
     ICON_FILES,
+    link_frame_path,
 )
+
+# Text colors per frame (title, passcode / bottom watermark, set code); others use dark text.
+_LIGHT_TEXT = ("#ffffff", "#f0f0f0", "#f0f0f0")
+_FRAME_STYLES = {
+    "spell": ("#ffffff", "#f0f0f0", "#111111"),
+    "trap": ("#ffffff", "#f0f0f0", "#111111"),
+    "spell-icon": ("#ffffff", "#f0f0f0", "#111111"),
+    "trap-icon": ("#ffffff", "#f0f0f0", "#111111"),
+    "xyz": _LIGHT_TEXT,
+    "dark-synchro": _LIGHT_TEXT,
+    "pendulum-xyz": ("#ffffff", "#111111", "#111111"),
+    "skill": ("#111111", "#f0f0f0", "#f0f0f0"),
+}
+_DEFAULT_STYLE = ("#111111", "#111111", "#111111")
+
+# Pendulum layout (813x1185 space), matching LAYOUT_CONFIG.pendulum in js/renderer.js
+_PEND_ART = (48, 206, 717, 537)
+_PEND_TEXT = (130, 752, 553, 120)  # x, y, width, max height
+_PEND_SCALE_X = (84.5, 728.5)
+_PEND_SCALE_Y = 862
+_PEND_SCALE_SIZE = 50
+_PEND_EFFECT_Y = 899
+_PEND_EFFECT_MAX_H = 160
 
 _LOCK = threading.Lock()
 _HTTP_SESSION = requests.Session()
@@ -49,7 +73,7 @@ def _ensure_frame_transparency(img: Image.Image) -> Image.Image:
     if a < 200 or r < 220 or g < 220 or b < 220:
         return rgba
 
-    min_x, max_x = int(w * 0.08), int(w * 0.92)
+    min_x, max_x = int(w * 0.05), int(w * 0.95)
     min_y, max_y = int(h * 0.16), int(h * 0.72)
     visited = bytearray(w * h)
     q = deque([(cx, cy)])
@@ -71,9 +95,15 @@ def _ensure_frame_transparency(img: Image.Image) -> Image.Image:
     return rgba
 
 
-@lru_cache(maxsize=16)
-def get_frame_image(frame_type: str) -> Image.Image:
+def get_frame_image(frame_type: str, link_arrows=None) -> Image.Image:
     rel = FRAME_FILES.get(frame_type, FRAME_FILES["effect"])
+    if frame_type == "link":
+        rel = link_frame_path(link_arrows) or FRAME_FILES["effect"]
+    return _load_frame(rel)
+
+
+@lru_cache(maxsize=64)
+def _load_frame(rel: str) -> Image.Image:
     with Image.open(_asset_path(rel)) as im:
         resized = im.convert("RGBA").resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS)
         return _ensure_frame_transparency(resized)
@@ -217,22 +247,54 @@ def _draw_compressed_text(
     canvas.paste(compressed, (paste_x, paste_y), compressed)
 
 
+def _draw_fitted_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    x: int,
+    y: int,
+    width: int,
+    max_h: int,
+    font_key: str,
+    max_size: int,
+    min_size: int,
+) -> None:
+    """Draws text at the largest size from max_size down to min_size that fits the box."""
+    chosen_font = get_font(font_key, min_size)
+    chosen_lines: list[str] = []
+    chosen_lh = int(round(min_size * 1.15))
+    for size in range(max_size, min_size - 1, -1):
+        font = get_font(font_key, size)
+        lines = _wrap_text(draw, text, font, width)
+        lh = int(round(size * 1.15))
+        chosen_font, chosen_lines, chosen_lh = font, lines, lh
+        if len(lines) * lh <= max_h:
+            break
+    for idx, line in enumerate(chosen_lines):
+        ly = y + idx * chosen_lh
+        if ly + chosen_lh > y + max_h + 6:
+            break
+        draw.text((x, ly), line, font=chosen_font, fill="#111111", anchor="la")
+
+
 def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = None) -> Image.Image:
     """Renders a CardRenderModel dict into an 813x1185 RGBA Pillow Image."""
     watermark = watermark or {}
     frame_type = model.get("frameType", "effect")
-    is_monster = model.get("cardCategory") == "monster"
-    is_light_title = frame_type in ("spell", "trap")
+    category = model.get("cardCategory")
+    is_monster = category == "monster"
+    is_skill = category == "skill"
+    is_pendulum = bool(model.get("isPendulum"))
+    title_color, passcode_color, set_code_color = _FRAME_STYLES.get(frame_type, _DEFAULT_STYLE)
 
     canvas = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (18, 18, 18, 255))
 
     # 1. Artwork layer (x=92, y=214, w=629, h=622)
     artwork = load_artwork_image(model.get("artworkUrl", ""), model.get("artworkFallbackUrl", ""))
     if artwork is not None:
-        _draw_cover_image(canvas, artwork, 92, 214, 629, 622)
+        _draw_cover_image(canvas, artwork, *(_PEND_ART if is_pendulum else (92, 214, 629, 622)))
 
     # 2. Frame layer
-    frame_img = get_frame_image(frame_type)
+    frame_img = get_frame_image(frame_type, model.get("linkArrows"))
     canvas.paste(frame_img, (0, 0), frame_img)
 
     # 3. Attribute & Level / Spell-Trap icons
@@ -249,12 +311,16 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
 
     if is_monster:
         level = int(model.get("level") or 0)
-        star_img = get_icon_image("level")
+        is_rank = model.get("levelStyle") == "rank"
+        star_img = get_icon_image("rank" if is_rank else "level")
         if star_img is not None and level > 0:
             star_resized = star_img.resize((46, 46), Image.Resampling.LANCZOS)
-            for i in range(min(level, 12)):
-                sx = 730 - 46 - i * (46 + 5)
+            for i in range(min(level, 13 if is_rank else 12)):
+                # Rank stars run left to right from the left edge, Level stars right to left
+                sx = 83 + i * (46 + 5) if is_rank else 730 - 46 - i * (46 + 5)
                 canvas.paste(star_resized, (sx, 148), star_resized)
+    elif is_skill:
+        pass  # no attribute, Level or header: the type line goes in the text box
     else:
         header_text = model.get("typeLine") or model.get("spellTrapHeader") or ""
         icon_key = model.get("spellTrapIcon")
@@ -289,16 +355,30 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
             logo_resized.putalpha(alpha)
             canvas.paste(logo_resized, (int(406.5 - size / 2), int(1001 - size / 2)), logo_resized)
 
+    # 4b. Pendulum box: scales in the side columns, Pendulum Effect in the middle
+    if is_pendulum:
+        scale = model.get("pendScale")
+        if scale is not None:
+            scale_font = get_font("pendulum_scale", _PEND_SCALE_SIZE)
+            for sx in _PEND_SCALE_X:
+                draw.text((sx, _PEND_SCALE_Y), str(scale), font=scale_font, fill="#111111", anchor="ms")
+        if model.get("pendDesc"):
+            px_, py_, pw_, ph_ = _PEND_TEXT
+            _draw_fitted_text(draw, model["pendDesc"], px_, py_, pw_, ph_, "effect", 21, 11)
+
     # 5. Text layer
-    title_color = "#ffffff" if is_light_title else "#111111"
     title_font = get_font("title", 80)
     _draw_compressed_text(canvas, model.get("name", ""), 60, 114, 618, title_font, title_color, anchor="ls")
 
-    cursor_y = 893
+    box_top = _PEND_EFFECT_Y if is_pendulum else 893
+    cursor_y = box_top
     box_x, box_w = 62, 689
-    max_box_h = 166 if is_monster else 218
+    if is_monster:
+        max_box_h = _PEND_EFFECT_MAX_H if is_pendulum else 166
+    else:
+        max_box_h = 218
 
-    if is_monster and model.get("typeLine"):
+    if (is_monster or is_skill) and model.get("typeLine"):
         type_font = get_font("type_bold", 30)
         baseline_y = cursor_y + round(30 * 0.78)
         _draw_compressed_text(canvas, model["typeLine"], box_x, baseline_y, box_w, type_font, "#111111", anchor="ls")
@@ -331,7 +411,7 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
 
     for idx, line in enumerate(chosen_lines):
         ly = cursor_y + idx * chosen_lh
-        if ly + chosen_lh > 893 + max_box_h + 6:
+        if ly + chosen_lh > box_top + max_box_h + 6:
             break
         draw.text((box_x, ly), line, font=chosen_font, fill="#111111", anchor="la")
 
@@ -343,19 +423,26 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
             draw.text((676, 1106), str(model["def"]), font=stats_font, fill="#111111", anchor="ls")
 
     edition_font = get_font("edition", 23)
-    if model.get("passcode"):
-        passcode_color = "#f0f0f0" if is_light_title else "#111111"
+    passcode_end_x = 44.0
+    if model.get("passcode") and not is_skill:
         draw.text((44, 1150), str(model["passcode"]), font=edition_font, fill=passcode_color, anchor="ls")
+        passcode_end_x = 44 + draw.textlength(str(model["passcode"]), font=edition_font)
     if model.get("setCode"):
         set_font = get_font("edition", 22)
-        draw.text((728, 872), str(model["setCode"]), font=set_font, fill="#111111", anchor="rs")
+        if is_pendulum:
+            # No gap under the artwork on Pendulum frames: bottom row, after the passcode
+            draw.text((passcode_end_x + 24, 1150), str(model["setCode"]), font=set_font, fill=passcode_color, anchor="ls")
+        else:
+            # Link frames: end it left of the bottom-right Link Arrow
+            set_x = 664 if frame_type == "link" else 728
+            draw.text((set_x, 872), str(model["setCode"]), font=set_font, fill=set_code_color, anchor="rs")
 
     # 6. Proxy watermark text
     wm_text = (watermark.get("text") or "").strip()
     wm_mode = watermark.get("mode", "none")
     if wm_text and wm_mode == "bottom":
         wm_font = get_font("edition", 19)
-        wm_color = (255, 255, 255, 224) if is_light_title else (20, 20, 20, 224)
+        wm_color = (20, 20, 20, 224) if passcode_color == "#111111" else (255, 255, 255, 224)
         draw.text((772, 1150), wm_text, font=wm_font, fill=wm_color, anchor="rs")
     elif wm_text and wm_mode == "diagonal":
         wm_font = get_font("type_bold", 34)

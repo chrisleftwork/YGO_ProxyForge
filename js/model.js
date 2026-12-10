@@ -13,8 +13,28 @@ import { buildCorsSafeImageUrls } from './api.js';
 import { assignSetCode } from './catalog.js';
 import { getEdisonErrataOverride } from './errata.js';
 
+// Egyptian God cards with their own frames, by passcode
+const GOD_FRAMES = {
+  10000000: 'obelisk', // Obelisk the Tormentor
+  10000010: 'ra', // The Winged Dragon of Ra
+  10000020: 'slifer', // Slifer the Sky Dragon
+};
+
+// YGOPRODeck `linkmarkers` values -> arrow codes used in the Link frame file names
+const LINK_MARKER_CODES = {
+  'top-left': 'TL',
+  top: 'T',
+  'top-right': 'TR',
+  left: 'L',
+  right: 'R',
+  'bottom-left': 'BL',
+  bottom: 'B',
+  'bottom-right': 'BR',
+};
+
 /**
- * Determines Edison frameType from YGOPRODeck `type` and `frameType` fields.
+ * Determines the frameType from YGOPRODeck `type` and `frameType` fields.
+ * Pendulum frames are 'pendulum-<base>', e.g. 'pendulum-effect' or 'pendulum-xyz'.
  */
 function resolveFrameType(cardJson) {
   const rawFrame = (cardJson.frameType || '').toLowerCase();
@@ -22,12 +42,56 @@ function resolveFrameType(cardJson) {
 
   if (rawFrame === 'spell' || rawType.includes('spell')) return 'spell';
   if (rawFrame === 'trap' || rawType.includes('trap')) return 'trap';
+  if (rawFrame === 'skill' || rawType.includes('skill')) return 'skill';
+  if (GOD_FRAMES[cardJson.id]) return GOD_FRAMES[cardJson.id];
+
+  if (rawFrame.endsWith('_pendulum') || rawType.includes('pendulum')) {
+    let base = 'effect';
+    if (rawType.includes('xyz')) base = 'xyz';
+    else if (rawType.includes('synchro')) base = 'synchro';
+    else if (rawType.includes('fusion')) base = 'fusion';
+    else if (rawType.includes('ritual')) base = 'ritual';
+    else if (rawType.includes('normal')) base = 'normal';
+    return `pendulum-${base}`;
+  }
+
+  if (rawFrame === 'link' || rawType.includes('link')) return 'link';
+  if (rawFrame === 'xyz' || rawType.includes('xyz')) return 'xyz';
   if (rawFrame === 'synchro' || rawType.includes('synchro')) return 'synchro';
   if (rawFrame === 'fusion' || rawType.includes('fusion')) return 'fusion';
   if (rawFrame === 'ritual' || rawType.includes('ritual')) return 'ritual';
+  if (rawFrame === 'token' || rawType.includes('token')) return 'token';
   if (rawFrame === 'normal' || rawType.startsWith('normal')) return 'normal';
-  if (rawFrame === 'token' || rawType.includes('token')) return 'normal';
   return 'effect';
+}
+
+/**
+ * Maps YGOPRODeck `linkmarkers` (e.g. ["Top", "Bottom-Left"]) to arrow codes (["T", "BL"]).
+ */
+function resolveLinkArrows(cardJson) {
+  const markers = Array.isArray(cardJson.linkmarkers) ? cardJson.linkmarkers : [];
+  const codes = markers
+    .map((m) => LINK_MARKER_CODES[String(m).toLowerCase().replace(/\s+/g, '')])
+    .filter(Boolean);
+  return [...new Set(codes)];
+}
+
+/**
+ * Splits a Pendulum card's text into { pendDesc, monsterDesc }. Uses the API's
+ * pend_desc / monster_desc fields when present, otherwise the "[ Pendulum Effect ]" /
+ * "[ Monster Effect ]" (or "Flavor Text") markers inside `desc`.
+ */
+function splitPendulumText(cardJson, desc) {
+  if (cardJson.pend_desc !== undefined || cardJson.monster_desc !== undefined) {
+    return {
+      pendDesc: cardJson.pend_desc || '',
+      monsterDesc: cardJson.monster_desc || '',
+    };
+  }
+  const text = String(desc || '');
+  const m = text.match(/^\s*\[\s*Pendulum Effect\s*\]\s*([\s\S]*?)\s*-{3,}\s*\[\s*(?:Monster Effect|Flavor Text)\s*\]\s*([\s\S]*)$/i);
+  if (m) return { pendDesc: m[1].trim(), monsterDesc: m[2].trim() };
+  return { pendDesc: '', monsterDesc: text };
 }
 
 /**
@@ -67,6 +131,9 @@ function buildMonsterTypeLine(cardJson, lang) {
     'Fusion',
     'Ritual',
     'Synchro',
+    'Xyz',
+    'Pendulum',
+    'Link',
     'Toon',
     'Spirit',
     'Union',
@@ -111,24 +178,36 @@ function formatStat(val) {
 export function mapYgoProToRenderModel(cardJson, lang, artIndex = 0, useEdisonErrata = true) {
   const frameType = resolveFrameType(cardJson);
   const cardCategory =
-    frameType === 'spell' ? 'spell' : frameType === 'trap' ? 'trap' : 'monster';
+    frameType === 'spell' || frameType === 'trap' || frameType === 'skill' ? frameType : 'monster';
 
   const attribute =
     cardCategory === 'spell'
       ? 'SPELL'
       : cardCategory === 'trap'
         ? 'TRAP'
-        : (cardJson.attribute || 'DARK').toUpperCase();
+        : cardCategory === 'skill'
+          ? null
+          : (cardJson.attribute || 'DARK').toUpperCase();
+
+  const isPendulum = frameType.startsWith('pendulum-');
+  const isLink = frameType === 'link';
+  const isXyz = frameType === 'xyz' || frameType === 'pendulum-xyz';
 
   const isNormalMonster =
     cardCategory === 'monster' &&
-    frameType === 'normal' &&
+    (frameType === 'normal' || frameType === 'pendulum-normal') &&
     !(cardJson.type || '').toLowerCase().includes('effect');
 
-  const typeLine =
-    cardCategory === 'monster'
-      ? buildMonsterTypeLine(cardJson, lang)
-      : `[${getSpellTrapHeader(cardCategory, lang)}]`;
+  let typeLine;
+  if (cardCategory === 'monster') {
+    typeLine = buildMonsterTypeLine(cardJson, lang);
+  } else if (cardCategory === 'skill') {
+    // Skill cards: "[Character / Skill]"; the API keeps the character name in `race`
+    const character = cardJson.race ? `${cardJson.race} / ` : '';
+    typeLine = `[${character}${translateSubtype('Skill', lang)}]`;
+  } else {
+    typeLine = `[${getSpellTrapHeader(cardCategory, lang)}]`;
+  }
 
   const spellTrapIcon =
     cardCategory === 'monster' ? null : resolveSpellTrapIcon(cardJson);
@@ -142,6 +221,14 @@ export function mapYgoProToRenderModel(cardJson, lang, artIndex = 0, useEdisonEr
   const displayId = chosenImage.id || cardJson.id || 0;
   const passcode = String(displayId).padStart(8, '0');
   const errataOverride = useEdisonErrata ? getEdisonErrataOverride(cardJson.id, lang) : null;
+  const fullDesc = errataOverride?.desc ?? (cardJson.desc || '');
+  // An errata override replaces the whole text, so split that instead of the API's fields
+  const pendulumText = isPendulum
+    ? splitPendulumText(errataOverride ? {} : cardJson, fullDesc)
+    : { pendDesc: '', monsterDesc: fullDesc };
+  const desc = pendulumText.monsterDesc;
+  const pendDesc = pendulumText.pendDesc;
+  const linkArrows = isLink ? resolveLinkArrows(cardJson) : [];
 
   return {
     id: cardJson.id,
@@ -150,13 +237,20 @@ export function mapYgoProToRenderModel(cardJson, lang, artIndex = 0, useEdisonEr
     frameType,
     attribute,
     attributeLabel: translateAttribute(attribute, lang),
-    level: cardCategory === 'monster' ? (cardJson.level ?? null) : null,
+    // Level, or Rank for Xyz monsters (YGOPRODeck keeps Rank in `level`); Link monsters have none
+    level: cardCategory === 'monster' && !isLink ? (cardJson.level ?? null) : null,
+    levelStyle: isXyz ? 'rank' : 'level',
     typeLine,
     spellTrapIcon,
     isNormalMonster,
-    desc: errataOverride?.desc ?? (cardJson.desc || ''),
+    desc,
+    isPendulum,
+    pendDesc,
+    pendScale: isPendulum ? (cardJson.scale ?? null) : null,
+    linkArrows,
+    linkRating: isLink ? (cardJson.linkval ?? linkArrows.length) : null,
     atk: cardCategory === 'monster' ? formatStat(cardJson.atk) : null,
-    def: cardCategory === 'monster' ? formatStat(cardJson.def) : null,
+    def: cardCategory === 'monster' && !isLink ? formatStat(cardJson.def) : null,
     artworkUrl,
     artworkFallbackUrl,
     artworkCount: Math.max(1, images.length),

@@ -31,6 +31,13 @@ export const LAYOUT_CONFIG = {
     width: 629,
     height: 622,
   },
+  // Pendulum frames: wider, shorter artwork window (inner window 55,212 702x525)
+  pendulumArtwork: {
+    x: 48,
+    y: 206,
+    width: 717,
+    height: 537,
+  },
   title: {
     x: 60,
     y: 114,
@@ -55,6 +62,27 @@ export const LAYOUT_CONFIG = {
     y: 148,
     size: 46,
     gap: 5,
+  },
+  // Xyz Rank stars run left to right from the left edge (mirror of Level stars)
+  rank: {
+    leftX: 83,
+  },
+  // Pendulum box: scale columns at the sides, Pendulum Effect text in the middle
+  pendulum: {
+    textX: 130,
+    textY: 752,
+    textWidth: 553,
+    textMaxHeight: 120,
+    maxFontSize: 21,
+    minFontSize: 11,
+    scaleLeftCenterX: 84.5,
+    scaleRightCenterX: 728.5,
+    scaleBaselineY: 862,
+    scaleFontSize: 50,
+    scaleFontFamily: '"YGOPendulumScale", "YGOSmallCapsBold", Georgia, serif',
+    // Monster text box sits a little lower on Pendulum frames
+    effectBoxY: 899,
+    monsterMaxHeight: 160,
   },
   spellTrapHeader: {
     rightX: 734,
@@ -105,6 +133,8 @@ export const LAYOUT_CONFIG = {
   },
   setCode: {
     rightX: 728,
+    // Link frames: end the set code left of the bottom-right Link Arrow
+    linkRightX: 664,
     y: 872,
     fontSize: 22,
     fontFamily: '"YGOEdition", Georgia, serif',
@@ -127,6 +157,27 @@ export const LAYOUT_CONFIG = {
     diagonalFontFamily: '"YGOSmallCapsBold", sans-serif',
   },
 };
+
+/**
+ * Text colors per frame. Frames not listed use dark text everywhere.
+ * title: card name; passcode: bottom-left passcode and bottom watermark; setCode: set code.
+ */
+const LIGHT_TEXT = { title: '#ffffff', passcode: '#f0f0f0', setCode: '#f0f0f0' };
+const FRAME_STYLES = {
+  spell: { title: '#ffffff', passcode: '#f0f0f0', setCode: '#111111' },
+  trap: { title: '#ffffff', passcode: '#f0f0f0', setCode: '#111111' },
+  'spell-icon': { title: '#ffffff', passcode: '#f0f0f0', setCode: '#111111' },
+  'trap-icon': { title: '#ffffff', passcode: '#f0f0f0', setCode: '#111111' },
+  xyz: LIGHT_TEXT,
+  'dark-synchro': LIGHT_TEXT,
+  'pendulum-xyz': { title: '#ffffff', passcode: '#111111', setCode: '#111111' },
+  skill: { title: '#111111', passcode: '#f0f0f0', setCode: '#f0f0f0' },
+};
+const DEFAULT_STYLE = { title: '#111111', passcode: '#111111', setCode: '#111111' };
+
+export function getFrameStyle(frameType) {
+  return FRAME_STYLES[frameType] || DEFAULT_STYLE;
+}
 
 const TITLE_STOPWORDS = new Set([
   // Italian articles, prepositions & conjunctions
@@ -746,8 +797,10 @@ function fillJustifiedLine(ctx, text, x, y, boxWidth, fontSize) {
 /**
  * Layer 1: Artwork behind transparent frame window.
  */
-function renderArtworkLayer(ctx, artworkImg) {
-  const { x, y, width, height } = LAYOUT_CONFIG.artwork;
+function renderArtworkLayer(ctx, artworkImg, model) {
+  const { x, y, width, height } = model?.isPendulum
+    ? LAYOUT_CONFIG.pendulumArtwork
+    : LAYOUT_CONFIG.artwork;
   ctx.fillStyle = '#121212';
   ctx.fillRect(x, y, width, height);
 
@@ -801,14 +854,18 @@ async function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg)
   }
 
   if (model.cardCategory === 'monster') {
-    const level = Math.max(0, Math.min(12, Number(model.level) || 0));
+    const isRank = model.levelStyle === 'rank';
+    const level = Math.max(0, Math.min(isRank ? 13 : 12, Number(model.level) || 0));
     if (level > 0 && levelImg) {
       const { rightX, y, size, gap } = LAYOUT_CONFIG.level;
+      const { leftX } = LAYOUT_CONFIG.rank;
       for (let i = 0; i < level; i++) {
-        const starX = rightX - (i + 1) * size - i * gap;
+        const starX = isRank ? leftX + i * (size + gap) : rightX - (i + 1) * size - i * gap;
         ctx.drawImage(levelImg, starX, y, size, size);
       }
     }
+  } else if (model.cardCategory === 'skill') {
+    // Skill cards have no attribute, Level or header: the type line goes in the text box
   } else {
     // Spell / Trap header right-aligned under title bar in Small Caps, with optional icon inside brackets
     const cfg = LAYOUT_CONFIG.spellTrapHeader;
@@ -893,9 +950,91 @@ async function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg)
 /**
  * Layer 4: Official typography (Title, TypeLine, auto-scaled Effect/Lore, ATK/DEF, Passcode).
  */
+/**
+ * Draws text auto-scaled (largest size from maxSize down to minSize that fits) and justified
+ * inside a box. ctx.fillStyle must already be set.
+ */
+function drawFittedText(ctx, text, x, y, width, maxHeight, fontFamily, maxSize, minSize, lineHeightRatio) {
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  let chosenSize = minSize;
+  let chosenLines = [];
+
+  for (let size = maxSize; size >= minSize; size--) {
+    ctx.font = `${size}px ${fontFamily}`;
+    const lines = wrapText(ctx, text, width);
+    const lineHeight = size * lineHeightRatio;
+    if (lines.length * lineHeight <= maxHeight) {
+      chosenSize = size;
+      chosenLines = lines;
+      break;
+    }
+    if (size === minSize) {
+      chosenSize = size;
+      chosenLines = lines;
+    }
+  }
+
+  ctx.font = `${chosenSize}px ${fontFamily}`;
+  const lineHeight = chosenSize * lineHeightRatio;
+  for (let i = 0; i < chosenLines.length; i++) {
+    const lineY = y + i * lineHeight;
+    if (lineY + chosenSize > y + maxHeight + 4) break;
+    const lineObj = chosenLines[i];
+    if (!lineObj.text) continue;
+    if (lineObj.isLastInParagraph) {
+      fillTextWithAccents(ctx, lineObj.text, x, lineY);
+    } else {
+      fillJustifiedLine(ctx, lineObj.text, x, lineY, width, chosenSize);
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Pendulum box: Pendulum Scales in the side columns and the Pendulum Effect in the middle.
+ */
+function renderPendulumLayer(ctx, model) {
+  if (!model.isPendulum) return;
+  const cfg = LAYOUT_CONFIG.pendulum;
+
+  if (model.pendScale !== null && model.pendScale !== undefined) {
+    ctx.save();
+    ctx.fillStyle = '#111111';
+    ctx.font = `${cfg.scaleFontSize}px ${cfg.scaleFontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    const scale = String(model.pendScale);
+    ctx.fillText(scale, cfg.scaleLeftCenterX, cfg.scaleBaselineY);
+    ctx.fillText(scale, cfg.scaleRightCenterX, cfg.scaleBaselineY);
+    ctx.restore();
+  }
+
+  if (model.pendDesc) {
+    const box = LAYOUT_CONFIG.effectBox;
+    ctx.save();
+    ctx.fillStyle = '#111111';
+    drawFittedText(
+      ctx,
+      model.pendDesc,
+      cfg.textX,
+      cfg.textY,
+      cfg.textWidth,
+      cfg.textMaxHeight,
+      box.descFontFamily,
+      cfg.maxFontSize,
+      cfg.minFontSize,
+      box.lineHeightRatio
+    );
+    ctx.restore();
+  }
+}
+
 function renderTextLayer(ctx, model) {
-  const isLightTitle = model.frameType === 'spell' || model.frameType === 'trap';
-  const titleColor = isLightTitle ? '#ffffff' : '#111111';
+  const style = getFrameStyle(model.frameType);
+  const titleColor = style.title;
+  const hasTypeLine = model.cardCategory === 'monster' || model.cardCategory === 'skill';
 
   // 1. Card Title (Yu-Gi-Oh! native Small Caps, horizontally compressed via maxWidth)
   {
@@ -922,14 +1061,16 @@ function renderTextLayer(ctx, model) {
   // 2. Monster Type Line (native Small Caps Bold) + Effect/Lore Box (Justified + Auto-Scaling)
   {
     const cfg = LAYOUT_CONFIG.effectBox;
-    let cursorY = cfg.y;
+    let cursorY = model.isPendulum ? LAYOUT_CONFIG.pendulum.effectBoxY : cfg.y;
     let availableHeight =
-      model.cardCategory === 'monster' ? cfg.monsterMaxHeight : cfg.spellTrapMaxHeight;
+      model.cardCategory === 'monster'
+        ? (model.isPendulum ? LAYOUT_CONFIG.pendulum.monsterMaxHeight : cfg.monsterMaxHeight)
+        : cfg.spellTrapMaxHeight;
 
     ctx.save();
     ctx.fillStyle = '#111111';
 
-    if (model.cardCategory === 'monster') {
+    if (hasTypeLine) {
       const baselineY = cursorY + Math.round(cfg.typeLineFontSize * 0.78);
       fillSmallCaps(
         ctx,
@@ -950,40 +1091,19 @@ function renderTextLayer(ctx, model) {
       availableHeight -= typeOffset;
     }
 
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
     const fontFamily = model.isNormalMonster ? cfg.descItalicFontFamily : cfg.descFontFamily;
-    let chosenSize = cfg.minFontSize;
-    let chosenLines = [];
-
-    for (let size = cfg.maxFontSize; size >= cfg.minFontSize; size--) {
-      ctx.font = `${size}px ${fontFamily}`;
-      const lines = wrapText(ctx, model.desc, cfg.width);
-      const lineHeight = size * cfg.lineHeightRatio;
-      if (lines.length * lineHeight <= availableHeight) {
-        chosenSize = size;
-        chosenLines = lines;
-        break;
-      }
-      if (size === cfg.minFontSize) {
-        chosenSize = size;
-        chosenLines = lines;
-      }
-    }
-
-    ctx.font = `${chosenSize}px ${fontFamily}`;
-    const lineHeight = chosenSize * cfg.lineHeightRatio;
-    for (let i = 0; i < chosenLines.length; i++) {
-      const lineY = cursorY + i * lineHeight;
-      if (lineY + chosenSize > cursorY + availableHeight + 4) break;
-      const lineObj = chosenLines[i];
-      if (!lineObj.text) continue;
-      if (lineObj.isLastInParagraph) {
-        fillTextWithAccents(ctx, lineObj.text, cfg.x, lineY);
-      } else {
-        fillJustifiedLine(ctx, lineObj.text, cfg.x, lineY, cfg.width, chosenSize);
-      }
-    }
+    drawFittedText(
+      ctx,
+      model.desc,
+      cfg.x,
+      cursorY,
+      cfg.width,
+      availableHeight,
+      fontFamily,
+      cfg.maxFontSize,
+      cfg.minFontSize,
+      cfg.lineHeightRatio
+    );
     ctx.restore();
   }
 
@@ -1006,27 +1126,36 @@ function renderTextLayer(ctx, model) {
     ctx.restore();
   }
 
-  // 4. Passcode (8 digits bottom-left)
-  {
+  // 4. Passcode (8 digits bottom-left; Skill cards have none)
+  let passcodeEndX = LAYOUT_CONFIG.passcode.x;
+  if (model.cardCategory !== 'skill' && model.passcode) {
     const cfg = LAYOUT_CONFIG.passcode;
     ctx.save();
     ctx.font = `${cfg.fontSize}px ${cfg.fontFamily}`;
-    ctx.fillStyle = isLightTitle ? '#f0f0f0' : '#111111';
+    ctx.fillStyle = style.passcode;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
     ctx.fillText(model.passcode, cfg.x, cfg.y);
+    passcodeEndX = cfg.x + ctx.measureText(model.passcode).width;
     ctx.restore();
   }
 
-  // 5. Set Code (between artwork bottom-right and effect box top-right)
+  // 5. Set Code (between artwork bottom-right and effect box top-right).
+  // Pendulum frames have no gap there, so it goes on the bottom row after the passcode.
   if (model.setCode) {
     const cfg = LAYOUT_CONFIG.setCode;
     ctx.save();
     ctx.font = `${cfg.fontSize}px ${cfg.fontFamily}`;
-    ctx.fillStyle = '#111111';
-    ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(model.setCode, cfg.rightX, cfg.y);
+    if (model.isPendulum) {
+      ctx.fillStyle = style.passcode;
+      ctx.textAlign = 'left';
+      ctx.fillText(model.setCode, passcodeEndX + 24, LAYOUT_CONFIG.passcode.y);
+    } else {
+      ctx.fillStyle = style.setCode;
+      ctx.textAlign = 'right';
+      ctx.fillText(model.setCode, model.frameType === 'link' ? cfg.linkRightX : cfg.rightX, cfg.y);
+    }
     ctx.restore();
   }
 }
@@ -1037,7 +1166,7 @@ function renderTextLayer(ctx, model) {
 function renderWatermarkLayer(ctx, model, watermark) {
   if (!watermark || watermark.mode === 'none' || !watermark.text) return;
   const cfg = LAYOUT_CONFIG.watermark;
-  const isDarkFrame = model.frameType === 'spell' || model.frameType === 'trap';
+  const isDarkFrame = getFrameStyle(model.frameType).passcode !== '#111111';
 
   if (watermark.mode === 'bottom') {
     ctx.save();
@@ -1096,9 +1225,11 @@ export async function renderCard(canvas, model, watermark = { text: '', mode: 'n
   // Load all required images in parallel
   const [artworkImg, frameImg, attrImg, levelImg, spellTrapIconImg, effectLogoImg] = await Promise.all([
     loadArtworkImage(model.artworkUrl, model.artworkFallbackUrl),
-    getFrameImage(model.frameType),
-    getAttributeImage(model.attribute),
-    model.cardCategory === 'monster' ? getIconImage('level') : Promise.resolve(null),
+    getFrameImage(model.frameType, model.linkArrows),
+    model.attribute ? getAttributeImage(model.attribute) : Promise.resolve(null),
+    model.cardCategory === 'monster'
+      ? getIconImage(model.levelStyle === 'rank' ? 'rank' : 'level')
+      : Promise.resolve(null),
     model.spellTrapIcon ? getIconImage(model.spellTrapIcon) : Promise.resolve(null),
     watermark?.effectLogo ? getEffectLogoImage() : Promise.resolve(null),
   ]);
@@ -1106,10 +1237,11 @@ export async function renderCard(canvas, model, watermark = { text: '', mode: 'n
   ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
 
   // 5-Layer Pipeline (+ optional subtle effect-box logo behind text)
-  renderArtworkLayer(ctx, artworkImg);
+  renderArtworkLayer(ctx, artworkImg, model);
   renderFrameLayer(ctx, frameImg);
   await renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg);
   renderEffectBoxLogoLayer(ctx, effectLogoImg, watermark);
+  renderPendulumLayer(ctx, model);
   renderTextLayer(ctx, model);
   renderWatermarkLayer(ctx, model, watermark);
 }
