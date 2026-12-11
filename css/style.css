@@ -536,6 +536,293 @@ select:focus {
   display: none;
 }
 
+/* Edit button glows when the card has custom text */
+.btn-edit-text.is-on {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: var(--primary);
+}
+
+.btn-mini[hidden],
+.modal [hidden] {
+  display: none;
+}
+
+.modal-hint {
+  margin: -4px 0 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+/* Card edit dialog: live preview on the left, fields on the right (only the fields scroll) */
+#card-edit-modal {
+  max-width: 900px;
+}
+
+#card-edit-modal .btn-row {
+  justify-content: flex-end;
+}
+
+.card-edit-layout {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.card-edit-preview .proxy-canvas {
+  height: auto;
+  aspect-ratio: 813 / 1185;
+  border-radius: 6px;
+  background: #0b0d12;
+}
+
+.card-edit-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: calc(100vh - 210px);
+  max-height: calc(100dvh - 210px);
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.edit-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.edit-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 21px;
+}
+
+.edit-field-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+/* An edited field: its name turns bright and gets a blue dot (blue like the ✎ button of an edited card) */
+.edit-field.is-edited .edit-field-head > :first-child {
+  color: var(--text-main);
+}
+
+.edit-field.is-edited .edit-field-head > :first-child::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+  vertical-align: middle;
+}
+
+/* Undo one edit: an amber "Reset" text pill, shown only on edited fields. Edit resets are amber
+   text so they never look like the grey ↺ artwork reset on the card. */
+.btn-field-reset {
+  visibility: hidden;
+  background: transparent;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  border-radius: 999px;
+  color: #fbbf24;
+  padding: 1px 9px;
+  font-family: inherit;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-field-reset:hover {
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.edit-field.is-edited .btn-field-reset {
+  visibility: visible;
+}
+
+/* Remove every edit on the card */
+.btn-reset-edits {
+  margin-right: auto;
+  background: transparent;
+  border: 1px solid rgba(245, 158, 11, 0.6);
+  color: #fbbf24;
+}
+
+.btn-reset-edits:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.14);
+}
+
+/* Attribute and Spell/Trap icon pickers: radio buttons drawn as chips */
+.edit-chip-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.edit-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 0.74rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.edit-chip input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.edit-chip img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.edit-chip-blank {
+  width: 24px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.edit-chip:hover {
+  border-color: #3f4862;
+}
+
+.edit-chip:has(input:checked) {
+  border-color: var(--primary);
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.edit-chip:has(input:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* Pendulum Scale: one shared box, or Left/Right boxes */
+.edit-scale-sides {
+  display: flex;
+  gap: 8px;
+}
+
+.form-group .edit-inline-input {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.edit-inline-input input {
+  min-width: 0;
+}
+
+.form-group .edit-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  color: var(--text-main);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+/* Link Arrow picker: the 8 arrows around a centre square, lit arrows in Link red */
+.link-arrow-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 34px);
+  grid-template-rows: repeat(3, 34px);
+  gap: 4px;
+}
+
+.link-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: #48506a;
+  cursor: pointer;
+}
+
+.link-arrow::before {
+  content: '';
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+}
+
+.link-arrow:hover {
+  border-color: #4a5370;
+}
+
+.link-arrow.is-on {
+  border-color: rgba(239, 77, 54, 0.75);
+  background: rgba(239, 77, 54, 0.14);
+  color: #ef4d36;
+}
+
+.link-arrow-T::before { clip-path: polygon(50% 12%, 92% 82%, 8% 82%); }
+.link-arrow-B::before { clip-path: polygon(8% 18%, 92% 18%, 50% 88%); }
+.link-arrow-L::before { clip-path: polygon(12% 50%, 82% 8%, 82% 92%); }
+.link-arrow-R::before { clip-path: polygon(88% 50%, 18% 8%, 18% 92%); }
+.link-arrow-TL::before { clip-path: polygon(10% 10%, 88% 10%, 10% 88%); }
+.link-arrow-TR::before { clip-path: polygon(12% 10%, 90% 10%, 90% 88%); }
+.link-arrow-BL::before { clip-path: polygon(10% 12%, 10% 90%, 88% 90%); }
+.link-arrow-BR::before { clip-path: polygon(90% 12%, 90% 90%, 12% 90%); }
+
+.link-arrow-centre {
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  background: #0b0d12;
+}
+
+.edit-hint {
+  margin: 2px 0 0;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.edit-hint.is-warning {
+  color: var(--warn);
+}
+
+@media (max-width: 720px) {
+  #card-edit-modal .modal-card {
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+  }
+  .card-edit-layout {
+    grid-template-columns: 1fr;
+  }
+  .card-edit-preview {
+    width: 170px;
+    margin: 0 auto;
+  }
+  .card-edit-fields {
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+  }
+}
+
 .app-footer {
   margin-top: auto;
   padding-top: 16px;

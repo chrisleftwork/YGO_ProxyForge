@@ -13,6 +13,7 @@ import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
 import { renderCard } from './renderer.js';
+import { initCardEditDialog, openCardEditDialog, applyCardEdits } from './card_edit.js';
 import { exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 
@@ -38,6 +39,9 @@ const state = {
   },
   // Array of { uid, cardJson, qty, artIndex, customArtUrl, model, canvas }
   deck: [],
+  // Card ID -> the model fields the user edited ({ name, desc, attribute, level, linkArrows, ... },
+  // only those that differ from the generated model); applies to every copy of that card
+  textOverrides: new Map(),
   isLoading: false,
   hasPythonBackend: false,
 };
@@ -175,10 +179,28 @@ async function renderDeckItem(item) {
     model.artworkUrl = item.customArtUrl;
     model.artworkFallbackUrl = '';
   }
+  // Keep the generated model so the edit dialog can diff against it and restore it
+  item.baseModel = { ...model };
+  applyCardEdits(model, state.textOverrides.get(String(item.cardJson.id)), state.lang);
   item.model = model;
+  syncCardActionButtons(item);
   if (item.canvas) {
     await renderCard(item.canvas, model, state.watermark);
   }
+}
+
+function syncCardActionButtons(item) {
+  if (item.editBtn) {
+    item.editBtn.classList.toggle('is-on', state.textOverrides.has(String(item.cardJson.id)));
+  }
+  if (item.resetArtBtn) {
+    item.resetArtBtn.hidden = !item.customArtUrl;
+  }
+}
+
+async function rerenderItemsWithId(cardId) {
+  const targets = state.deck.filter((d) => String(d.cardJson.id) === cardId);
+  await Promise.all(targets.map((d) => renderDeckItem(d)));
 }
 
 async function rerenderAllCards() {
@@ -340,9 +362,36 @@ function createCardElement(item) {
       URL.revokeObjectURL(item.customArtUrl);
     }
     item.customArtUrl = URL.createObjectURL(file);
+    // Clear the input so picking the same file again after a reset still fires 'change'
+    e.target.value = '';
     await renderDeckItem(item);
   });
   uploadLabel.appendChild(uploadInput);
+
+  const resetArtBtn = document.createElement('button');
+  resetArtBtn.type = 'button';
+  resetArtBtn.className = 'btn-mini btn-reset-art';
+  resetArtBtn.textContent = '↺';
+  resetArtBtn.title = t(state.lang, 'cardResetArtTooltip');
+  resetArtBtn.setAttribute('aria-label', t(state.lang, 'cardResetArtTooltip'));
+  resetArtBtn.hidden = !item.customArtUrl;
+  item.resetArtBtn = resetArtBtn;
+  resetArtBtn.addEventListener('click', async () => {
+    if (!item.customArtUrl) return;
+    URL.revokeObjectURL(item.customArtUrl);
+    item.customArtUrl = null;
+    await renderDeckItem(item);
+  });
+
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'btn-mini btn-edit-text';
+  editBtn.textContent = '✎';
+  editBtn.title = t(state.lang, 'cardEditTooltip');
+  editBtn.setAttribute('aria-label', t(state.lang, 'cardEditTooltip'));
+  item.editBtn = editBtn;
+  editBtn.addEventListener('click', () => openCardEditDialog(item));
+  syncCardActionButtons(item);
 
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
@@ -358,7 +407,7 @@ function createCardElement(item) {
     updateTotalBadge();
   });
 
-  actionsGroup.append(errataBtn, uploadLabel, removeBtn);
+  actionsGroup.append(errataBtn, uploadLabel, editBtn, resetArtBtn, removeBtn);
   controls.append(qtyGroup, artGroup, actionsGroup);
   cardEl.append(canvasWrap, controls);
 
@@ -628,11 +677,20 @@ function bindEvents() {
     closeErrataModal();
   });
 
+  // Per-card edit dialog (js/card_edit.js); edits are kept per card ID in state.textOverrides
+  initCardEditDialog({
+    overrides: state.textOverrides,
+    getLang: () => state.lang,
+    getWatermark: () => state.watermark,
+    onChange: rerenderItemsWithId,
+  });
+
   dom.clearDeckBtn.addEventListener('click', () => {
     for (const item of state.deck) {
       if (item.customArtUrl) URL.revokeObjectURL(item.customArtUrl);
     }
     state.deck = [];
+    state.textOverrides.clear();
     dom.deckTextarea.value = '';
     renderPreviewGrid();
     setStatus('', 'info');

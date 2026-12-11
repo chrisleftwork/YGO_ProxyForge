@@ -12,6 +12,7 @@ import {
   loadArtworkImage,
   ensureFontsLoaded,
   isFontLoaded,
+  LINK_ARROW_ORDER,
 } from './assets.js';
 
 export const CARD_WIDTH = 813;
@@ -143,6 +144,14 @@ export const LAYOUT_CONFIG = {
     y: 872,
     fontSize: 22,
     fontFamily: '"YGOEdition", Georgia, serif',
+  },
+  // Box around the Link Rating digit printed on Link frames ("LINK-N", bottom right). Every Link
+  // frame is identical there apart from the digit (mirrors _LINK_RATING_BOX in server/renderer.py)
+  linkRating: {
+    x: 710,
+    y: 1074,
+    width: 46,
+    height: 42,
   },
   effectBoxWatermark: {
     centerX: 406.5,
@@ -830,6 +839,35 @@ function renderFrameLayer(ctx, frameImg) {
 }
 
 /**
+ * For a Link model whose Link Rating differs from its number of lit arrows (the rating its
+ * frame prints), the arrows of a frame that prints that rating; otherwise null.
+ */
+function linkRatingDonorArrows(model) {
+  if (model.frameType !== 'link') return null;
+  const lit = new Set(model.linkArrows || []);
+  const arrowCount = LINK_ARROW_ORDER.filter((c) => lit.has(c)).length;
+  const rating = Number(model.linkRating);
+  if (arrowCount === 0 || !Number.isInteger(rating) || rating === arrowCount) return null;
+  if (rating < 1 || rating > LINK_ARROW_ORDER.length) return null;
+  return LINK_ARROW_ORDER.slice(0, rating);
+}
+
+/**
+ * Layer 2b: a Link Rating that differs from the number of arrows. The "LINK-N" digit is part
+ * of the frame art, so the digit box is copied from a frame that prints the wanted rating.
+ */
+function renderLinkRatingLayer(ctx, donorFrameImg) {
+  if (!donorFrameImg) return;
+  const { x, y, width, height } = LAYOUT_CONFIG.linkRating;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, width, height);
+  ctx.clip();
+  ctx.drawImage(donorFrameImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+  ctx.restore();
+}
+
+/**
  * Draws the localized attribute name horizontally in white near the top of the attribute orb.
  */
 function renderAttributeLabel(ctx, labelText, cfg) {
@@ -994,15 +1032,25 @@ function renderPendulumLayer(ctx, model) {
   if (!model.isPendulum) return;
   const cfg = LAYOUT_CONFIG.pendulum;
 
-  if (model.pendScale !== null && model.pendScale !== undefined) {
+  // Left and right Scales can be edited apart; models without them use the shared pendScale
+  const leftScale = model.pendScaleLeft ?? model.pendScale;
+  const rightScale = model.pendScaleRight ?? model.pendScale;
+  if (leftScale !== null && leftScale !== undefined) {
     ctx.save();
     ctx.fillStyle = '#111111';
     ctx.font = `${cfg.scaleFontSize}px ${cfg.scaleFontFamily}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    const scale = String(model.pendScale);
-    ctx.fillText(scale, cfg.scaleLeftCenterX, cfg.scaleBaselineY);
-    ctx.fillText(scale, cfg.scaleRightCenterX, cfg.scaleBaselineY);
+    ctx.fillText(String(leftScale), cfg.scaleLeftCenterX, cfg.scaleBaselineY);
+    ctx.restore();
+  }
+  if (rightScale !== null && rightScale !== undefined) {
+    ctx.save();
+    ctx.fillStyle = '#111111';
+    ctx.font = `${cfg.scaleFontSize}px ${cfg.scaleFontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(String(rightScale), cfg.scaleRightCenterX, cfg.scaleBaselineY);
     ctx.restore();
   }
 
@@ -1228,12 +1276,16 @@ export async function renderCard(canvas, model, watermark = { text: '', mode: 'n
     model.spellTrapIcon ? getIconImage(model.spellTrapIcon) : Promise.resolve(null),
     watermark?.effectLogo ? getEffectLogoImage() : Promise.resolve(null),
   ]);
+  // Loaded before drawing starts, so each render still draws in one go
+  const linkRatingDonor = linkRatingDonorArrows(model);
+  const linkRatingImg = linkRatingDonor ? await getFrameImage('link', linkRatingDonor) : null;
 
   ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
 
   // 5-Layer Pipeline (+ optional subtle effect-box logo behind text)
   renderArtworkLayer(ctx, artworkImg, model);
   renderFrameLayer(ctx, frameImg);
+  renderLinkRatingLayer(ctx, linkRatingImg);
   await renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg);
   renderEffectBoxLogoLayer(ctx, effectLogoImg, watermark);
   renderPendulumLayer(ctx, model);

@@ -264,6 +264,178 @@
       </div>
     </form>
   </dialog>
+
+  <dialog id="card-edit-modal" class="modal">
+    <form id="card-edit-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 data-i18n="editModalTitle">Edit Card</h2>
+        <button id="card-edit-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+      </div>
+      <p class="modal-hint" data-i18n="editModalHint">Changes apply to every copy of this card.</p>
+
+      <div class="card-edit-layout">
+        <div class="card-edit-preview">
+          <canvas id="card-edit-preview-canvas" class="proxy-canvas" width="813" height="1185"
+            aria-hidden="true"></canvas>
+        </div>
+
+        <div class="card-edit-fields">
+          <!-- Each field: data-edit-field ties it to its Reset (data-reset-field); js/card_edit.js
+               hides the fields a card does not print -->
+          <div class="form-group edit-field" data-edit-field="name">
+            <div class="edit-field-head">
+              <label for="card-edit-name" data-i18n="editNameLabel">Name</label>
+              <button type="button" class="btn-field-reset" data-reset-field="name"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <input id="card-edit-name" type="text" />
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="typeLine">
+            <div class="edit-field-head">
+              <label for="card-edit-typeline" data-i18n="editTypeLineLabel">Type line</label>
+              <button type="button" class="btn-field-reset" data-reset-field="typeLine"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <input id="card-edit-typeline" type="text" />
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="attribute">
+            <div class="edit-field-head">
+              <span id="card-edit-attribute-label" class="edit-field-label"
+                data-i18n="editAttributeLabel">Attribute</span>
+              <button type="button" class="btn-field-reset" data-reset-field="attribute"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <div id="card-edit-attribute" class="edit-chip-picker" role="radiogroup"
+              aria-labelledby="card-edit-attribute-label"></div>
+          </div>
+
+          <div class="edit-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="level">
+              <div class="edit-field-head">
+                <label id="card-edit-level-label" for="card-edit-level">Level</label>
+                <button type="button" class="btn-field-reset" data-reset-field="level"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <input id="card-edit-level" type="number" min="0" max="12" step="1" data-edit-key="level" />
+            </div>
+
+            <div class="form-group edit-field" data-edit-field="pendScale">
+              <div class="edit-field-head">
+                <label for="card-edit-scale" data-i18n="editPendScaleLabel">Pendulum Scale</label>
+                <button type="button" class="btn-field-reset" data-reset-field="pendScale"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <div id="card-edit-scale-both">
+                <input id="card-edit-scale" type="number" min="0" max="13" step="1"
+                  data-edit-key="pendScaleLeft" />
+              </div>
+              <div id="card-edit-scale-sides" class="edit-scale-sides" hidden>
+                <label class="edit-inline-input">
+                  <span data-i18n="editPendScaleLeftLabel">Left</span>
+                  <input id="card-edit-scale-left" type="number" min="0" max="13" step="1"
+                    data-edit-key="pendScaleLeft" />
+                </label>
+                <label class="edit-inline-input">
+                  <span data-i18n="editPendScaleRightLabel">Right</span>
+                  <input id="card-edit-scale-right" type="number" min="0" max="13" step="1"
+                    data-edit-key="pendScaleRight" />
+                </label>
+              </div>
+              <label class="edit-check" for="card-edit-scale-split">
+                <input id="card-edit-scale-split" type="checkbox" />
+                <span data-i18n="editPendScaleSplitLabel">Different left and right Scales</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="edit-row edit-link-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="linkArrows">
+              <div class="edit-field-head">
+                <span id="card-edit-arrows-label" class="edit-field-label"
+                  data-i18n="editLinkArrowsLabel">Link Arrows</span>
+                <button type="button" class="btn-field-reset" data-reset-field="linkArrows"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <div id="card-edit-arrows" class="link-arrow-grid" role="group"
+                aria-labelledby="card-edit-arrows-label"></div>
+              <p id="card-edit-arrows-hint" class="edit-hint"></p>
+            </div>
+
+            <div class="form-group edit-field" data-edit-field="linkRating">
+              <div class="edit-field-head">
+                <label for="card-edit-link-rating" data-i18n="editLinkRatingLabel">Link Rating</label>
+                <button type="button" class="btn-field-reset" data-reset-field="linkRating"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <input id="card-edit-link-rating" type="number" min="1" max="8" step="1"
+                data-edit-key="linkRating" />
+            </div>
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="spellTrapIcon">
+            <div class="edit-field-head">
+              <span id="card-edit-icon-label" class="edit-field-label" data-i18n="editIconLabel">Icon</span>
+              <button type="button" class="btn-field-reset" data-reset-field="spellTrapIcon"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <div id="card-edit-icon" class="edit-chip-picker" role="radiogroup"
+              aria-labelledby="card-edit-icon-label"></div>
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="pendDesc">
+            <div class="edit-field-head">
+              <label for="card-edit-pend" data-i18n="editPendDescLabel">Pendulum effect</label>
+              <button type="button" class="btn-field-reset" data-reset-field="pendDesc"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <textarea id="card-edit-pend" rows="3"></textarea>
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="desc">
+            <div class="edit-field-head">
+              <label for="card-edit-desc" data-i18n="editDescLabel">Effect text</label>
+              <button type="button" class="btn-field-reset" data-reset-field="desc"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <textarea id="card-edit-desc" rows="7"></textarea>
+          </div>
+
+          <div class="edit-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="atk">
+              <div class="edit-field-head">
+                <label for="card-edit-atk" data-i18n="editAtkLabel">ATK</label>
+                <button type="button" class="btn-field-reset" data-reset-field="atk"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <input id="card-edit-atk" type="text" />
+            </div>
+            <div class="form-group edit-field" data-edit-field="def">
+              <div class="edit-field-head">
+                <label for="card-edit-def" data-i18n="editDefLabel">DEF</label>
+                <button type="button" class="btn-field-reset" data-reset-field="def"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <input id="card-edit-def" type="text" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="btn-row card-edit-actions">
+        <button id="card-edit-restore-btn" type="button" class="btn btn-reset-edits" data-i18n="editRestoreBtn">
+          Reset all edits
+        </button>
+        <button id="card-edit-cancel-btn" type="button" class="btn btn-secondary" data-i18n="errataCancelBtn">
+          Cancel
+        </button>
+        <button id="card-edit-save-btn" type="submit" class="btn btn-primary" data-i18n="editSaveBtn">
+          Save
+        </button>
+      </div>
+    </form>
+  </dialog>
 </body>
 
 </html>

@@ -22,6 +22,7 @@ from .config import (
     FONT_FILES,
     FRAME_FILES,
     ICON_FILES,
+    LINK_ARROW_ORDER,
     link_frame_path,
 )
 
@@ -52,6 +53,10 @@ _PEND_SCALE_Y = 862
 _PEND_SCALE_SIZE = 50
 _PEND_EFFECT_Y = 899
 _PEND_EFFECT_MAX_H = 160
+
+# Box (x, y, w, h) around the Link Rating digit printed on Link frames ("LINK-N", bottom right).
+# Every Link frame is identical there apart from the digit (mirrors LAYOUT_CONFIG.linkRating in js/renderer.js)
+_LINK_RATING_BOX = (710, 1074, 46, 42)
 
 _LOCK = threading.Lock()
 _HTTP_SESSION = requests.Session()
@@ -105,6 +110,23 @@ def get_frame_image(frame_type: str, link_arrows=None) -> Image.Image:
     if frame_type == "link":
         rel = link_frame_path(link_arrows) or FRAME_FILES["effect"]
     return _load_frame(rel)
+
+
+def _paste_link_rating(canvas: Image.Image, model: dict[str, Any]) -> None:
+    """A Link Rating other than the number of lit arrows (the rating the frame prints): the digit
+    is part of the frame art, so the digit box is copied from a frame that prints that rating."""
+    lit = set(model.get("linkArrows") or ())
+    arrow_count = sum(1 for code in LINK_ARROW_ORDER if code in lit)
+    try:
+        rating = int(model.get("linkRating"))
+    except (TypeError, ValueError):
+        return
+    if arrow_count == 0 or rating == arrow_count or not 1 <= rating <= len(LINK_ARROW_ORDER):
+        return
+    donor = _load_frame(link_frame_path(LINK_ARROW_ORDER[:rating]))
+    x, y, w, h = _LINK_RATING_BOX
+    patch = donor.crop((x, y, x + w, y + h))
+    canvas.paste(patch, (x, y), patch)
 
 
 @lru_cache(maxsize=64)
@@ -358,6 +380,8 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     # 2. Frame layer
     frame_img = get_frame_image(frame_type, model.get("linkArrows"))
     canvas.paste(frame_img, (0, 0), frame_img)
+    if frame_type == "link":
+        _paste_link_rating(canvas, model)
 
     # 3. Attribute & Level / Spell-Trap icons
     attr_img = get_attribute_image(model.get("attribute", ""))
@@ -402,10 +426,14 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
 
     # 4b. Pendulum box: scales in the side columns, Pendulum Effect in the middle
     if is_pendulum:
-        scale = model.get("pendScale")
-        if scale is not None:
-            scale_font = get_font("pendulum_scale", _PEND_SCALE_SIZE)
-            for sx in _PEND_SCALE_X:
+        # Left and right Scales can be edited apart; models without them use the shared pendScale
+        shared_scale = model.get("pendScale")
+        scale_font = get_font("pendulum_scale", _PEND_SCALE_SIZE)
+        for sx, key in zip(_PEND_SCALE_X, ("pendScaleLeft", "pendScaleRight")):
+            scale = model.get(key)
+            if scale is None:
+                scale = shared_scale
+            if scale is not None:
                 draw.text((sx, _PEND_SCALE_Y), str(scale), font=scale_font, fill="#111111", anchor="ms")
         if model.get("pendDesc"):
             px_, py_, pw_, ph_ = _PEND_TEXT

@@ -291,6 +291,18 @@ export async function getAttributeImage(attribute) {
   return loadImageSafe(`${ASSET_BASE_URL}/${rel}`);
 }
 
+/** URL of an Attribute orb, for showing it in the page (null if unknown). */
+export function getAttributeAssetUrl(attribute) {
+  const rel = ATTRIBUTE_FILES[(attribute || '').toUpperCase()];
+  return rel ? `${ASSET_BASE_URL}/${rel}` : null;
+}
+
+/** URL of a Level/Rank star or Spell/Trap icon, for showing it in the page (null if unknown). */
+export function getIconAssetUrl(iconKey) {
+  const rel = ICON_FILES[iconKey];
+  return rel ? `${ASSET_BASE_URL}/${rel}` : null;
+}
+
 export async function getIconImage(iconKey) {
   const rel = ICON_FILES[iconKey];
   if (!rel) return null;
