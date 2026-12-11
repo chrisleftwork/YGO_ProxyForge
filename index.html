@@ -309,6 +309,13 @@
           Scarica file di taglio (SVG)
         </button>
       </section>
+
+      <section class="panel">
+        <h2 data-i18n="settingsTitle">Settings</h2>
+        <button id="save-settings-btn" type="button" class="btn btn-secondary" data-i18n="saveSettingsBtn">
+          Save settings
+        </button>
+      </section>
     </aside>
 
     <main class="preview-area">
@@ -379,6 +386,8 @@
       </footer>
     </main>
   </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <dialog id="errata-modal" class="modal">
     <form id="errata-form" class="modal-card" method="dialog">

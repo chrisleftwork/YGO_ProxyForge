@@ -472,6 +472,30 @@ select:focus {
 .status-warn { color: var(--warn); }
 .status-error { color: var(--danger); }
 
+/* Bottom toast (whether the settings were saved), shown for a few seconds */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 10px 16px;
+  border: 1px solid var(--border-hover-strong);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  font-size: 0.86rem;
+  font-weight: 600;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.3s, visibility 0.3s;
+}
+
+.toast.is-shown {
+  opacity: 1;
+  visibility: visible;
+}
+
 .large-deck-warning {
   display: flex;
   flex-wrap: wrap;

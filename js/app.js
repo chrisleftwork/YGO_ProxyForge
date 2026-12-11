@@ -20,6 +20,7 @@ import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
 import { initTheme } from './theme.js';
+import { initSettings } from './settings.js';
 
 const state = {
   lang: 'en',
@@ -136,6 +137,7 @@ function cacheDom() {
   dom.largeDeckWarning = document.getElementById('large-deck-warning');
   dom.largeDeckWarningText = document.getElementById('large-deck-warning-text');
   dom.downloadLocalLink = document.getElementById('download-local-link');
+  dom.toast = document.getElementById('toast');
 }
 
 function applyTranslations() {
@@ -158,6 +160,15 @@ function applyTranslations() {
 function setStatus(message, type = 'info') {
   dom.statusMessage.textContent = message;
   dom.statusMessage.className = `status-message status-${type}`;
+}
+
+// The bottom toast: shown for a few seconds, then it fades
+let toastTimer = 0;
+function showToast(message, type) {
+  dom.toast.textContent = message;
+  dom.toast.className = `toast is-shown status-${type}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => dom.toast.classList.remove('is-shown'), 3000);
 }
 
 function setProgress(done, total) {
@@ -973,6 +984,9 @@ async function init() {
   bindEvents();
   initAdaptiveFavicon();
   initTheme();
+  initSettings((ok) =>
+    showToast(t(state.lang, ok ? 'settingsSaved' : 'settingsSaveError'), ok ? 'success' : 'error')
+  );
   const [, , , , hasPython] = await Promise.all([
     preloadCoreAssets(),
     initCatalog(),
