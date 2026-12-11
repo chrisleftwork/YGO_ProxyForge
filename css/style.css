@@ -65,6 +65,144 @@
   --radius: 10px;
 }
 
+/* Colour themes: the hover and raised shades follow from each palette below */
+:root[data-theme] {
+  --primary-hover: color-mix(in srgb, var(--primary) 85%, #000);
+  --accent-hover: color-mix(in srgb, var(--accent) 85%, #000);
+  --bg-button: color-mix(in srgb, var(--text-main) 10%, var(--bg-panel));
+  --bg-button-hover: color-mix(in srgb, var(--text-main) 18%, var(--bg-panel));
+  --bg-mini: color-mix(in srgb, var(--text-main) 8%, var(--bg-panel));
+  --border-hover: color-mix(in srgb, var(--text-muted) 45%, var(--bg-panel));
+  --border-hover-strong: color-mix(in srgb, var(--text-muted) 55%, var(--bg-panel));
+  --arrow-off: color-mix(in srgb, var(--text-muted) 45%, var(--bg-panel));
+}
+
+:root[data-theme='duel-disk'] {
+  --bg-main: #060a14;
+  --bg-sidebar: #0a1120;
+  --bg-panel: #0f1829;
+  --bg-input: #060a14;
+  --border: rgba(148, 163, 184, 0.14);
+  --text-main: #e2e8f0;
+  --text-muted: #8394b0;
+  --primary: #22d3ee;
+  --on-primary: #04121a;
+  --accent: #6366f1;
+  --on-accent: #fff;
+  --danger: #f43f5e;
+  --link-hover: #67e8f9;
+}
+
+:root[data-theme='millennium'] {
+  --bg-main: #0a1411;
+  --bg-sidebar: #0d1a16;
+  --bg-panel: #11211b;
+  --bg-input: #0a1411;
+  --border: rgba(163, 190, 175, 0.14);
+  --text-main: #e6eee9;
+  --text-muted: #8ea89b;
+  --primary: #d4945f;
+  --on-primary: #1c1006;
+  --accent: #34d399;
+  --danger: #f05252;
+  --link-hover: #e8b385;
+}
+
+:root[data-theme='duel-table'] {
+  --bg-main: #111214;
+  --bg-sidebar: #16171a;
+  --bg-panel: #1c1e22;
+  --bg-input: #111214;
+  --border: rgba(255, 255, 255, 0.08);
+  --text-main: #e5e5e5;
+  --text-muted: #9ca3af;
+  --primary: #ef4444;
+  --accent: #a1a1aa;
+  --danger: #f97316;
+  --link-hover: #f87171;
+}
+
+:root[data-theme='binder'] {
+  --bg-main: #f4efe6;
+  --bg-sidebar: #fbf8f2;
+  --bg-panel: #ffffff;
+  --bg-input: #f4efe6;
+  --border: rgba(60, 50, 30, 0.14);
+  --text-main: #2b2a27;
+  --text-muted: #6b665c;
+  --primary: #0f766e;
+  --accent: #b45309;
+  --on-accent: #fff;
+  --danger: #dc2626;
+  --success: #15803d;
+  --warn: #b45309;
+  --link-hover: #115e59;
+  --arrow-off: color-mix(in srgb, var(--text-muted) 65%, var(--bg-panel));
+}
+
+:root[data-theme='original'] {
+  --bg-main: #090613;
+  --bg-sidebar: #0c081a;
+  --bg-panel: #0f0b1f;
+  --bg-input: #090613;
+  --border: rgba(255, 255, 255, 0.08);
+  --text-main: #e2dff5;
+  --text-muted: #9f9abf;
+  --primary: #d4af37;
+  --on-primary: #07050f;
+  --accent: #8a2be2;
+  --on-accent: #fff;
+  --danger: #ff007f;
+  --link-hover: #e6c65c;
+}
+
+/* On the tint of a checked chip, muted labels would be too faint on some palettes */
+:root[data-theme] .edit-chip:has(input:checked) {
+  color: var(--text-main);
+}
+
+/* Duel Table's danger colour is a bright orange: a white × would be faint on it */
+:root[data-theme='duel-table'] .btn-remove:hover {
+  color: var(--bg-main);
+}
+
+/* Binder is light: replace the few fixed colours that only read on a dark background */
+:root[data-theme='binder'] .brand-logo {
+  content: url('../assets/LogoDark.png');
+}
+
+:root[data-theme='binder'] .footer-disclaimer {
+  opacity: 1;
+}
+
+:root[data-theme='binder'] .panel h2 {
+  color: var(--text-main);
+}
+
+:root[data-theme='binder'] .link-arrow-centre {
+  background: var(--bg-button);
+}
+
+:root[data-theme='binder'] .large-deck-warning,
+:root[data-theme='binder'] .large-deck-warning-link,
+:root[data-theme='binder'] .btn-errata.is-on,
+:root[data-theme='binder'] .btn-field-reset,
+:root[data-theme='binder'] .btn-reset-edits {
+  color: #92400e;
+}
+
+:root[data-theme='binder'] .large-deck-warning-link:hover {
+  color: #78350f;
+}
+
+:root[data-theme='binder'] .toolbar-link-download {
+  color: #047857;
+}
+
+:root[data-theme='binder'] .toolbar-link-download:hover {
+  color: #065f46;
+}
+
 *,
 *::before,
 *::after {
@@ -140,7 +278,8 @@ body {
   color: var(--text-muted);
 }
 
-.lang-picker select {
+.lang-picker select,
+.toolbar-end select {
   background: var(--bg-panel);
   color: var(--text-main);
   border: 1px solid var(--border);
@@ -376,10 +515,15 @@ select:focus {
   flex-wrap: wrap;
 }
 
-.toolbar-links {
+.toolbar-links,
+.toolbar-end {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.toolbar-end select {
+  width: auto;
 }
 
 .toolbar-link {

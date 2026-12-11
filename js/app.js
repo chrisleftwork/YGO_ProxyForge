@@ -18,6 +18,7 @@ import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
+import { initTheme } from './theme.js';
 
 const state = {
   lang: 'en',
@@ -884,6 +885,7 @@ async function init() {
   applyTranslations();
   bindEvents();
   initAdaptiveFavicon();
+  initTheme();
   const [, , , , hasPython] = await Promise.all([
     preloadCoreAssets(),
     initCatalog(),

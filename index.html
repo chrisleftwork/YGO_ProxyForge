@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YGO Edison Proxy Forge</title>
   <link id="favicon-link" rel="icon" type="image/png" href="./assets/LogoLight.png" />
+  <script>try { const theme = localStorage.getItem('gprx_theme'); if (theme) document.documentElement.dataset.theme = theme; } catch {}</script>
   <link rel="stylesheet" href="./css/style.css?v=6" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
   <script type="module" src="./js/app.js"></script>
@@ -294,7 +295,18 @@
             <span class="edit-chip-label" data-i18n="viewPrintPreview">Anteprima di stampa</span>
           </label>
         </div>
-        <span id="total-cards-badge" class="badge">0 carte</span>
+        <div class="toolbar-end">
+          <label for="theme-select" class="sr-only" data-i18n="themeLabel">Tema</label>
+          <select id="theme-select">
+            <option value="">Proxy Forge</option>
+            <option value="duel-disk">Duel Disk</option>
+            <option value="millennium" data-i18n="themeMillennium">Millennio</option>
+            <option value="duel-table" data-i18n="themeDuelTable">Tavolo da Duello</option>
+            <option value="binder" data-i18n="themeBinder">Raccoglitore</option>
+            <option value="original" data-i18n="themeOriginal">Originale</option>
+          </select>
+          <span id="total-cards-badge" class="badge">0 carte</span>
+        </div>
       </div>
 
       <div id="large-deck-warning" class="large-deck-warning" role="alert" hidden>
