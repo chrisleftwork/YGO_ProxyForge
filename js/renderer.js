@@ -938,12 +938,10 @@ function drawSpellTrapHeader(ctx, typeLine, iconImg) {
     ctx.font = g.font;
     return measureTextWithAccents(ctx, g.ch);
   };
-  const words = String(typeLine || '')
-    .trim()
-    .replace(/^\[|\]$/g, '')
-    .split(/\s+/)
-    .filter(Boolean)
-    .map(glyphs);
+  // Cased as one line, so a preposition stays small ("Carta de Magia"), then split into words
+  const words = glyphs(String(typeLine || '').trim().replace(/^\[|\]$/g, ''))
+    .reduce((ws, g) => (/\s/.test(g.ch) ? ws.push([]) : ws[ws.length - 1].push(g), ws), [[]])
+    .filter((gs) => gs.length);
   const [open] = glyphs('[');
   const [close] = glyphs(']');
   const wordWidth = (gs) => gs.reduce((sum, g) => sum + width(g), 0) + cfg.tracking * (gs.length - 1);

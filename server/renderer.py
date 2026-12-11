@@ -388,7 +388,7 @@ _ST_HEADER = {
 def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, header_text: str, icon_img) -> None:
     cfg = _ST_HEADER
     font = get_font("type_bold", cfg["font_size"])
-    words = header_text.strip().strip("[]").split()
+    words = _small_caps_case(header_text.strip().strip("[]")).split()
 
     def word_width(word: str) -> float:
         return sum(draw.textlength(ch, font=font) for ch in word) + cfg["tracking"] * (len(word) - 1)
