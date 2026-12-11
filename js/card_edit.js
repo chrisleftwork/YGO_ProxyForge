@@ -41,9 +41,6 @@ const MAX_RANK = 13;
 const MAX_SCALE = 13;
 const MAX_LINK_RATING = LINK_ARROW_ORDER.length;
 
-// Type slot suggestions. YGOPRODeck has three Types that are not translated: they print in English.
-const SLOT_RACES = [...Object.keys(MONSTER_RACES), 'Cyberse', 'Wyrm', 'Illusion'];
-
 // The type line slots after the Type, in print order. A slot without a label key is named by
 // its own words. "Dark Synchro" has no translation, so it stays in English.
 const TYPE_SLOTS = [
@@ -378,7 +375,8 @@ function buildArrowGrid() {
  * Fills the type slots with the language's words: Type suggestions, then each slot's options.
  */
 function buildTypeSlots(lang) {
-  dom.typeRaces.replaceChildren(...SLOT_RACES.map((race) => new Option(translateRace(race, lang))));
+  const races = Object.keys(MONSTER_RACES).map((race) => new Option(translateRace(race, lang)));
+  dom.typeRaces.replaceChildren(...races);
   TYPE_SLOTS.forEach((slot, i) => {
     const select = dom.typeSlots[i];
     const words = slot.words.map((word) => translateSubtype(word, lang));

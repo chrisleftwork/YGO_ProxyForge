@@ -878,6 +878,9 @@ export const MONSTER_RACES = {
   Plant: { it: 'Pianta', en: 'Plant', fr: 'Plante', de: 'Pflanze', pt: 'Planta' },
   Machine: { it: 'Macchina', en: 'Machine', fr: 'Machine', de: 'Maschine', pt: 'Máquina' },
   Psychic: { it: 'Psichico', en: 'Psychic', fr: 'Psychique', de: 'Psi', pt: 'Psíquico' },
+  Wyrm: { it: 'Wyrm', en: 'Wyrm', fr: 'Wyrm', de: 'Wyrm', pt: 'Wyrm' },
+  Cyberse: { it: 'Cyberso', en: 'Cyberse', fr: 'Cyberse', de: 'Cyberse', pt: 'Ciberso' },
+  Illusion: { it: 'Illusione', en: 'Illusion', fr: 'Illusion', de: 'Illusion', pt: 'Ilusão' },
   'Divine-Beast': {
     it: 'Bestia Divina',
     en: 'Divine-Beast',
