@@ -381,8 +381,8 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
                 # Rank stars run left to right from the left edge, Level stars right to left
                 sx = 83 + i * (46 + 5) if is_rank else 730 - 46 - i * (46 + 5)
                 canvas.paste(star_resized, (sx, 148), star_resized)
-    elif is_skill:
-        pass  # no attribute, Level or header: the type line goes in the text box
+    elif is_skill or category == "token":
+        pass  # no attribute, Level or header (Skill: the type line goes in the text box; non-monster Token: none)
     else:
         header_text = model.get("typeLine") or model.get("spellTrapHeader") or ""
         icon_key = model.get("spellTrapIcon")

@@ -7,6 +7,7 @@ import { t, SUPPORTED_LANGS } from './i18n.js';
 import { parseDeckInput } from './parser.js';
 import { resolveDeckCards } from './api.js';
 import { mapYgoProToRenderModel } from './model.js';
+import { isBlankToken, createBlankTokenCardJson, mapBlankTokenToRenderModel } from './blank_token.js';
 import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, refetchTokenStats } from './tokens.js';
@@ -52,6 +53,8 @@ function cacheDom() {
   dom.ydkFileInput = document.getElementById('ydk-file-input');
   dom.loadDeckBtn = document.getElementById('load-deck-btn');
   dom.clearDeckBtn = document.getElementById('clear-deck-btn');
+  dom.addMonsterTokenBtn = document.getElementById('add-monster-token-btn');
+  dom.addNonMonsterTokenBtn = document.getElementById('add-nonmonster-token-btn');
   dom.refetchTokenStatsBtn = document.getElementById('refetch-token-stats-btn');
   dom.edisonErrataToggle = document.getElementById('edison-errata-toggle');
   dom.magicWordingToggle = document.getElementById('magic-wording-toggle');
@@ -159,13 +162,15 @@ function syncCardErrataButton(item) {
 async function renderDeckItem(item) {
   const effectiveErrata = item.useEdisonErrata ?? state.useEdisonErrata;
   syncCardErrataButton(item);
-  const model = mapYgoProToRenderModel(
-    item.cardJson,
-    state.lang,
-    item.artIndex,
-    effectiveErrata,
-    state.useMagicWording
-  );
+  const model = isBlankToken(item.cardJson)
+    ? await mapBlankTokenToRenderModel(item.cardJson, state.lang, state.useMagicWording)
+    : mapYgoProToRenderModel(
+        item.cardJson,
+        state.lang,
+        item.artIndex,
+        effectiveErrata,
+        state.useMagicWording
+      );
   if (item.customArtUrl) {
     model.artworkUrl = item.customArtUrl;
     model.artworkFallbackUrl = '';
@@ -196,6 +201,30 @@ async function handleRefetchTokenStats() {
   } finally {
     dom.refetchTokenStatsBtn.disabled = false;
   }
+}
+
+/**
+ * Adds one blank Token ('monster' or 'nonmonster') to the end of the deck.
+ */
+async function addBlankToken(kind) {
+  const uid = uidCounter++;
+  const item = {
+    uid,
+    cardJson: createBlankTokenCardJson(kind, uid),
+    qty: 1,
+    artIndex: 0,
+    useEdisonErrata: null,
+    customArtUrl: null,
+    model: null,
+    canvas: null,
+    errataBtn: null,
+  };
+  state.deck.push(item);
+  const cardEl = createCardElement(item);
+  dom.previewGrid.appendChild(cardEl);
+  updateTotalBadge();
+  await renderDeckItem(item);
+  cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function createCardElement(item) {
@@ -365,9 +394,10 @@ async function handleLoadDeck() {
   try {
     const { resolved, notFound } = await resolveDeckCards(entries, state.lang, setProgress);
 
-    // Revoke old custom URLs
+    // Blank Tokens the user added by hand stay; revoke the old custom art of everything else
+    const keptTokens = state.deck.filter((old) => isBlankToken(old.cardJson));
     for (const old of state.deck) {
-      if (old.customArtUrl) URL.revokeObjectURL(old.customArtUrl);
+      if (old.customArtUrl && !isBlankToken(old.cardJson)) URL.revokeObjectURL(old.customArtUrl);
     }
 
     state.deck = resolved.map(({ entry, cardJson }) => ({
@@ -381,6 +411,7 @@ async function handleLoadDeck() {
       canvas: null,
       errataBtn: null,
     }));
+    state.deck.push(...keptTokens);
 
     renderPreviewGrid();
     await rerenderAllCards();
@@ -425,7 +456,8 @@ async function handleLanguageChange(newLang) {
   state.isLoading = true;
   dom.exportPdfBtn.disabled = true;
   try {
-    const idEntries = state.deck.map((item) => ({
+    // Blank Tokens have no online data; they re-render in the new language below
+    const idEntries = state.deck.filter((item) => !isBlankToken(item.cardJson)).map((item) => ({
       query: String(item.cardJson.id),
       isId: true,
       qty: item.qty,
@@ -467,6 +499,8 @@ function handleYdkFile(file) {
 function bindEvents() {
   dom.langSelect.addEventListener('change', (e) => handleLanguageChange(e.target.value));
   dom.loadDeckBtn.addEventListener('click', handleLoadDeck);
+  dom.addMonsterTokenBtn.addEventListener('click', () => addBlankToken('monster'));
+  dom.addNonMonsterTokenBtn.addEventListener('click', () => addBlankToken('nonmonster'));
   dom.refetchTokenStatsBtn.addEventListener('click', handleRefetchTokenStats);
   dom.edisonErrataToggle.addEventListener('change', async (e) => {
     state.useEdisonErrata = e.target.checked;

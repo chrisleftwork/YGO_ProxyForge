@@ -870,8 +870,9 @@ async function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg)
         ctx.drawImage(levelImg, starX, y, size, size);
       }
     }
-  } else if (model.cardCategory === 'skill') {
-    // Skill cards have no attribute, Level or header: the type line goes in the text box
+  } else if (model.cardCategory === 'skill' || model.cardCategory === 'token') {
+    // Skill cards have no attribute, Level or header: the type line goes in the text box.
+    // Non-monster Tokens print none of them.
   } else {
     // Spell / Trap header right-aligned under title bar in Small Caps, with optional icon inside brackets
     drawSpellTrapHeader(ctx, model.typeLine, spellTrapIconImg);
