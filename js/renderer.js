@@ -34,9 +34,9 @@ export const LAYOUT_CONFIG = {
   // Pendulum frames: wider, shorter artwork window (inner window 55,212 702x525)
   pendulumArtwork: {
     x: 48,
-    y: 206,
+    y: 210, // top matched to real Pendulum scans
     width: 717,
-    height: 537,
+    height: 533,
   },
   title: {
     x: 60,
@@ -717,9 +717,9 @@ function fillSmallCaps(
 }
 
 /**
- * Draws an image with object-fit: cover centered inside a target rectangle.
+ * Draws an image with object-fit: cover inside a target rectangle, centred unless alignTop is set.
  */
-function drawImageCover(ctx, img, dx, dy, dWidth, dHeight) {
+function drawImageCover(ctx, img, dx, dy, dWidth, dHeight, alignTop = false) {
   const sRatio = img.width / img.height;
   const dRatio = dWidth / dHeight;
 
@@ -733,7 +733,7 @@ function drawImageCover(ctx, img, dx, dy, dWidth, dHeight) {
     sx = (img.width - sWidth) / 2;
   } else {
     sHeight = img.width / dRatio;
-    sy = (img.height - sHeight) / 2;
+    sy = alignTop ? 0 : (img.height - sHeight) / 2;
   }
 
   ctx.drawImage(img, sx, sy, sWidth, sHeight, dx, dy, dWidth, dHeight);
@@ -814,7 +814,8 @@ function renderArtworkLayer(ctx, artworkImg, model) {
     ctx.beginPath();
     ctx.rect(x, y, width, height);
     ctx.clip();
-    drawImageCover(ctx, artworkImg, x, y, width, height);
+    // Pendulum artwork also covers the Pendulum box, so the window shows its top part, as on real cards
+    drawImageCover(ctx, artworkImg, x, y, width, height, Boolean(model?.isPendulum));
     ctx.restore();
   }
 }

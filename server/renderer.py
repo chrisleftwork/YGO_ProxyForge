@@ -45,7 +45,7 @@ ATTR_LABEL_OFFSET_Y = 14  # label centre below the orb's top edge
 ATTR_LABEL_FONT_SIZE = 12
 
 # Pendulum layout (813x1185 space), matching LAYOUT_CONFIG.pendulum in js/renderer.js
-_PEND_ART = (48, 206, 717, 537)
+_PEND_ART = (48, 210, 717, 533)  # top matched to real Pendulum scans
 _PEND_TEXT = (130, 752, 553, 120)  # x, y, width, max height
 _PEND_SCALE_X = (84.5, 728.5)
 _PEND_SCALE_Y = 862
@@ -187,7 +187,9 @@ def load_artwork_image(url: str, fallback_url: str = "") -> Image.Image | None:
     return None
 
 
-def _draw_cover_image(base: Image.Image, img: Image.Image, x: int, y: int, w: int, h: int) -> None:
+def _draw_cover_image(
+    base: Image.Image, img: Image.Image, x: int, y: int, w: int, h: int, align_top: bool = False
+) -> None:
     iw, ih = img.size
     if iw == 0 or ih == 0:
         return
@@ -195,7 +197,7 @@ def _draw_cover_image(base: Image.Image, img: Image.Image, x: int, y: int, w: in
     nw, nh = max(1, int(round(iw * scale))), max(1, int(round(ih * scale)))
     resized = img.resize((nw, nh), Image.Resampling.LANCZOS)
     left = max(0, (nw - w) // 2)
-    top = max(0, (nh - h) // 2)
+    top = 0 if align_top else max(0, (nh - h) // 2)
     cropped = resized.crop((left, top, left + w, top + h))
     base.paste(cropped, (x, y), cropped if cropped.mode == "RGBA" else None)
 
@@ -348,7 +350,10 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     # 1. Artwork layer (x=92, y=214, w=629, h=622)
     artwork = load_artwork_image(model.get("artworkUrl", ""), model.get("artworkFallbackUrl", ""))
     if artwork is not None:
-        _draw_cover_image(canvas, artwork, *(_PEND_ART if is_pendulum else (92, 214, 629, 622)))
+        # Pendulum artwork also covers the Pendulum box, so the window shows its top part, as on real cards
+        _draw_cover_image(
+            canvas, artwork, *(_PEND_ART if is_pendulum else (92, 214, 629, 622)), align_top=is_pendulum
+        )
 
     # 2. Frame layer
     frame_img = get_frame_image(frame_type, model.get("linkArrows"))
