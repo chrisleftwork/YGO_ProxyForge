@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import re
 import threading
 from collections import deque
 from functools import lru_cache
@@ -243,6 +244,69 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFon
     return lines
 
 
+# Small Caps casing of card names and type lines (mirrors buildSmallCapsSegments and
+# resolveSmallCapsRuns in js/renderer.js): the title and type fonts draw capitals full height and
+# lower case as small caps, so a word's first letter is capitalised and the rest lowered, while
+# articles and prepositions stay small after a title's first word.
+_TITLE_STOPWORDS = frozenset(
+    # Italian articles, prepositions & conjunctions
+    "il lo la i gli le un uno una di a da in con su per tra fra "
+    "del dello della dei degli delle al allo alla ai agli alle "
+    "dal dallo dalla dai dagli dalle nel nello nella nei negli nelle "
+    "sul sullo sulla sui sugli sulle col coi e ed o od "
+    # English
+    "the an of to on at by for from with and or as into onto "
+    # French
+    "les des du de au aux en dans par pour sur avec et ou "
+    # German
+    "der die das den dem ein eine einer eines einem einen "
+    "und oder im am auf aus bei mit nach von vom zu zum zur für "
+    # Portuguese
+    "os as um uma uns umas do dos das em no na nos nas pelo pela para com sem".split()
+)
+_ELIDED_STOPWORDS = frozenset("l gl un d c s m t v dell all dall nell sull coll quest quell".split())
+_APOSTROPHE_SUFFIXES = frozenset("s t m d re ve ll".split())
+_WORD_EDGES = re.compile(r"^[^a-zA-ZÀ-ÿ0-9]+|[^a-zA-ZÀ-ÿ0-9]+$")
+_CAPITAL = re.compile(r"[A-ZÀ-Ÿ]")
+
+
+def _small_caps_case(text: str) -> str:
+    out = []
+    word_index = 0
+    for token in re.split(r"(\s+)", str(text or "")):
+        if not token or token.isspace():
+            out.append(token)
+            continue
+        parts = re.split(r"([-'’./:\[\]])", token)
+        for i, part in enumerate(parts):
+            if not part:
+                continue
+            if re.fullmatch(r"[-'’./:\[\]]", part):
+                out.append(part)
+                continue
+            core = _WORD_EDGES.sub("", part).lower()
+            if not core:
+                out.append(part.lower())
+                continue
+            prev_delim = parts[i - 1] if i > 0 else ""
+            next_delim = parts[i + 1] if i + 1 < len(parts) else ""
+            if prev_delim in ("'", "’") and core in _APOSTROPHE_SUFFIXES:
+                is_stopword = True
+            elif next_delim in ("'", "’"):
+                is_stopword = core in _ELIDED_STOPWORDS
+            else:
+                is_stopword = word_index > 0 and core in _TITLE_STOPWORDS
+            upper = part.upper()
+            first = None if is_stopword else _CAPITAL.search(upper)
+            if first is None:
+                out.append(upper.lower())
+            else:
+                k = first.start()
+                out.append(upper[:k].lower() + upper[k] + upper[k + 1 :].lower())
+            word_index += 1
+    return "".join(out)
+
+
 def _draw_compressed_text(
     canvas: Image.Image,
     text: str,
@@ -443,7 +507,9 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
 
     # 5. Text layer
     title_font = get_font("title", 80)
-    _draw_compressed_text(canvas, model.get("name", ""), 60, 114, 618, title_font, title_color, anchor="ls")
+    _draw_compressed_text(
+        canvas, _small_caps_case(model.get("name", "")), 60, 114, 618, title_font, title_color, anchor="ls"
+    )
 
     box_top = _PEND_EFFECT_Y if is_pendulum else 893
     cursor_y = box_top
@@ -456,7 +522,9 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     if (is_monster or is_skill) and model.get("typeLine"):
         type_font = get_font("type_bold", 30)
         baseline_y = cursor_y + round(30 * 0.78)
-        _draw_compressed_text(canvas, model["typeLine"], box_x, baseline_y, box_w, type_font, "#111111", anchor="ls")
+        _draw_compressed_text(
+            canvas, _small_caps_case(model["typeLine"]), box_x, baseline_y, box_w, type_font, "#111111", anchor="ls"
+        )
         type_offset = round(30 * 0.85) + 7
         cursor_y += type_offset
         available_h = max(40, max_box_h - type_offset)
