@@ -14,7 +14,7 @@ import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
 import { renderCard } from './renderer.js';
-import { initCardEditDialog, openCardEditDialog, applyCardEdits } from './card_edit.js';
+import { initCardEditDialog, openCardEditDialog, applyCardEdits, applyCardText } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
@@ -30,6 +30,15 @@ const state = {
     mode: 'bottom',
     text: 'PROXY - NOT FOR TOURNAMENT USE',
     effectLogo: true,
+  },
+  // Edition, set code and passcode of every card (see applyCardText)
+  cardText: {
+    editionChoice: 'none',
+    editionCustom: '',
+    setCodeChoice: 'original',
+    setCodeCustom: '',
+    passcodeChoice: 'original',
+    passcodeCustom: '',
   },
   back: {
     mode: 'none',
@@ -96,6 +105,12 @@ function cacheDom() {
   dom.watermarkMode = document.getElementById('watermark-mode');
   dom.watermarkText = document.getElementById('watermark-text');
   dom.watermarkEffectLogo = document.getElementById('watermark-effect-logo');
+  dom.editionChoice = document.getElementById('edition-choice');
+  dom.editionCustom = document.getElementById('edition-custom');
+  dom.setCodeChoice = document.getElementById('set-code-choice');
+  dom.setCodeCustom = document.getElementById('set-code-custom');
+  dom.passcodeChoice = document.getElementById('passcode-choice');
+  dom.passcodeCustom = document.getElementById('passcode-custom');
 
   dom.backModePicker = document.getElementById('back-mode-picker');
   dom.backUploadGroup = document.getElementById('back-upload-group');
@@ -215,6 +230,7 @@ async function renderDeckItem(item) {
   // Keep the generated model so the edit dialog can diff against it and restore it
   item.baseModel = { ...model };
   applyCardEdits(model, state.textOverrides.get(String(item.cardJson.id)), state.lang);
+  applyCardText(model, state.cardText);
   item.model = model;
   syncCardActionButtons(item);
   if (item.canvas) {
@@ -777,6 +793,7 @@ function bindEvents() {
     overrides: state.textOverrides,
     getLang: () => state.lang,
     getWatermark: () => state.watermark,
+    getCardText: () => state.cardText,
     getMagicWording: () => state.useMagicWording,
     getShowNormal: () => state.showNormal,
     onChange: rerenderItemsWithId,
@@ -830,6 +847,22 @@ function bindEvents() {
     state.watermark.effectLogo = e.target.checked;
     await rerenderAllCards();
   });
+  // Edition, set code and passcode of every card: a choice, and its text for Custom text
+  for (const name of ['edition', 'setCode', 'passcode']) {
+    const choice = dom[`${name}Choice`];
+    const custom = dom[`${name}Custom`];
+    let debounce = null;
+    choice.addEventListener('change', async () => {
+      state.cardText[`${name}Choice`] = choice.value;
+      custom.hidden = choice.value !== 'custom';
+      await rerenderAllCards();
+    });
+    custom.addEventListener('input', () => {
+      state.cardText[`${name}Custom`] = custom.value;
+      clearTimeout(debounce);
+      debounce = setTimeout(() => rerenderAllCards(), 200);
+    });
+  }
 
   // Card back controls
   dom.backModePicker.addEventListener('change', (e) => {

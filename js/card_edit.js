@@ -74,8 +74,8 @@ const printsNormal = (b) => b.isNormalMonster || b.frameType === 'token';
 const isSpellTrap = (b) => b.cardCategory === 'spell' || b.cardCategory === 'trap';
 const maxLevel = (b) => (b.levelStyle === 'rank' ? MAX_RANK : MAX_LEVEL);
 
-// { overrides: Map<cardId, object>, getLang(), getWatermark(), getMagicWording(), getShowNormal(),
-//   onChange(cardId), onCreate(item) }
+// { overrides: Map<cardId, object>, getLang(), getWatermark(), getCardText(), getMagicWording(),
+//   getShowNormal(), onChange(cardId), onCreate(item) }
 let host = null;
 const dom = {};
 let editingItem = null;
@@ -276,6 +276,25 @@ export function applyCardEdits(model, edits, lang) {
   if (!edits) return model;
   Object.assign(model, edits);
   if (edits.attribute) model.attributeLabel = translateAttribute(edits.attribute, lang);
+  return model;
+}
+
+// Model keys of the texts beside the card text box that are chosen rather than typed. The choice
+// for a key is stored as `<key>Choice`, and the text of a Custom choice as `<key>Custom`.
+const CARD_TEXT_KEYS = ['edition', 'setCode', 'passcode'];
+
+/**
+ * Sets the edition, set code and passcode a model prints from the choices for them: Original
+ * keeps the model's own, None and Hidden print nothing, Custom prints its text, and any other
+ * choice (a standard edition) prints itself.
+ */
+export function applyCardText(model, choices) {
+  for (const key of CARD_TEXT_KEYS) {
+    const choice = choices[`${key}Choice`];
+    if (choice === 'original') continue;
+    model[key] =
+      choice === 'custom' ? choices[`${key}Custom`] : choice === 'none' || choice === 'hidden' ? '' : choice;
+  }
   return model;
 }
 
@@ -593,6 +612,7 @@ async function drawPreview() {
       const base = dialogBase();
       const lang = host.getLang();
       const model = applyCardEdits({ ...base }, collectEdits(base, readForm(base)), lang);
+      applyCardText(model, host.getCardText());
       // A custom card type's defaults have the blank artwork; the card's own, or a photo picked
       // here, goes on top
       if (custom?.art) {
@@ -874,7 +894,7 @@ async function resetAllEdits() {
 /**
  * Wires the dialog up once at startup.
  * @param {{ overrides: Map<string, object>, getLang: () => string, getWatermark: () => object,
- *   getMagicWording: () => boolean, getShowNormal: () => boolean,
+ *   getCardText: () => object, getMagicWording: () => boolean, getShowNormal: () => boolean,
  *   onChange: (cardId: string) => Promise<void>,
  *   onCreate: (item: object) => Promise<void> }} options
  */

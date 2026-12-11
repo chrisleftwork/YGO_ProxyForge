@@ -147,6 +147,37 @@
             <span data-i18n="watermarkEffectLogoLabel">Logo in trasparenza nel box effetto</span>
           </label>
         </div>
+        <!-- Edition, set code and passcode of every card; the text box shows for Custom text -->
+        <div class="form-group">
+          <label id="edition-label" for="edition-choice" data-i18n="editionLabel">Edition</label>
+          <select id="edition-choice">
+            <option value="none" selected data-i18n="editionNone">None</option>
+            <option value="1st Edition">1st Edition</option>
+            <option value="LIMITED EDITION">LIMITED EDITION</option>
+            <option value="SPEED DUEL">SPEED DUEL</option>
+            <option value="DUEL TERMINAL">DUEL TERMINAL</option>
+            <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+          </select>
+          <input id="edition-custom" type="text" aria-labelledby="edition-label" hidden />
+        </div>
+        <div class="form-group">
+          <label id="set-code-label" for="set-code-choice" data-i18n="setCodeLabel">Set code</label>
+          <select id="set-code-choice">
+            <option value="original" selected data-i18n="cardTextOriginal">Original</option>
+            <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+            <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+          </select>
+          <input id="set-code-custom" type="text" aria-labelledby="set-code-label" hidden />
+        </div>
+        <div class="form-group">
+          <label id="passcode-label" for="passcode-choice" data-i18n="passcodeLabel">Passcode</label>
+          <select id="passcode-choice">
+            <option value="original" selected data-i18n="cardTextOriginal">Original</option>
+            <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+            <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+          </select>
+          <input id="passcode-custom" type="text" aria-labelledby="passcode-label" hidden />
+        </div>
       </section>
 
       <section class="panel">
