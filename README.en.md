@@ -57,7 +57,7 @@ Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** 
 - **✏️ Card Editor & Card Creator:**
   - ✎ opens an edit dialog with a live preview: name, type line, effect and Pendulum text, ATK/DEF, Attribute, Level/Rank, Pendulum Scales, Link Arrows and Rating, and the Spell/Trap icon. Edits apply to every copy and to the PDF, and each field has its own reset.
   - Monster type lines have slots for the Type, Summon, Pendulum, Ability, Tuner and Effect/Normal parts, filled from the language's words. You can still type any line by hand.
-  - **+ Custom Card** builds a card from scratch in any frame the app draws, plus Dark Synchro and Legendary, with your own artwork. **+ Monster Token** and **+ Non-monster Token** add blank Tokens.
+  - **+ Custom Card** builds a card from scratch in any frame the app draws, plus Dark Synchro and Legendary, with your own artwork. The type line slots offer only the words the chosen card type prints, and the line adapts when you change the type. A card with several artworks gets a `‹ 1/N ›` switcher in the creator to pick one. **+ Monster Token** and **+ Non-monster Token** add blank Tokens.
   - ⧉ adds a card again with another of its artworks, and duplicates keep to different artworks, so one deck can print several artworks of a card; it can also open the card creator starting from that card, with its text, edits and artwork.
 - **🔖 Custom Set Identifier (`GPRX-IT001`, `GPRX-EN001`, ...):**
   - Assigns an incremental set code per unique card, adapts the 2-letter language tag dynamically, persists locally (`localStorage` / `catalog.json`), and supports optional Google Sheets sync.
