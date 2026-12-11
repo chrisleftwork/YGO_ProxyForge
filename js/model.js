@@ -130,6 +130,13 @@ function buildMonsterTypeLine(cardJson, lang, showNormal) {
   }
 
   const rawType = (cardJson.type || '').toLowerCase();
+  // YGOPRODeck's `typeline` lists the words the card prints. Its `type` leaves Effect out for
+  // Extra Deck and ability monsters ("XYZ Monster", "Toon Monster", effect or not), so it only
+  // stands in for card data without a `typeline` (Tokens, blank Tokens, custom cards).
+  const typeWords = Array.isArray(cardJson.typeline)
+    ? cardJson.typeline.map((word) => String(word).toLowerCase())
+    : null;
+  const hasWord = (word) => (typeWords ? typeWords.includes(word) : rawType.includes(word));
   const subtypeOrder = [
     'Fusion',
     'Ritual',
@@ -149,7 +156,7 @@ function buildMonsterTypeLine(cardJson, lang, showNormal) {
 
   for (const sub of subtypeOrder) {
     if (sub === 'Normal' && !showNormal) continue;
-    if (rawType.includes(sub.toLowerCase())) {
+    if (hasWord(sub.toLowerCase())) {
       parts.push(translateSubtype(sub, lang));
     }
   }
