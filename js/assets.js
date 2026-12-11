@@ -83,6 +83,9 @@ export const BACK_FILES = {
   proxyforge: 'backs/Back_card_yugioh_hd_ProxyForge.webp',
   classic: 'backs/Back_card_yugioh_hd.webp',
   og: 'backs/Back_card_yugioh_OG.webp',
+  masterduel: 'backs/Back_card_yugioh_MasterDuel.webp',
+  hieroglyphs: 'backs/Back_card_yugioh_Hieroglyphs.webp',
+  anime: 'backs/Back_card_yugioh_Anime.webp',
 };
 
 const FONT_FILES = {
