@@ -96,4 +96,5 @@ FONT_FILES = {
     "lore_italic": "fonts/card-lore-italic.ttf",
     "edition": "fonts/card-edition.ttf",
     "pendulum_scale": "fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf",
+    "attribute": "fonts/Attribute-text-StoneSerifITCProBold.OTF",
 }

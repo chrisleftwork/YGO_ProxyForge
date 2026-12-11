@@ -39,6 +39,11 @@ _FRAME_STYLES = {
 }
 _DEFAULT_STYLE = ("#111111", "#111111", "#111111")
 
+# Attribute orb and its label, matched to real card scans (mirrors LAYOUT_CONFIG.attribute in js/renderer.js)
+ATTR_X, ATTR_Y, ATTR_SIZE = 680, 53, 77
+ATTR_LABEL_OFFSET_Y = 14  # label centre below the orb's top edge
+ATTR_LABEL_FONT_SIZE = 12
+
 # Pendulum layout (813x1185 space), matching LAYOUT_CONFIG.pendulum in js/renderer.js
 _PEND_ART = (48, 206, 717, 537)
 _PEND_TEXT = (130, 752, 553, 120)  # x, y, width, max height
@@ -300,14 +305,14 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     # 3. Attribute & Level / Spell-Trap icons
     attr_img = get_attribute_image(model.get("attribute", ""))
     if attr_img is not None:
-        attr_resized = attr_img.resize((72, 72), Image.Resampling.LANCZOS)
-        canvas.paste(attr_resized, (684, 58), attr_resized)
+        attr_resized = attr_img.resize((ATTR_SIZE, ATTR_SIZE), Image.Resampling.LANCZOS)
+        canvas.paste(attr_resized, (ATTR_X, ATTR_Y), attr_resized)
 
     draw = ImageDraw.Draw(canvas)
     attr_label = model.get("attributeLabel") or model.get("attribute") or ""
     if attr_label:
-        attr_font = get_font("type_bold", 11)
-        draw.text((720, 63), str(attr_label).strip().upper(), font=attr_font, fill="#ffffff", anchor="mm")
+        attr_font = get_font("attribute", ATTR_LABEL_FONT_SIZE)
+        draw.text((ATTR_X + ATTR_SIZE / 2, ATTR_Y + ATTR_LABEL_OFFSET_Y), str(attr_label).strip().upper(), font=attr_font, fill="#ffffff", anchor="mm")
 
     if is_monster:
         level = int(model.get("level") or 0)

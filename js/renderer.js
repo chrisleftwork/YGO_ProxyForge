@@ -48,14 +48,15 @@ export const LAYOUT_CONFIG = {
     nativeSmallCaps: true,
     fontFamily: '"YGOTitle", Georgia, serif',
   },
+  // Matched to real card scans: the label sits inside the top of the orb (mirrors ATTR_* in server/renderer.py)
   attribute: {
-    x: 684,
-    y: 58,
-    size: 72,
-    labelOffsetY: 5,
+    x: 680,
+    y: 53,
+    size: 77,
+    labelOffsetY: 14,
     labelMaxWidth: 80,
-    labelFontSize: 11,
-    labelFontFamily: '"YGOSmallCapsBold", sans-serif',
+    labelFontSize: 12,
+    labelFontFamily: '"YGOAttribute", "YGOSmallCapsBold", serif',
   },
   level: {
     rightX: 730,

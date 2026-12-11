@@ -88,6 +88,7 @@ const FONT_FILES = {
   YGOLoreItalic: 'fonts/card-lore-italic.ttf',
   YGOEdition: 'fonts/card-edition.ttf',
   YGOPendulumScale: 'fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf',
+  YGOAttribute: 'fonts/Attribute-text-StoneSerifITCProBold.OTF',
 };
 
 const imageCache = new Map();
