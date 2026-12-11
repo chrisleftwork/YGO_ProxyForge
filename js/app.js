@@ -14,6 +14,7 @@ import { initTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
 import { renderCard } from './renderer.js';
 import { initCardEditDialog, openCardEditDialog, applyCardEdits } from './card_edit.js';
+import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 
@@ -426,6 +427,8 @@ function renderPreviewGrid() {
 }
 
 async function handleLoadDeck() {
+  // One load at a time: a .ydk can still be dropped while the Load button is disabled
+  if (state.isLoading) return;
   const raw = dom.deckTextarea.value.trim();
   if (!raw) {
     setStatus(t(state.lang, 'errorEmptyInput'), 'error');
@@ -458,6 +461,10 @@ async function handleLoadDeck() {
       canvas: null,
       errataBtn: null,
     }));
+
+    // Pick artworks before any new tile is drawn, so each is drawn once
+    const multiArt = newItems.filter((item) => item.cardJson.card_images?.length > 1);
+    if (multiArt.length > 0) await openArtChooser(multiArt);
 
     if (replaceList) {
       // Blank Tokens the user added by hand stay; revoke the old custom art of everything else
@@ -699,6 +706,7 @@ function bindEvents() {
     getWatermark: () => state.watermark,
     onChange: rerenderItemsWithId,
   });
+  initArtChooser();
 
   dom.clearDeckBtn.addEventListener('click', () => {
     for (const item of state.deck) {

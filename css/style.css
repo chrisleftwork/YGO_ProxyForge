@@ -713,6 +713,43 @@ select:focus {
   outline-offset: 1px;
 }
 
+/* Thumbnail chips (artworks): a larger image with its number under it */
+.edit-chip-thumbs .edit-chip {
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 4px 2px;
+  border-radius: 8px;
+}
+
+.edit-chip-thumbs .edit-chip img {
+  width: 300px;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+/* Artwork chooser: one row per card, only the list scrolls */
+#art-chooser-modal {
+  max-width: 1020px;
+}
+
+.art-chooser-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: calc(100vh - 220px);
+  max-height: calc(100dvh - 220px);
+  overflow-y: auto;
+}
+
+.art-chooser-name {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
 /* Pendulum Scale: one shared box, or Left/Right boxes */
 .edit-scale-sides {
   display: flex;

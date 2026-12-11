@@ -327,7 +327,7 @@ function buildArrowGrid() {
 /**
  * Fills a radio-chip picker with { value, label, img } options.
  */
-function buildPicker(container, name, options) {
+export function buildPicker(container, name, options) {
   container.replaceChildren(
     ...options.map(({ value, label, img }) => {
       const chip = document.createElement('label');
@@ -340,6 +340,7 @@ function buildPicker(container, name, options) {
       chip.append(input);
       if (img) {
         const icon = document.createElement('img');
+        icon.loading = 'lazy';
         icon.src = img;
         icon.alt = '';
         chip.append(icon);

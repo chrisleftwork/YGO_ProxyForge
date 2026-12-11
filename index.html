@@ -276,6 +276,23 @@
     </form>
   </dialog>
 
+  <dialog id="art-chooser-modal" class="modal">
+    <form id="art-chooser-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 data-i18n="artChooserTitle">Choose artworks</h2>
+        <button id="art-chooser-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+      </div>
+      <p class="modal-hint" data-i18n="artChooserHint">
+        These cards have other artworks. Pick the one to print for each (‹ › on the card changes it later).
+      </p>
+      <!-- One row per card, filled by js/art_chooser.js -->
+      <div id="art-chooser-list" class="art-chooser-list"></div>
+      <div class="btn-row">
+        <button type="submit" class="btn btn-primary" data-i18n="artChooserDoneBtn">Done</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="card-edit-modal" class="modal">
     <form id="card-edit-form" class="modal-card" method="dialog">
       <div class="modal-header">

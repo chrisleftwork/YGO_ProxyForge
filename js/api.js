@@ -337,12 +337,14 @@ export async function fetchAllArtworks(resolved, lang) {
 }
 
 /**
- * Returns CORS-safe proxy URL (wsrv.nl) and direct fallback URL for an artwork.
+ * Returns CORS-safe proxy URL (wsrv.nl) and direct fallback URL for an artwork. With `width`,
+ * the proxy scales the image down to that many pixels wide.
  */
-export function buildCorsSafeImageUrls(rawUrl) {
+export function buildCorsSafeImageUrls(rawUrl, width) {
   if (!rawUrl) return { primary: '', fallback: '' };
   const withoutProtocol = rawUrl.replace(/^https?:\/\//i, '');
-  const primary = `https://wsrv.nl/?url=${encodeURIComponent(withoutProtocol)}&output=jpg&q=95`;
+  const resize = width ? `&w=${width}` : '';
+  const primary = `https://wsrv.nl/?url=${encodeURIComponent(withoutProtocol)}${resize}&output=jpg&q=95`;
   return { primary, fallback: rawUrl };
 }
 
