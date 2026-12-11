@@ -39,6 +39,7 @@ const state = {
     cutBorder: 0,
     cropMarks: true,
     bleed: true,
+    registrationMarks: false,
   },
   // Array of { uid, cardJson, qty, artIndex, customArtUrl, model, canvas }
   deck: [],
@@ -100,6 +101,7 @@ function cacheDom() {
   dom.pdfCropMarks = document.getElementById('pdf-crop-marks');
   dom.pdfBleed = document.getElementById('pdf-bleed');
   dom.pdfSafetyMargin = document.getElementById('pdf-safety-margin');
+  dom.pdfRegistrationMarks = document.getElementById('pdf-registration-marks');
   dom.exportPdfBtn = document.getElementById('export-pdf-btn');
 
   dom.previewGrid = document.getElementById('preview-grid');
@@ -815,6 +817,15 @@ function bindEvents() {
   dom.pdfSafetyMargin.addEventListener('change', (e) => {
     state.pdf.safetyMargin = e.target.checked;
   });
+  dom.pdfRegistrationMarks.addEventListener('change', (e) => {
+    state.pdf.registrationMarks = e.target.checked;
+    // Crop marks can end a fraction of a millimetre from a registration mark
+    dom.pdfCropMarks.disabled = state.pdf.registrationMarks;
+    if (state.pdf.registrationMarks) {
+      dom.pdfCropMarks.checked = false;
+      state.pdf.cropMarks = false;
+    }
+  });
 
   dom.exportPdfBtn.addEventListener('click', async () => {
     if (state.deck.length === 0) {
@@ -830,6 +841,7 @@ function bindEvents() {
       cutBorder: state.pdf.cutBorder,
       cropMarks: state.pdf.cropMarks,
       bleed: state.pdf.bleed,
+      registrationMarks: state.pdf.registrationMarks,
       backMode: state.back.mode,
       customBackImage: state.back.customImage,
       watermark: state.watermark,

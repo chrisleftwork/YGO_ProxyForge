@@ -10,7 +10,16 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as rl_canvas
 
-from .config import BACK_FILES, BASE_CARD_H_MM, BASE_CARD_W_MM, BLEED_MM, CARD_HEIGHT, CARD_WIDTH, SAFETY_MARGIN_MM
+from .config import (
+    BACK_FILES,
+    BASE_CARD_H_MM,
+    BASE_CARD_W_MM,
+    BLEED_MM,
+    CARD_HEIGHT,
+    CARD_WIDTH,
+    REGISTRATION_MARGIN_MM,
+    SAFETY_MARGIN_MM,
+)
 from .renderer import apply_bleed, decode_data_url_image, get_back_image, render_card_image
 
 # Same table as PAPER_SIZES_MM in js/pdf.js
@@ -68,8 +77,32 @@ def _draw_crop_marks(c: rl_canvas.Canvas, x_mm: float, y_bottom_mm: float, w_mm:
     c.restoreState()
 
 
+def _registration_mark_rects(page_w_mm: float, page_h_mm: float) -> list[tuple[float, float, float, float]]:
+    """The eight bars of Leonardo Design Studio's Page Marks for Siser Print & Cut, as (x, y, width, height)
+    in mm from the top-left of the sheet (registrationMarkRects in js/pdf.js).
+
+    Measured from LDS's own PDF output by the MTGProxyPrinter-Siser project (bigntazt), branch siser-dev:
+    https://github.com/bigntazt/MTGProxyPrinter-Siser/blob/siser-dev/doc/architecture/siser-page-marks.md
+    """
+    return [
+        (6.0, 5.5, 13.0, 1.0),
+        (5.5, 6.0, 1.0, 13.0),
+        (page_w_mm - 19.0, 5.5, 13.0, 1.0),
+        (page_w_mm - 6.5, 6.0, 1.0, 13.0),
+        (6.0, page_h_mm - 6.5, 13.0, 1.0),
+        (5.5, page_h_mm - 19.0, 1.0, 13.0),
+        (page_w_mm - 19.0, page_h_mm - 6.5, 13.0, 1.0),
+        (page_w_mm - 6.5, page_h_mm - 19.0, 1.0, 13.0),
+    ]
+
+
 def compute_layout(
-    page_w_mm: float, page_h_mm: float, scale_factor: float, gap_mm: float, safety_margin: bool
+    page_w_mm: float,
+    page_h_mm: float,
+    scale_factor: float,
+    gap_mm: float,
+    safety_margin: bool,
+    registration_marks: bool,
 ) -> tuple[int, int, float, float, float, float]:
     """Lays out as many cards as fit on the sheet, as a grid centred on it (computeLayout in js/pdf.js).
 
@@ -77,8 +110,8 @@ def compute_layout(
     """
     card_w_mm = BASE_CARD_W_MM * scale_factor
     card_h_mm = BASE_CARD_H_MM * scale_factor
-    # The safety margin only shrinks the area cards must fit in; the grid stays centred on the sheet
-    margin_mm = SAFETY_MARGIN_MM if safety_margin else 0.0
+    # The margins only shrink the area cards must fit in; the grid stays centred on the sheet
+    margin_mm = max(SAFETY_MARGIN_MM if safety_margin else 0.0, REGISTRATION_MARGIN_MM if registration_marks else 0.0)
     cols = max(1, math.floor((page_w_mm - 2 * margin_mm + gap_mm) / (card_w_mm + gap_mm)))
     rows = max(1, math.floor((page_h_mm - 2 * margin_mm + gap_mm) / (card_h_mm + gap_mm)))
     start_x_mm = (page_w_mm - (cols * card_w_mm + (cols - 1) * gap_mm)) / 2.0
@@ -99,8 +132,9 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
     scale_factor = scale_pct / 100.0
     gap_mm = max(0.0, float(options.get("gap", 1)))
     safety_margin = bool(options.get("safetyMargin", False))
+    registration_marks = bool(options.get("registrationMarks", False))
     cols, rows, card_w_mm, card_h_mm, start_x_mm, start_top_y_mm = compute_layout(
-        page_w_mm, page_h_mm, scale_factor, gap_mm, safety_margin
+        page_w_mm, page_h_mm, scale_factor, gap_mm, safety_margin, registration_marks
     )
     cards_per_page = cols * rows
     crop_marks = bool(options.get("cropMarks", True))
@@ -155,6 +189,11 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
     for page_idx in range(total_pages):
         if page_idx > 0:
             c.showPage()
+
+        if registration_marks:
+            c.setFillColorRGB(0, 0, 0)
+            for x_mm, top_y_mm, w_mm, h_mm in _registration_mark_rects(page_w_mm, page_h_mm):
+                c.rect(x_mm * mm, (page_h_mm - top_y_mm - h_mm) * mm, w_mm * mm, h_mm * mm, stroke=0, fill=1)
 
         chunk = flat_slots[page_idx * cards_per_page : (page_idx + 1) * cards_per_page]
         for slot_idx, item_idx in enumerate(chunk):

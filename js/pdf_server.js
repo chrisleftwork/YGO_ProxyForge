@@ -79,6 +79,7 @@ export async function exportDeckViaPythonServer(deckItems, options) {
         cutBorder: options.cutBorder,
         cropMarks: options.cropMarks,
         bleed: options.bleed,
+        registrationMarks: options.registrationMarks,
         backMode: options.backMode,
         customBackDataUrl,
         watermark: options.watermark,

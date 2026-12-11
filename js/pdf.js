@@ -4,6 +4,7 @@
  * - Centered grid of 59x86 mm cards (scaled by user %), as many as fit on the sheet
  * - Configurable gap in mm and corner crop marks
  * - Duplex card backs (horizontally mirrored columns: first <-> last)
+ * - Optional Siser Print & Cut registration marks
  */
 
 import { BACK_FILES, getBackImage } from './assets.js';
@@ -24,20 +25,22 @@ const BASE_CARD_W_MM = 59;
 const BASE_CARD_H_MM = 86;
 const BLEED_MM = 0.5;
 const SAFETY_MARGIN_MM = 10;
+// Keeps a 0.5 mm bleed 1 mm clear of the registration marks, which reach 6.5 mm into the sheet
+const REGISTRATION_MARGIN_MM = 8;
 const CUT_BORDER_COLOR = '#1a1a1a';
 
 /**
  * Lays out as many cards as fit on the sheet, as a grid centred on it.
  * compute_layout in server/pdf_builder.py does the same for the server export.
  */
-export function computeLayout({ format, scale, gap, safetyMargin }) {
+export function computeLayout({ format, scale, gap, safetyMargin, registrationMarks }) {
   const paper = PAPER_SIZES_MM[format] || PAPER_SIZES_MM.a4;
   const scaleFactor = Math.max(70, Math.min(130, Number(scale) || 100)) / 100;
   const gapMm = Math.max(0, Number(gap) || 0);
   const cardW = BASE_CARD_W_MM * scaleFactor;
   const cardH = BASE_CARD_H_MM * scaleFactor;
-  // The safety margin only shrinks the area cards must fit in; the grid stays centred on the sheet
-  const marginMm = safetyMargin ? SAFETY_MARGIN_MM : 0;
+  // The margins only shrink the area cards must fit in; the grid stays centred on the sheet
+  const marginMm = Math.max(safetyMargin ? SAFETY_MARGIN_MM : 0, registrationMarks ? REGISTRATION_MARGIN_MM : 0);
   const cols = Math.max(1, Math.floor((paper.width - 2 * marginMm + gapMm) / (cardW + gapMm)));
   const rows = Math.max(1, Math.floor((paper.height - 2 * marginMm + gapMm) / (cardH + gapMm)));
   return {
@@ -157,6 +160,25 @@ function drawCropMarks(doc, x, y, w, h, markLen = 2.5) {
 }
 
 /**
+ * The eight bars of Leonardo Design Studio's Page Marks for Siser Print & Cut, as [x, y, width, height]
+ * in mm from the top-left of the sheet (_registration_mark_rects in server/pdf_builder.py).
+ * Measured from LDS's own PDF output by the MTGProxyPrinter-Siser project (bigntazt), branch siser-dev:
+ * https://github.com/bigntazt/MTGProxyPrinter-Siser/blob/siser-dev/doc/architecture/siser-page-marks.md
+ */
+function registrationMarkRects(width, height) {
+  return [
+    [6, 5.5, 13, 1],
+    [5.5, 6, 1, 13],
+    [width - 19, 5.5, 13, 1],
+    [width - 6.5, 6, 1, 13],
+    [6, height - 6.5, 13, 1],
+    [5.5, height - 19, 1, 13],
+    [width - 19, height - 6.5, 13, 1],
+    [width - 6.5, height - 19, 1, 13],
+  ];
+}
+
+/**
  * Generates and downloads the proxy PDF.
  * @param {Array<{ model: object, qty: number, canvas?: HTMLCanvasElement }>} deckItems
  * @param {object} options
@@ -176,6 +198,7 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
     cutBorder = 0,
     cropMarks = true,
     bleed = true,
+    registrationMarks = false,
     backMode = 'none',
     customBackImage = null,
     watermark = { text: '', mode: 'none' },
@@ -186,6 +209,7 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
     scale,
     gap,
     safetyMargin,
+    registrationMarks,
   });
   const cardsPerPage = cols * rows;
   const bleedMm = bleed ? BLEED_MM : 0;
@@ -253,6 +277,13 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
   for (let pageIdx = 0; pageIdx < totalFrontPages; pageIdx++) {
     if (pageIdx > 0) doc.addPage();
     if (onProgress) onProgress(pageIdx + 1, totalFrontPages);
+
+    if (registrationMarks) {
+      doc.setFillColor(0, 0, 0);
+      for (const [x, y, w, h] of registrationMarkRects(paper.width, paper.height)) {
+        doc.rect(x, y, w, h, 'F');
+      }
+    }
 
     const slice = flatSlots.slice(
       pageIdx * cardsPerPage,

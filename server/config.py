@@ -22,6 +22,8 @@ BASE_CARD_W_MM = 59.0
 BASE_CARD_H_MM = 86.0
 BLEED_MM = 0.5
 SAFETY_MARGIN_MM = 10.0
+# Keeps a 0.5 mm bleed 1 mm clear of the registration marks, which reach 6.5 mm into the sheet
+REGISTRATION_MARGIN_MM = 8.0
 
 FRAME_FILES = {
     "normal": "frames/Card-normal.webp",
