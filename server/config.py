@@ -21,6 +21,7 @@ CARD_HEIGHT = 1185
 BASE_CARD_W_MM = 59.0
 BASE_CARD_H_MM = 86.0
 BLEED_MM = 0.5
+SAFETY_MARGIN_MM = 10.0
 
 FRAME_FILES = {
     "normal": "frames/Card-normal.webp",

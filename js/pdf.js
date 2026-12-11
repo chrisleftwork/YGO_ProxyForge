@@ -23,19 +23,22 @@ const PAPER_SIZES_MM = {
 const BASE_CARD_W_MM = 59;
 const BASE_CARD_H_MM = 86;
 const BLEED_MM = 0.5;
+const SAFETY_MARGIN_MM = 10;
 
 /**
  * Lays out as many cards as fit on the sheet, as a grid centred on it.
  * compute_layout in server/pdf_builder.py does the same for the server export.
  */
-export function computeLayout({ format, scale, gap }) {
+export function computeLayout({ format, scale, gap, safetyMargin }) {
   const paper = PAPER_SIZES_MM[format] || PAPER_SIZES_MM.a4;
   const scaleFactor = Math.max(50, Math.min(130, Number(scale) || 100)) / 100;
   const gapMm = Math.max(0, Number(gap) || 0);
   const cardW = BASE_CARD_W_MM * scaleFactor;
   const cardH = BASE_CARD_H_MM * scaleFactor;
-  const cols = Math.max(1, Math.floor((paper.width + gapMm) / (cardW + gapMm)));
-  const rows = Math.max(1, Math.floor((paper.height + gapMm) / (cardH + gapMm)));
+  // The safety margin only shrinks the area cards must fit in; the grid stays centred on the sheet
+  const marginMm = safetyMargin ? SAFETY_MARGIN_MM : 0;
+  const cols = Math.max(1, Math.floor((paper.width - 2 * marginMm + gapMm) / (cardW + gapMm)));
+  const rows = Math.max(1, Math.floor((paper.height - 2 * marginMm + gapMm) / (cardH + gapMm)));
   return {
     paper,
     gapMm,
@@ -153,6 +156,7 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
     format = 'a4',
     scale = 100,
     gap = 1,
+    safetyMargin = false,
     cropMarks = true,
     bleed = true,
     backMode = 'none',
@@ -160,7 +164,12 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
     watermark = { text: '', mode: 'none' },
   } = options;
 
-  const { paper, gapMm, cols, rows, cardW, cardH, startX, startY } = computeLayout({ format, scale, gap });
+  const { paper, gapMm, cols, rows, cardW, cardH, startX, startY } = computeLayout({
+    format,
+    scale,
+    gap,
+    safetyMargin,
+  });
   const cardsPerPage = cols * rows;
   const bleedMm = bleed ? BLEED_MM : 0;
   const bleedPx = bleedMm > 0 ? Math.round((bleedMm / cardW) * CARD_WIDTH) : 0;

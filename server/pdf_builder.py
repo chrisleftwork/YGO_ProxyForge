@@ -10,7 +10,7 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as rl_canvas
 
-from .config import BASE_CARD_H_MM, BASE_CARD_W_MM, BLEED_MM, CARD_HEIGHT, CARD_WIDTH
+from .config import BASE_CARD_H_MM, BASE_CARD_W_MM, BLEED_MM, CARD_HEIGHT, CARD_WIDTH, SAFETY_MARGIN_MM
 from .renderer import apply_bleed, decode_data_url_image, get_back_image, render_card_image
 
 # Same table as PAPER_SIZES_MM in js/pdf.js
@@ -61,7 +61,7 @@ def _draw_crop_marks(c: rl_canvas.Canvas, x_mm: float, y_bottom_mm: float, w_mm:
 
 
 def compute_layout(
-    page_w_mm: float, page_h_mm: float, scale_factor: float, gap_mm: float
+    page_w_mm: float, page_h_mm: float, scale_factor: float, gap_mm: float, safety_margin: bool
 ) -> tuple[int, int, float, float, float, float]:
     """Lays out as many cards as fit on the sheet, as a grid centred on it (computeLayout in js/pdf.js).
 
@@ -69,8 +69,10 @@ def compute_layout(
     """
     card_w_mm = BASE_CARD_W_MM * scale_factor
     card_h_mm = BASE_CARD_H_MM * scale_factor
-    cols = max(1, math.floor((page_w_mm + gap_mm) / (card_w_mm + gap_mm)))
-    rows = max(1, math.floor((page_h_mm + gap_mm) / (card_h_mm + gap_mm)))
+    # The safety margin only shrinks the area cards must fit in; the grid stays centred on the sheet
+    margin_mm = SAFETY_MARGIN_MM if safety_margin else 0.0
+    cols = max(1, math.floor((page_w_mm - 2 * margin_mm + gap_mm) / (card_w_mm + gap_mm)))
+    rows = max(1, math.floor((page_h_mm - 2 * margin_mm + gap_mm) / (card_h_mm + gap_mm)))
     start_x_mm = (page_w_mm - (cols * card_w_mm + (cols - 1) * gap_mm)) / 2.0
     start_top_y_mm = (page_h_mm - (rows * card_h_mm + (rows - 1) * gap_mm)) / 2.0
     return cols, rows, card_w_mm, card_h_mm, start_x_mm, start_top_y_mm
@@ -88,8 +90,9 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
     scale_pct = max(50.0, min(130.0, float(options.get("scale", 100))))
     scale_factor = scale_pct / 100.0
     gap_mm = max(0.0, float(options.get("gap", 1)))
+    safety_margin = bool(options.get("safetyMargin", False))
     cols, rows, card_w_mm, card_h_mm, start_x_mm, start_top_y_mm = compute_layout(
-        page_w_mm, page_h_mm, scale_factor, gap_mm
+        page_w_mm, page_h_mm, scale_factor, gap_mm, safety_margin
     )
     cards_per_page = cols * rows
     crop_marks = bool(options.get("cropMarks", True))

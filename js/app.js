@@ -35,6 +35,7 @@ const state = {
     format: 'a4',
     scale: 100,
     gap: 1,
+    safetyMargin: false,
     cropMarks: true,
     bleed: true,
   },
@@ -93,6 +94,7 @@ function cacheDom() {
   dom.pdfGap = document.getElementById('pdf-gap');
   dom.pdfCropMarks = document.getElementById('pdf-crop-marks');
   dom.pdfBleed = document.getElementById('pdf-bleed');
+  dom.pdfSafetyMargin = document.getElementById('pdf-safety-margin');
   dom.exportPdfBtn = document.getElementById('export-pdf-btn');
 
   dom.previewGrid = document.getElementById('preview-grid');
@@ -798,6 +800,9 @@ function bindEvents() {
     state.pdf.gap = nextGap;
     dom.pdfGap.value = String(nextGap);
   });
+  dom.pdfSafetyMargin.addEventListener('change', (e) => {
+    state.pdf.safetyMargin = e.target.checked;
+  });
 
   dom.exportPdfBtn.addEventListener('click', async () => {
     if (state.deck.length === 0) {
@@ -809,6 +814,7 @@ function bindEvents() {
       format: state.pdf.format,
       scale: state.pdf.scale,
       gap: state.pdf.gap,
+      safetyMargin: state.pdf.safetyMargin,
       cropMarks: state.pdf.cropMarks,
       bleed: state.pdf.bleed,
       backMode: state.back.mode,
