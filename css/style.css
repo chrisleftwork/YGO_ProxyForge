@@ -338,6 +338,11 @@ select:focus {
   gap: 4px;
 }
 
+/* display: flex above would otherwise show a hidden group (the custom back upload) */
+.form-group[hidden] {
+  display: none;
+}
+
 .form-group label {
   font-size: 0.78rem;
   color: var(--text-muted);
