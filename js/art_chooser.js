@@ -14,6 +14,17 @@ const dom = {};
 let shownItems = [];
 let onClosed = null;
 
+/**
+ * An artwork's thumbnail for buildPicker, numbered like the ‹ n/N › switcher.
+ */
+export function artworkOption(image, n) {
+  return {
+    value: String(n),
+    label: String(n + 1),
+    img: buildCorsSafeImageUrls(image.image_url_cropped, THUMB_WIDTH).primary,
+  };
+}
+
 function buildRow(item, i) {
   const row = document.createElement('div');
   row.className = 'form-group';
@@ -27,15 +38,7 @@ function buildRow(item, i) {
   picker.className = 'edit-chip-picker edit-chip-thumbs';
   picker.setAttribute('role', 'radiogroup');
   picker.setAttribute('aria-labelledby', name.id);
-  buildPicker(
-    picker,
-    `art-chooser-${i}`,
-    item.cardJson.card_images.map((img, n) => ({
-      value: String(n),
-      label: String(n + 1),
-      img: buildCorsSafeImageUrls(img.image_url_cropped, THUMB_WIDTH).primary,
-    }))
-  );
+  buildPicker(picker, `art-chooser-${i}`, item.cardJson.card_images.map(artworkOption));
   picker.querySelectorAll('input')[item.artIndex].checked = true;
 
   row.append(name, picker);

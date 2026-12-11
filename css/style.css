@@ -988,8 +988,9 @@ select:focus {
   overflow-wrap: anywhere;
 }
 
-/* Artwork chooser: one row per card, only the list scrolls */
-#art-chooser-modal {
+/* Artwork chooser (and the duplicate dialog): one row per card, only the list scrolls */
+#art-chooser-modal,
+#duplicate-modal {
   max-width: 1020px;
 }
 

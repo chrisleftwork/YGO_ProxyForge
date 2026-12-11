@@ -16,6 +16,7 @@ import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
 import { renderCard } from './renderer.js';
 import { initCardEditDialog, openCardEditDialog, applyCardEdits, applyCardText } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
+import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
@@ -299,8 +300,8 @@ async function handleRefetchTokenStats() {
 }
 
 /**
- * Adds a card made in the app to the deck, drawing only its tile: right after `after` while that
- * is in the deck, else at the end.
+ * Adds a card made in the app, or a duplicate, to the deck, drawing only its tile: right after
+ * `after` while that is in the deck, else at the end.
  */
 async function appendDeckItem(item, after = null) {
   const at = state.deck.indexOf(after);
@@ -389,6 +390,52 @@ async function openCustomCopy(source) {
   openCardEditDialog(item, { art, onCreate: (created) => appendDeckItem(created, source) });
 }
 
+/**
+ * The artworks shown by the tiles linked to a deck item. Tiles are linked when ⧉ adds the same
+ * card again (see duplicateCard): they share one `artLink` key and keep to different artworks. A
+ * tile never duplicated that way is linked to nothing.
+ */
+function linkedArtworks(item) {
+  if (!item.artLink) return new Set();
+  const linked = state.deck.filter((d) => d !== item && d.artLink === item.artLink);
+  return new Set(linked.map((d) => d.model.artIndex));
+}
+
+/**
+ * ⧉ on a tile. A real card with an artwork that neither it nor a linked tile shows offers those
+ * artworks: Add puts the card in again right after the tile with the one picked, linked to it.
+ * Any other card, or "Make a custom card", opens the card creator on a copy of the tile.
+ */
+async function duplicateCard(item) {
+  // There is nothing to copy before the tile's first draw
+  if (!item.model) return;
+  const held = linkedArtworks(item).add(item.model.artIndex);
+  const free = isMadeHere(item.cardJson)
+    ? []
+    : item.cardJson.card_images.map((_, n) => n).filter((n) => !held.has(n));
+  if (free.length === 0) return openCustomCopy(item);
+
+  const { choice, artIndex } = await openDuplicateDialog(item, free);
+  if (choice === 'custom') return openCustomCopy(item);
+  if (choice !== 'add') return;
+  item.artLink ??= item.uid;
+  await appendDeckItem(
+    {
+      uid: uidCounter++,
+      cardJson: item.cardJson,
+      qty: 1,
+      artIndex,
+      useEdisonErrata: item.useEdisonErrata,
+      customArtUrl: null,
+      model: null,
+      canvas: null,
+      errataBtn: null,
+      artLink: item.artLink,
+    },
+    item
+  );
+}
+
 function createCardElement(item) {
   const cardEl = document.createElement('div');
   cardEl.className = 'proxy-card-item';
@@ -461,8 +508,22 @@ function createCardElement(item) {
     nextArtBtn.textContent = '›';
 
     const cycleArt = async (delta) => {
+      let next;
+      if (item.artLink) {
+        // A linked tile steps from the artwork it shows to the next one no linked tile shows, and
+        // stays where it is when there is none
+        const held = linkedArtworks(item);
+        const shown = item.model.artIndex;
+        next = shown;
+        do {
+          next = (next + delta + artCount) % artCount;
+        } while (held.has(next) && next !== shown);
+        if (next === shown) return;
+      } else {
+        next = (item.artIndex + delta + artCount) % artCount;
+      }
       item.customArtUrl = null;
-      item.artIndex = (item.artIndex + delta + artCount) % artCount;
+      item.artIndex = next;
       await renderDeckItem(item);
     };
 
@@ -539,8 +600,7 @@ function createCardElement(item) {
   duplicateBtn.textContent = '⧉';
   duplicateBtn.title = t(state.lang, 'cardDuplicateTooltip');
   duplicateBtn.setAttribute('aria-label', duplicateBtn.title);
-  // There is nothing to copy before the tile's first draw
-  duplicateBtn.addEventListener('click', () => item.model && openCustomCopy(item));
+  duplicateBtn.addEventListener('click', () => duplicateCard(item));
 
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
@@ -873,6 +933,7 @@ function bindEvents() {
     onChange: rerenderItemsWithId,
   });
   initArtChooser();
+  initDuplicateDialog();
   initPrintPreview(state);
 
   dom.clearDeckBtn.addEventListener('click', () => {

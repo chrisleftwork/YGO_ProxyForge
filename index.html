@@ -463,6 +463,29 @@
     </form>
   </dialog>
 
+  <dialog id="duplicate-modal" class="modal">
+    <form id="duplicate-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 data-i18n="duplicateTitle">Duplicate card</h2>
+        <button id="duplicate-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+      </div>
+      <div class="art-chooser-list">
+        <div class="form-group">
+          <h3 id="duplicate-name" class="art-chooser-name"></h3>
+          <!-- The artworks the duplicate can take, filled by js/duplicate_card.js -->
+          <div id="duplicate-art-picker" class="edit-chip-picker edit-chip-thumbs" role="radiogroup"
+            aria-labelledby="duplicate-name"></div>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button id="duplicate-custom-btn" type="button" class="btn btn-secondary" data-i18n="duplicateCustomBtn">
+          Make a custom card
+        </button>
+        <button type="submit" class="btn btn-primary" data-i18n="duplicateAddBtn">Add with this artwork</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="card-edit-modal" class="modal">
     <form id="card-edit-form" class="modal-card" method="dialog">
       <div class="modal-header">
