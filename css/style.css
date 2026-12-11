@@ -30,14 +30,6 @@
   font-display: swap;
 }
 
-@font-face {
-  font-family: 'YGOEdition';
-  src: url('../assets/fonts/card-edition.ttf') format('truetype');
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
 :root {
   --bg-main: #0f1117;
   --bg-sidebar: #161922;

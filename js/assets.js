@@ -95,7 +95,8 @@ const FONT_FILES = {
   YGOSmallCapsBold: 'fonts/card-type-bold.ttf',
   YGOEffect: 'fonts/card-effect.ttf',
   YGOLoreItalic: 'fonts/card-lore-italic.ttf',
-  YGOEdition: 'fonts/card-edition.ttf',
+  // Passcode, set code and bottom watermark
+  YGOSmallPrint: 'fonts/card-pack-and-serial-and-watermark_fontStoneSerifITCProMedium.OTF',
   YGOPendulumScale: 'fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf',
   YGOAttribute: 'fonts/Attribute-text-StoneSerifITCProBold.OTF',
 };

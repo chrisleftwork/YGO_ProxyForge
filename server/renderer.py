@@ -572,13 +572,13 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
         if model.get("def") is not None:
             draw.text((676, 1106), str(model["def"]), font=stats_font, fill="#111111", anchor="ls")
 
-    edition_font = get_font("edition", 23)
+    passcode_font = get_font("small_print", 23)
     passcode_end_x = 44.0
     if model.get("passcode") and not is_skill:
-        draw.text((44, 1150), str(model["passcode"]), font=edition_font, fill=passcode_color, anchor="ls")
-        passcode_end_x = 44 + draw.textlength(str(model["passcode"]), font=edition_font)
+        draw.text((44, 1150), str(model["passcode"]), font=passcode_font, fill=passcode_color, anchor="ls")
+        passcode_end_x = 44 + draw.textlength(str(model["passcode"]), font=passcode_font)
     if model.get("setCode"):
-        set_font = get_font("edition", 22)
+        set_font = get_font("small_print", 22)
         if is_pendulum:
             # No gap under the artwork on Pendulum frames: bottom row, after the passcode
             draw.text((passcode_end_x + 24, 1150), str(model["setCode"]), font=set_font, fill=passcode_color, anchor="ls")
@@ -591,7 +591,7 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     wm_text = _single_line(watermark.get("text") or "").strip()
     wm_mode = watermark.get("mode", "none")
     if wm_text and wm_mode == "bottom":
-        wm_font = get_font("edition", 19)
+        wm_font = get_font("small_print", 19)
         wm_color = (20, 20, 20, 224) if passcode_color == "#111111" else (255, 255, 255, 224)
         _draw_text(draw, (772, 1150), wm_text, wm_font, wm_color, "rs")
     elif wm_text and wm_mode == "diagonal":

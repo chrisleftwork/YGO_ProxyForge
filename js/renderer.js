@@ -135,7 +135,7 @@ export const LAYOUT_CONFIG = {
     x: 44,
     y: 1150,
     fontSize: 23,
-    fontFamily: '"YGOEdition", Georgia, serif',
+    fontFamily: '"YGOSmallPrint", Georgia, serif',
   },
   setCode: {
     rightX: 728,
@@ -143,7 +143,7 @@ export const LAYOUT_CONFIG = {
     linkRightX: 664,
     y: 872,
     fontSize: 22,
-    fontFamily: '"YGOEdition", Georgia, serif',
+    fontFamily: '"YGOSmallPrint", Georgia, serif',
   },
   // Box around the Link Rating digit printed on Link frames ("LINK-N", bottom right). Every Link
   // frame is identical there apart from the digit (mirrors _LINK_RATING_BOX in server/renderer.py)
@@ -163,7 +163,7 @@ export const LAYOUT_CONFIG = {
     bottomRightX: 772,
     bottomY: 1150,
     bottomFontSize: 19,
-    bottomFontFamily: '"YGOEdition", Georgia, serif',
+    bottomFontFamily: '"YGOSmallPrint", Georgia, serif',
     diagonalCenterX: 406.5,
     diagonalCenterY: 525,
     diagonalAngleDeg: -35,

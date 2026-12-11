@@ -107,7 +107,8 @@ FONT_FILES = {
     "type_bold": "fonts/card-type-bold.ttf",
     "effect": "fonts/card-effect.ttf",
     "lore_italic": "fonts/card-lore-italic.ttf",
-    "edition": "fonts/card-edition.ttf",
+    # Passcode, set code and bottom watermark
+    "small_print": "fonts/card-pack-and-serial-and-watermark_fontStoneSerifITCProMedium.OTF",
     "pendulum_scale": "fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf",
     "attribute": "fonts/Attribute-text-StoneSerifITCProBold.OTF",
 }
