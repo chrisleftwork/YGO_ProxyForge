@@ -20,6 +20,7 @@ const FRAME_FILES = {
   'token-no-stats': 'frames/Card-token-no-stats.webp',
   'dark-synchro': 'frames/Card-dark-synchro.webp',
   legendary: 'frames/Card-legendary.webp',
+  'legendary-stats': 'frames/Card-legendary-stats.webp',
   obelisk: 'frames/Card-obelisk.webp',
   slifer: 'frames/Card-slifer.webp',
   ra: 'frames/Card-ra.webp',
