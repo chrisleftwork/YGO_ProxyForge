@@ -391,22 +391,28 @@ function slotOption(select, part) {
   return [...select.options].find((o) => o.value && o.value.toLowerCase() === word);
 }
 
+// Each slot's word as the type line text writes it (set by fillTypeSlots and composeTypeLine)
+const typedSlotWords = [];
+
 /**
  * Sets the slots from the type line text, which it never changes. The first part is the Type
  * unless it is a slot's word; each later part must be a word of a slot after the previous
- * part's. A line that does not fit is custom: the slots are emptied and turned off.
+ * part's. A line that does not fit is custom: the slots are emptied and turned off. Each
+ * slot remembers its word as written, so picking another slot keeps the typed spelling.
  */
 function fillTypeSlots() {
   const inner = dom.typeLine.value.trim().replace(/^\[/, '').replace(/\]$/, '').trim();
   const parts = inner ? inner.split('/').map((p) => p.trim()) : [];
   let race = '';
   const words = dom.typeSlots.map(() => '');
+  const typed = dom.typeSlots.map(() => '');
   let next = 0;
   let fits = true;
   for (const [i, part] of parts.entries()) {
     const slot = dom.typeSlots.findIndex((select, s) => s >= next && slotOption(select, part));
     if (slot >= 0) {
       words[slot] = slotOption(dom.typeSlots[slot], part).value;
+      typed[slot] = part;
       next = slot + 1;
     } else if (i === 0 && part) {
       race = part;
@@ -418,14 +424,27 @@ function fillTypeSlots() {
   dom.typeRace.value = fits ? race : '';
   dom.typeSlots.forEach((select, s) => {
     select.value = fits ? words[s] : '';
+    typedSlotWords[s] = fits ? typed[s] : '';
   });
   for (const el of [dom.typeRace, ...dom.typeSlots]) el.disabled = !fits;
   dom.typeCustom.hidden = fits;
 }
 
-// Writes the filled slots into the type line text, bracketed like a generated type line
+// A slot's word for the type line: as typed while the slot still holds it, else as picked
+function slotWord(select, s) {
+  const typed = typedSlotWords[s];
+  return select.value && typed && typed.toLowerCase() === select.value.toLowerCase() ? typed : select.value;
+}
+
+// Writes the filled slots into the type line text, bracketed like a generated type line. Words
+// already in the text keep their spelling; only a newly picked word takes the slot's, and the
+// text then holds that spelling (picking a slot's old word again gives the slot's spelling).
 function composeTypeLine() {
-  const parts = [dom.typeRace.value.trim(), ...dom.typeSlots.map((s) => s.value)].filter(Boolean);
+  const words = dom.typeSlots.map(slotWord);
+  words.forEach((word, s) => {
+    typedSlotWords[s] = word;
+  });
+  const parts = [dom.typeRace.value.trim(), ...words].filter(Boolean);
   dom.typeLine.value = parts.length > 0 ? `[${parts.join(' / ')}]` : '';
 }
 
