@@ -10,7 +10,7 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as rl_canvas
 
-from .config import BASE_CARD_H_MM, BASE_CARD_W_MM, BLEED_MM, CARD_HEIGHT, CARD_WIDTH, SAFETY_MARGIN_MM
+from .config import BACK_FILES, BASE_CARD_H_MM, BASE_CARD_W_MM, BLEED_MM, CARD_HEIGHT, CARD_WIDTH, SAFETY_MARGIN_MM
 from .renderer import apply_bleed, decode_data_url_image, get_back_image, render_card_image
 
 # Same table as PAPER_SIZES_MM in js/pdf.js
@@ -132,7 +132,7 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
 
     # Optional back image
     back_reader: ImageReader | None = None
-    if back_mode in ("proxyforge", "classic", "og"):
+    if back_mode in BACK_FILES:
         back_img = get_back_image(back_mode)
         if back_img is not None:
             back_reader = _to_print_reader(back_img)

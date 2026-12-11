@@ -741,6 +741,26 @@ select:focus {
   border-radius: 4px;
 }
 
+/* Card back picker: card-shaped thumbnails with the back's name under each,
+   three to a row in the sidebar */
+#back-mode-picker .edit-chip-thumbs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  width: 100%;
+}
+
+#back-mode-picker img {
+  width: 42px;
+  aspect-ratio: 59 / 86;
+}
+
+#back-mode-picker .edit-chip-thumbs .edit-chip-label {
+  font-size: 0.68rem;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 /* Artwork chooser: one row per card, only the list scrolls */
 #art-chooser-modal {
   max-width: 1020px;

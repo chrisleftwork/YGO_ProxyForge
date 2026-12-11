@@ -86,7 +86,7 @@ function cacheDom() {
   dom.watermarkText = document.getElementById('watermark-text');
   dom.watermarkEffectLogo = document.getElementById('watermark-effect-logo');
 
-  dom.backMode = document.getElementById('back-mode');
+  dom.backModePicker = document.getElementById('back-mode-picker');
   dom.backUploadGroup = document.getElementById('back-upload-group');
   dom.backFileInput = document.getElementById('back-file-input');
 
@@ -771,7 +771,7 @@ function bindEvents() {
   });
 
   // Card back controls
-  dom.backMode.addEventListener('change', (e) => {
+  dom.backModePicker.addEventListener('change', (e) => {
     state.back.mode = e.target.value;
     dom.backUploadGroup.hidden = state.back.mode !== 'custom';
   });

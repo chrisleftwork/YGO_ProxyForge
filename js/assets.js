@@ -76,7 +76,7 @@ const ICON_FILES = {
   counter: 'icons/Counter.webp',
 };
 
-const BACK_FILES = {
+export const BACK_FILES = {
   proxyforge: 'backs/Back_card_yugioh_hd_ProxyForge.webp',
   classic: 'backs/Back_card_yugioh_hd.webp',
   og: 'backs/Back_card_yugioh_OG.webp',
@@ -361,13 +361,14 @@ export function ensureFontsLoaded() {
 }
 
 /**
- * Preloads all core templates, attributes, icons, card back, and Web Fonts.
+ * Preloads all core templates, attributes, icons, and Web Fonts. Card backs are left out:
+ * getBackImage loads the chosen one when a printed sheet needs it, and the back picker shows
+ * the small copies in assets/backs/thumbs.
  */
 export async function preloadCoreAssets() {
   const urls = [
     ...Object.values(ATTRIBUTE_FILES),
     ...Object.values(ICON_FILES),
-    ...Object.values(BACK_FILES),
   ].map((rel) => `${ASSET_BASE_URL}/${rel}`);
 
   await Promise.all([

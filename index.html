@@ -144,14 +144,34 @@
       <section class="panel">
         <h2 data-i18n="backTitle">Retro Carta</h2>
         <div class="form-group">
-          <label for="back-mode" data-i18n="backModeLabel">Tipo retro</label>
-          <select id="back-mode">
-            <option value="proxyforge" data-i18n="backProxyForge">Proxy Forge (con Logo)</option>
-            <option value="classic" data-i18n="backClassic">YGO Classico</option>
-            <option value="og" data-i18n="backOg">YGO Originale</option>
-            <option value="none" selected data-i18n="backNone">Nessuno (solo fronte)</option>
-            <option value="custom" data-i18n="backCustom">Immagine personalizzata</option>
-          </select>
+          <span id="back-mode-label" class="edit-field-label" data-i18n="backModeLabel">Tipo retro</span>
+          <div id="back-mode-picker" class="edit-chip-picker" role="radiogroup" aria-labelledby="back-mode-label">
+            <div class="edit-chip-picker edit-chip-thumbs">
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="proxyforge" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_hd_ProxyForge.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backProxyForge">Proxy Forge (con Logo)</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="classic" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_hd.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backClassic">YGO Classico</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="og" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_OG.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backOg">YGO Originale</span>
+              </label>
+            </div>
+            <label class="edit-chip">
+              <input type="radio" name="back-mode" value="none" checked />
+              <span class="edit-chip-label" data-i18n="backNone">Nessuno (solo fronte)</span>
+            </label>
+            <label class="edit-chip">
+              <input type="radio" name="back-mode" value="custom" />
+              <span class="edit-chip-label" data-i18n="backCustom">Immagine personalizzata</span>
+            </label>
+          </div>
         </div>
         <div id="back-upload-group" class="form-group" hidden>
           <label for="back-file-input" data-i18n="backUploadLabel">Carica retro</label>
