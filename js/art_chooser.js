@@ -23,7 +23,6 @@ function buildRow(item, i) {
   name.className = 'art-chooser-name';
   name.textContent = item.cardJson.name;
 
-  const images = item.cardJson.card_images;
   const picker = document.createElement('div');
   picker.className = 'edit-chip-picker edit-chip-thumbs';
   picker.setAttribute('role', 'radiogroup');
@@ -31,13 +30,13 @@ function buildRow(item, i) {
   buildPicker(
     picker,
     `art-chooser-${i}`,
-    images.map((img, n) => ({
+    item.cardJson.card_images.map((img, n) => ({
       value: String(n),
       label: String(n + 1),
       img: buildCorsSafeImageUrls(img.image_url_cropped, THUMB_WIDTH).primary,
     }))
   );
-  picker.querySelectorAll('input')[Math.min(item.artIndex, images.length - 1)].checked = true;
+  picker.querySelectorAll('input')[item.artIndex].checked = true;
 
   row.append(name, picker);
   return row;

@@ -58,6 +58,7 @@ function cacheDom() {
   dom.ydkFileInput = document.getElementById('ydk-file-input');
   dom.includeSideToggle = document.getElementById('include-side-toggle');
   dom.replaceListToggle = document.getElementById('replace-list-toggle');
+  dom.artPrefPicker = document.getElementById('art-pref-picker');
   dom.loadDeckBtn = document.getElementById('load-deck-btn');
   dom.clearDeckBtn = document.getElementById('clear-deck-btn');
   dom.addMonsterTokenBtn = document.getElementById('add-monster-token-btn');
@@ -441,6 +442,7 @@ async function handleLoadDeck() {
     return;
   }
   const replaceList = dom.replaceListToggle.checked;
+  const artPref = dom.artPrefPicker.querySelector('input:checked').value;
 
   state.isLoading = true;
   dom.loadDeckBtn.disabled = true;
@@ -462,9 +464,16 @@ async function handleLoadDeck() {
       errataBtn: null,
     }));
 
-    // Pick artworks before any new tile is drawn, so each is drawn once
-    const multiArt = newItems.filter((item) => item.cardJson.card_images?.length > 1);
-    if (multiArt.length > 0) await openArtChooser(multiArt);
+    // Pick artworks before any new tile is drawn, so each is drawn once. A "[N]" in the
+    // decklist already chose one.
+    const multiArt = newItems.filter(
+      (item, i) => !resolved[i].entry.explicitArt && item.cardJson.card_images?.length > 1
+    );
+    if (artPref === 'alternate') {
+      for (const item of multiArt) item.artIndex = 1;
+    } else if (artPref === 'ask' && multiArt.length > 0) {
+      await openArtChooser(multiArt);
+    }
 
     if (replaceList) {
       // Blank Tokens the user added by hand stay; revoke the old custom art of everything else

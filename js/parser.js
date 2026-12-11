@@ -180,7 +180,7 @@ function parseFreeText(raw, includeSide) {
     const isId = /^\d{4,10}$/.test(trimmed);
     const query = isId ? String(parseInt(trimmed, 10)) : trimmed;
 
-    entries.push({ query, isId, qty, artIndex });
+    entries.push({ query, isId, qty, artIndex, explicitArt: Boolean(artMatch) });
   }
 
   return entries;
@@ -190,7 +190,8 @@ function parseFreeText(raw, includeSide) {
  * Auto-detects format (ydke://, .ydk, or free text) and returns normalized entries.
  * @param {string} rawText
  * @param {{ includeSide?: boolean }} [options] includeSide: false leaves out the side deck
- * @returns {{ query: string, isId: boolean, qty: number, artIndex: number }[]}
+ * @returns {{ query: string, isId: boolean, qty: number, artIndex: number, explicitArt?: boolean }[]}
+ *   explicitArt: the line ended in "[N]", an artwork chosen in the decklist
  */
 export function parseDeckInput(rawText, { includeSide = true } = {}) {
   if (!rawText || !rawText.trim()) return [];

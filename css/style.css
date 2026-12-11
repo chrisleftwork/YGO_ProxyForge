@@ -693,6 +693,11 @@ select:focus {
   object-fit: contain;
 }
 
+/* A chip with text only (no image): even padding */
+.edit-chip input + .edit-chip-label {
+  padding-left: 6px;
+}
+
 .edit-chip-blank {
   width: 24px;
   text-align: center;

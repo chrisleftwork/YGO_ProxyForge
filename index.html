@@ -55,6 +55,24 @@
           </label>
         </div>
 
+        <div class="form-group">
+          <span id="art-pref-label" class="edit-field-label" data-i18n="artPrefLabel">Cards with other artworks</span>
+          <div id="art-pref-picker" class="edit-chip-picker" role="radiogroup" aria-labelledby="art-pref-label">
+            <label class="edit-chip">
+              <input type="radio" name="art-pref" value="standard" />
+              <span class="edit-chip-label" data-i18n="artPrefStandard">Standard</span>
+            </label>
+            <label class="edit-chip">
+              <input type="radio" name="art-pref" value="alternate" />
+              <span class="edit-chip-label" data-i18n="artPrefAlternate">Alternate</span>
+            </label>
+            <label class="edit-chip">
+              <input type="radio" name="art-pref" value="ask" checked />
+              <span class="edit-chip-label" data-i18n="artPrefAsk">Ask</span>
+            </label>
+          </div>
+        </div>
+
         <div class="btn-row">
           <button id="load-deck-btn" type="button" class="btn btn-primary" data-i18n="loadDeckBtn">
             Carica Deck
