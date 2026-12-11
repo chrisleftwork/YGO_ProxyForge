@@ -281,6 +281,58 @@ def _draw_fitted_text(
         draw.text((x, ly), line, font=chosen_font, fill="#111111", anchor="la")
 
 
+# Spell/Trap header "[ Spell Card (icon) ]", matched to reference cards (mirrors
+# LAYOUT_CONFIG.spellTrapHeader in js/renderer.js). All values in card pixels.
+_ST_HEADER = {
+    "right_x": 733,      # right edge of "]"
+    "baseline_y": 184,
+    "font_size": 40,
+    "tracking": 1,       # extra space between letters
+    "word_gap": 16,      # extra space between words, on top of tracking
+    "bracket_gap": 8,    # space inside "[" and, without an icon, before "]"
+    "icon_size": 42,
+    "icon_gap": 6,       # header text to icon
+    "closing_gap": 3,    # icon to "]"
+    "icon_y": 151,
+}
+
+
+def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, header_text: str, icon_img) -> None:
+    cfg = _ST_HEADER
+    font = get_font("type_bold", cfg["font_size"])
+    words = header_text.strip().strip("[]").split()
+
+    def word_width(word: str) -> float:
+        return sum(draw.textlength(ch, font=font) for ch in word) + cfg["tracking"] * (len(word) - 1)
+
+    open_w = draw.textlength("[", font=font)
+    close_w = draw.textlength("]", font=font)
+    words_w = sum(word_width(w) for w in words) + (cfg["word_gap"] + cfg["tracking"]) * max(0, len(words) - 1)
+    tail_w = (cfg["icon_gap"] + cfg["icon_size"] + cfg["closing_gap"]) if icon_img is not None else cfg["bracket_gap"]
+    x = cfg["right_x"] - (open_w + cfg["bracket_gap"] + words_w + tail_w + close_w)
+    y = cfg["baseline_y"]
+
+    draw.text((x, y), "[", font=font, fill="#111111", anchor="ls")
+    x += open_w + cfg["bracket_gap"]
+    for i, word in enumerate(words):
+        if i:
+            x += cfg["word_gap"] + cfg["tracking"]
+        for j, ch in enumerate(word):
+            if j:
+                x += cfg["tracking"]
+            draw.text((x, y), ch, font=font, fill="#111111", anchor="ls")
+            x += draw.textlength(ch, font=font)
+    if icon_img is not None:
+        x += cfg["icon_gap"]
+        size = cfg["icon_size"]
+        icon = icon_img.resize((size, size), Image.Resampling.LANCZOS)
+        canvas.paste(icon, (int(round(x)), cfg["icon_y"]), icon)
+        x += size + cfg["closing_gap"]
+    else:
+        x += cfg["bracket_gap"]
+    draw.text((x, y), "]", font=font, fill="#111111", anchor="ls")
+
+
 def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = None) -> Image.Image:
     """Renders a CardRenderModel dict into an 813x1185 RGBA Pillow Image."""
     watermark = watermark or {}
@@ -329,26 +381,9 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     else:
         header_text = model.get("typeLine") or model.get("spellTrapHeader") or ""
         icon_key = model.get("spellTrapIcon")
-        st_font = get_font("type_bold", 32)
-        if icon_key:
-            icon_img = get_icon_image(icon_key)
-            if icon_img is not None:
-                # Draw "[Header  Icon]" right-aligned at x=734, y=184 (alphabetic baseline)
-                close_w = draw.textlength("]", font=st_font)
-                icon_size = 36
-                gap = 7
-                closing_gap = 2
-                icon_x = int(round(734 - close_w - closing_gap - icon_size))
-                icon_y = 184 - icon_size + 5
-                draw.text((734, 184), "]", font=st_font, fill="#111111", anchor="rs")
-                icon_resized = icon_img.resize((icon_size, icon_size), Image.Resampling.LANCZOS)
-                canvas.paste(icon_resized, (icon_x, icon_y), icon_resized)
-                prefix = header_text.rstrip("]").rstrip()
-                draw.text((icon_x - gap, 184), prefix, font=st_font, fill="#111111", anchor="rs")
-            else:
-                draw.text((734, 184), header_text, font=st_font, fill="#111111", anchor="rs")
-        elif header_text:
-            draw.text((734, 184), header_text, font=st_font, fill="#111111", anchor="rs")
+        icon_img = get_icon_image(icon_key) if icon_key else None
+        if header_text:
+            _draw_spell_trap_header(canvas, draw, header_text, icon_img)
 
     # 4. Optional subtle effect-box watermark logo
     if watermark.get("effectLogo"):

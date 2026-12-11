@@ -85,18 +85,22 @@ export const LAYOUT_CONFIG = {
     effectBoxY: 899,
     monsterMaxHeight: 160,
   },
+  // "[ Spell Card (icon) ]" matched to reference cards (mirrors _ST_HEADER in server/renderer.py)
   spellTrapHeader: {
-    rightX: 734,
+    rightX: 733, // right edge of "]"
     y: 184,
-    fontSize: 32,
+    fontSize: 40,
     smallCapsRatio: 0.785,
-    stretchX: 1.0,
     nativeSmallCaps: true,
     fontWeight: '',
     fontFamily: '"YGOSmallCapsBold", Georgia, serif',
-    iconSize: 36,
-    iconGap: 7,
-    closingGap: 2,
+    tracking: 1, // extra space between letters
+    wordGap: 16, // extra space between words, on top of tracking
+    bracketGap: 8, // space inside "[" and, without an icon, before "]"
+    iconSize: 42,
+    iconGap: 6, // header text to icon
+    closingGap: 3, // icon to "]"
+    iconY: 151,
   },
   effectBox: {
     x: 62,
@@ -869,83 +873,71 @@ async function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg)
     // Skill cards have no attribute, Level or header: the type line goes in the text box
   } else {
     // Spell / Trap header right-aligned under title bar in Small Caps, with optional icon inside brackets
-    const cfg = LAYOUT_CONFIG.spellTrapHeader;
-    ctx.save();
-    ctx.fillStyle = '#111111';
-    ctx.textBaseline = 'alphabetic';
-
-    const rawHeader = model.typeLine.replace(/^\[|\]$/g, '');
-    const useNativeHeaderCaps = cfg.nativeSmallCaps && isFontLoaded('YGOSmallCapsBold');
-    if (spellTrapIconImg) {
-      const openText = `[${rawHeader}`;
-      const { totalWidth: openWidth } = measureSmallCaps(
-        ctx,
-        openText,
-        cfg.fontSize,
-        cfg.smallCapsRatio,
-        cfg.fontFamily,
-        cfg.stretchX,
-        cfg.fontWeight,
-        useNativeHeaderCaps
-      );
-      const weightPrefix = cfg.fontWeight ? `${cfg.fontWeight} ` : '';
-      ctx.font = `${weightPrefix}${cfg.fontSize}px ${cfg.fontFamily}`;
-      const wClose = ctx.measureText(']').width * cfg.stretchX;
-      const totalWidth = openWidth + cfg.iconGap + cfg.iconSize + cfg.closingGap + wClose;
-      const startX = cfg.rightX - totalWidth;
-
-      fillSmallCaps(
-        ctx,
-        openText,
-        startX,
-        cfg.y,
-        Infinity,
-        cfg.fontSize,
-        cfg.smallCapsRatio,
-        cfg.fontFamily,
-        cfg.stretchX,
-        'left',
-        cfg.fontWeight,
-        useNativeHeaderCaps
-      );
-
-      const iconX = startX + openWidth + cfg.iconGap;
-      const iconY = cfg.y - cfg.iconSize + 5;
-      ctx.drawImage(spellTrapIconImg, iconX, iconY, cfg.iconSize, cfg.iconSize);
-
-      const closeX = iconX + cfg.iconSize + cfg.closingGap;
-      fillSmallCaps(
-        ctx,
-        ']',
-        closeX,
-        cfg.y,
-        Infinity,
-        cfg.fontSize,
-        cfg.smallCapsRatio,
-        cfg.fontFamily,
-        cfg.stretchX,
-        'left',
-        cfg.fontWeight,
-        useNativeHeaderCaps
-      );
-    } else {
-      fillSmallCaps(
-        ctx,
-        model.typeLine,
-        cfg.rightX,
-        cfg.y,
-        Infinity,
-        cfg.fontSize,
-        cfg.smallCapsRatio,
-        cfg.fontFamily,
-        cfg.stretchX,
-        'right',
-        cfg.fontWeight,
-        useNativeHeaderCaps
-      );
-    }
-    ctx.restore();
+    drawSpellTrapHeader(ctx, model.typeLine, spellTrapIconImg);
   }
+}
+
+/**
+ * Draws "[ Spell Card (icon) ]" letter by letter so tracking and gaps match the reference cards.
+ */
+function drawSpellTrapHeader(ctx, typeLine, iconImg) {
+  const cfg = LAYOUT_CONFIG.spellTrapHeader;
+  const useNative = cfg.nativeSmallCaps && isFontLoaded('YGOSmallCapsBold');
+  const weightPrefix = cfg.fontWeight ? `${cfg.fontWeight} ` : '';
+  const largeFont = `${weightPrefix}${cfg.fontSize}px ${cfg.fontFamily}`;
+  const smallFont = `${weightPrefix}${Math.round(cfg.fontSize * cfg.smallCapsRatio * 10) / 10}px ${cfg.fontFamily}`;
+
+  // Each glyph with the font it needs, keeping Small Caps runs resolved per whole word
+  const glyphs = (str) =>
+    resolveSmallCapsRuns(buildSmallCapsSegments(str), useNative).flatMap((run) =>
+      [...run.text].map((ch) => ({ ch, font: run.useSmallFont ? smallFont : largeFont }))
+    );
+  const width = (g) => {
+    ctx.font = g.font;
+    return measureTextWithAccents(ctx, g.ch);
+  };
+  const words = String(typeLine || '')
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(glyphs);
+  const [open] = glyphs('[');
+  const [close] = glyphs(']');
+  const wordWidth = (gs) => gs.reduce((sum, g) => sum + width(g), 0) + cfg.tracking * (gs.length - 1);
+
+  const wordsW =
+    words.reduce((sum, gs) => sum + wordWidth(gs), 0) + (cfg.wordGap + cfg.tracking) * Math.max(0, words.length - 1);
+  const tailW = iconImg ? cfg.iconGap + cfg.iconSize + cfg.closingGap : cfg.bracketGap;
+  let x = cfg.rightX - (width(open) + cfg.bracketGap + wordsW + tailW + width(close));
+
+  ctx.save();
+  ctx.fillStyle = '#111111';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  const draw = (g) => {
+    ctx.font = g.font;
+    fillTextWithAccents(ctx, g.ch, x, cfg.y);
+    x += measureTextWithAccents(ctx, g.ch);
+  };
+  draw(open);
+  x += cfg.bracketGap;
+  words.forEach((gs, i) => {
+    if (i) x += cfg.wordGap + cfg.tracking;
+    gs.forEach((g, j) => {
+      if (j) x += cfg.tracking;
+      draw(g);
+    });
+  });
+  if (iconImg) {
+    x += cfg.iconGap;
+    ctx.drawImage(iconImg, Math.round(x), cfg.iconY, cfg.iconSize, cfg.iconSize);
+    x += cfg.iconSize + cfg.closingGap;
+  } else {
+    x += cfg.bracketGap;
+  }
+  draw(close);
+  ctx.restore();
 }
 
 /**
