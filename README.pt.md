@@ -43,7 +43,7 @@
 - **📥 Importação multiformato:** texto livre, arquivos **`.ydk`** (arrastar e soltar) e links **`ydke://`**.
 - **🎨 Motor Canvas de 5 camadas (`813 × 1185 px`):** texto justificado com ajuste automático de fonte, controle de quantidade, troca/upload de arte e marca d'água.
 - **🔖 Código de Set (`GPRX-PT001`, ...)** persistido em JSON local e sincronizável com Google Sheets.
-- **🖨️ Exportação PDF (`jsPDF`):** grade **3×3** centralizada em **A4 / Letter**, marcas de corte e versos **espelhados para impressão frente e verso**.
+- **🖨️ Exportação PDF (`jsPDF`):** grade centralizada com quantas cartas couberem na folha (**A5** a **A2**, **Letter**, **Legal**, **Tabloid**), marcas de corte e versos **espelhados para impressão frente e verso**.
 
 ---
 

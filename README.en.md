@@ -54,8 +54,8 @@ Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** 
 - **🔖 Custom Set Identifier (`GPRX-IT001`, `GPRX-EN001`, ...):**
   - Assigns an incremental set code per unique card, adapts the 2-letter language tag dynamically, persists locally (`localStorage` / `catalog.json`), and supports optional Google Sheets sync.
 - **🖨️ Print-Ready PDF Export (`jsPDF`):**
-  - Centered **3×3 grid** on **A4** or **Letter**, exact `59 × 86 mm` card proportions, configurable scale & gap, corner crop marks, and lossless PNG fronts.
-  - **Mirrored Duplex Backs:** classic-style or custom back with horizontally mirrored columns (`col 0 ↔ col 2`) for clean double-sided printing.
+  - Centered grid with as many cards as fit on the sheet (**A5** to **A2**, **Letter**, **Legal**, **Tabloid**), exact `59 × 86 mm` card proportions, configurable scale & gap, corner crop marks, and lossless PNG fronts.
+  - **Mirrored Duplex Backs:** classic-style or custom back with horizontally mirrored columns (first ↔ last) for clean double-sided printing.
 
 ---
 

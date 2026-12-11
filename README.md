@@ -46,7 +46,7 @@ A differenza della maggior parte dei generatori bloccati sul solo inglese, **YGO
 - **📥 Import multiformato:** liste testuali (con quantità e selettore artwork `[1]`, `[2]`), file **`.ydk`** (drag & drop o file picker) e link **`ydke://`**.
 - **🎨 Motore Canvas a 5 Layer (`813 × 1185 px`):** testo effetto giustificato con auto-scaling progressivo, controlli per singola carta (`−`/`+`, cambio artwork `‹ 1/N ›`, upload artwork locale) e watermark personalizzabile.
 - **🔖 Codice Set distintivo (`GPRX-IT001`, `GPRX-EN001`, ...):** numerazione incrementale per carta unica salvata in `localStorage` / `catalog.json` con sync opzionale su Google Sheets.
-- **🖨️ Export PDF pronto per la stampa (`jsPDF`):** griglia **3×3** su **A4** o **Letter** (`59 × 86 mm`), crocini di taglio, fronti PNG lossless e retro duplex **specchiato orizzontalmente**.
+- **🖨️ Export PDF pronto per la stampa (`jsPDF`):** griglia centrata con tutte le carte che entrano nel foglio (da **A5** ad **A2**, **Letter**, **Legal**, **Tabloid**), carte da `59 × 86 mm`, crocini di taglio, fronti PNG lossless e retro duplex **specchiato orizzontalmente**.
 
 ---
 

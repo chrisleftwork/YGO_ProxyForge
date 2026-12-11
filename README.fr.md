@@ -43,7 +43,7 @@
 - **📥 Import multi-format :** texte libre, fichiers **`.ydk`** (glisser-déposer) et liens **`ydke://`**.
 - **🎨 Moteur Canvas 5 couches (`813 × 1185 px`) :** texte justifié avec mise à l'échelle automatique, gestion des quantités, artworks alternatifs/personnalisés et filigrane proxy.
 - **🔖 Code de Set (`GPRX-FR001`, ...)** avec registre JSON persistant et synchronisation Google Sheets optionnelle.
-- **🖨️ Export PDF (`jsPDF`) :** grille **3×3** centrée sur **A4 / Letter**, traits de coupe et dos **recto/verso en miroir**.
+- **🖨️ Export PDF (`jsPDF`) :** grille centrée avec autant de cartes que la feuille en contient (**A5** à **A2**, **Letter**, **Legal**, **Tabloid**), traits de coupe et dos **recto/verso en miroir**.
 
 ---
 

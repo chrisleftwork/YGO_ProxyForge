@@ -43,7 +43,7 @@
 - **📥 Multi-Format-Import:** Freitext, **`.ydk`**-Dateien (Drag & Drop) und **`ydke://`**-Links.
 - **🎨 5-Layer Canvas-Engine (`813 × 1185 px`):** Blocksatz im Effektfeld mit Auto-Skalierung, Stückzahl-Steuerung, alternativen/eigenen Artworks und Wasserzeichen.
 - **🔖 Set-Code (`GPRX-DE001`, ...)** mit lokalem JSON-Register und optionaler Google-Sheets-Synchronisation.
-- **🖨️ Druckfertiger PDF-Export (`jsPDF`):** Zentriertes **3×3-Raster** auf **A4 / Letter**, Schnittmarken und **gespiegelte Duplexdruck-Rückseiten**.
+- **🖨️ Druckfertiger PDF-Export (`jsPDF`):** Zentriertes Raster mit so vielen Karten, wie auf das Blatt passen (**A5** bis **A2**, **Letter**, **Legal**, **Tabloid**), Schnittmarken und **gespiegelte Duplexdruck-Rückseiten**.
 
 ---
 
