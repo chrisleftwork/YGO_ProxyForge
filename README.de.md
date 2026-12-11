@@ -33,18 +33,23 @@
 
 - **🌐 5 Sprachen (`IT`, `EN`, `FR`, `DE`, `PT`):** Wechsle die gesamte Benutzeroberfläche und alle geladenen Karten jederzeit ohne Neuladen.
 - **🧠 Sprachübergreifende Erkennung:** Füge gemischte Listen ein (`3 Blauäugiger w. Drache`, `2 Stardust Dragon`, `1 46986414`) — über **YGOPRODeck v7** werden automatisch alle Karten **in deiner gewählten Sprache** geladen.
-- **🏷️ Vollständige Lokalisierung:** Übersetzt Typen, Subtypen, Zauber/Falle-Kopfzeilen (`[Zauberkarte]`, `[Fallenkarte]`), Attribut-Texte (`FINSTERNIS`, `LICHT`, `ZAUBER`, `FALLE`) sowie Umlaute (`ä, ö, ü, ß`) und Kapitälchen.
+- **🏷️ Vollständige Lokalisierung:** Übersetzt Typen, Subtypen, Zauber/Falle-Kopfzeilen (`[Zauberkarte]`, `[Fallenkarte]`), Attribut-Texte (`FINSTERNIS`, `LICHT`, `ZAUBER`, `FALLE`) sowie Umlaute (`ä, ö, ü, ß`). Namen, Typzeilen und Kopfzeilen werden genau so gedruckt, wie sie geschrieben sind: Großbuchstaben in voller Höhe, alle anderen Buchstaben als Kapitälchen, ohne Änderung der Groß- und Kleinschreibung.
 
 ---
 
 ## ✨ Funktionen
 
-- **🎯 Edison-Format (Prä-Xyz):** Alle 7 klassischen Rahmen (*Normal, Effekt, Ritual, Fusion, Synchro, Zauber, Falle*).
-- **📥 Multi-Format-Import:** Freitext, **`.ydk`**-Dateien (Drag & Drop) und **`ydke://`**-Links.
+- **🎯 Edison-Format zuerst (Prä-Xyz):** Gebaut um die 7 Rahmen der Edison-Ära (*Normal, Effekt, Ritual, Fusion, Synchro, Zauber, Falle*), zeichnet außerdem Xyz-, Pendel-, Link-, Spielmarken-, Fertigkeits- und Ägyptische-Götter-Karten.
+- **📥 Multi-Format-Import:** Freitext, **`.ydk`**-Dateien (Drag & Drop) und **`ydke://`**-Links, mit oder ohne Side Deck, als Ersatz der aktuellen Liste oder an sie angehängt.
+- **🖼️ Artwork-Auswahl:** Alle Artworks jeder Karte werden geladen. Für Karten mit mehreren wählst du **Standard**, **Alternativ** oder **Fragen**, das ein Fenster mit einem Vorschaubild jedes Artworks öffnet.
 - **🎨 5-Layer Canvas-Engine (`813 × 1185 px`):** Blocksatz im Effektfeld mit Auto-Skalierung, Stückzahl-Steuerung, alternativen/eigenen Artworks und Wasserzeichen.
+- **📝 Textoptionen:** Englische Zauberkarten können „Magic“ sagen, wie ältere Karten. Normale Monster haben kein „Normal“ in der Typzeile (der gelbe Rahmen zeigt es schon), außer du aktivierst die Option, die es zurückbringt.
+- **✏️ Karteneditor und Kartenersteller:** ✎ öffnet ein Bearbeitungsfenster mit Live-Vorschau (Name, Typzeile, Texte, ATK/DEF, Eigenschaft, Stufe/Rang, Pendelbereiche, Linkpfeile und Link-Wert, Zauber/Falle-Symbol); jedes Feld hat sein eigenes Zurücksetzen, und Änderungen gelten für jede Kopie und das PDF. Die Typzeile von Monstern hat Felder für Typ, Beschwörung, Pendel, Fähigkeit, Empfänger und Effekt/Normal mit den Wörtern der gewählten Sprache; jede Zeile lässt sich weiterhin von Hand eingeben. **+ Eigene Karte** erstellt eine Karte von Grund auf in jedem Rahmen, den die App zeichnet, dazu Dark Synchro und Legendär, mit eigenem Artwork. **+ Monster-Spielmarke** und **+ Nicht-Monster-Spielmarke** fügen leere Spielmarken hinzu.
 - **🔖 Set-Code (`GPRX-DE001`, ...)** mit lokalem JSON-Register und optionaler Google-Sheets-Synchronisation.
-- **🖨️ Druckfertiger PDF-Export (`jsPDF`):** Zentriertes Raster mit so vielen Karten, wie auf das Blatt passen (**A5** bis **A2**, **Letter**, **Legal**, **Tabloid**), Schnittmarken und **gespiegelte Duplexdruck-Rückseiten**.
+- **🖨️ Druckfertiger PDF-Export (`jsPDF`):** Zentriertes Raster mit so vielen Karten, wie auf das Blatt passen (**A5** bis **A2**, **Letter**, **Legal**, **Tabloid**), Schieberegler für Skalierung (70–130 %) und Kartenabstand (0–10 mm), Schnittmarken, Anschnitt, optionalem Schnittrand (0,5 oder 1 mm), optionalem 10 mm Sicherheitsrand für den Drucker (standardmäßig aus) und **gespiegelten Duplexdruck-Rückseiten**, gewählt aus Vorschaubildern von neun Rückseiten (TCG, OCG, Koreanisch, Proxy Forge, Klassisch, Original, Master Duel, Hieroglyphen, Anime) oder einem eigenen Bild.
+- **👁️ Druckvorschau:** Der Umschalter **Karten / Druckvorschau** zeigt die Blätter, die das PDF druckt, jede Vorderseite gefolgt von ihrer gespiegelten Rückseite, wenn eine Rückseite gewählt ist.
 - **✂️ Siser Print & Cut (experimentell):** optionale Siser-Passermarken im PDF und eine SVG-Schneidedatei mit den Kartenumrissen, um das gedruckte Blatt mit Leonardo Design Studio zu schneiden (Anleitung im [englischen README](./README.en.md)).
+- **🌗 Farbschemata:** Das Farbschema-Menü in der Werkzeugleiste wechselt die Oberfläche zwischen Proxy Forge (Standard), Duel Disk, Millennium, Duelltisch, Sammelalbum und Original. Karten und PDFs sehen in jedem Schema gleich aus.
 
 ---
 
@@ -54,7 +59,7 @@ Einen Bug gefunden? **Erstelle gerne ein Issue auf GitHub** (oder nutze direkt d
 
 👉 **[Bug oder Feature-Wunsch auf GitHub melden](https://github.com/GregorioCavulla/YGO_ProxyForge/issues)**
 
-Aktuell konzentriert sich der Generator auf das **Edison-Format**, da ich dieses Format selbst spiele. Bei ausreichend Interesse und freiwilliger Unterstützung für die Open-Source-Entwicklung könnte ich die App künftig auch auf neuere Formate (**Xyz, Pendel, Link**) erweitern.
+Der Generator ist um das **Edison-Format** gebaut, da ich dieses Format selbst spiele. Inzwischen zeichnet er auch **Xyz-, Pendel-, Link-, Fertigkeits- und Ägyptische-Götter-Karten**: Wird eine davon falsch gedruckt, erstelle bitte ein Issue.
 
 <div align="center">
 

@@ -31,23 +31,28 @@ Vuoi testare al tavolo mazzi Edison (*Alanera*, *Vayu Turbo*, *Frog Monarch*, *Q
 
 ## 🌍 Progettato Multilingua fin dalle basi
 
-A differenza della maggior parte dei generatori bloccati sul solo inglese, **YGO Edison Proxy Forge** gestisce **5 lingue (`IT` default, `EN`, `FR`, `DE`, `PT`)** in ogni singolo dettaglio della carta:
+A differenza della maggior parte dei generatori bloccati sul solo inglese, **YGO Edison Proxy Forge** gestisce **5 lingue (`EN` default, `IT`, `FR`, `DE`, `PT`)** in ogni singolo dettaglio della carta:
 
 - **🌐 Cambio lingua istantaneo:** passa in un clic tutta l'interfaccia e le carte caricate tra **Italiano, Inglese, Francese, Tedesco e Portoghese** senza ricaricare la pagina.
 - **🧠 Ricerca intelligente cross-lingua:** incolla una lista mista (es. `3 Drago Bianco Occhi Blu`, `2 Stardust Dragon`, `1 46986414`, `1 Force de Miroir`) e il client **YGOPRODeck v7** risolve automaticamente ogni carta restituendola **nella lingua che hai selezionato**.
 - **🏷️ Localizzazione completa:** traduce automaticamente Tipi e Sottotipi (`[Bestia Alata / Effetto]`, `[Spellcaster / Synchro]`), intestazioni Magia/Trappola (`[Carta Magia]`, `[Carte Piège]`, `[Zauberkarte]`) e sovrappone il nome dell'Attributo nella lingua corretta (`OSCURITÀ`, `DARK`, `TÉNÈBRES`, `FINSTERNIS`, `TREVAS`).
-- **🔤 Accenti e Maiuscoletto fedeli:** supporto completo ai caratteri accentati (`à è é ì ò ù â ê î ô û ä ö ü ç ã õ...`) e regole di maiuscoletto specifiche per articoli e preposizioni in tutte e 5 le lingue.
+- **🔤 Accenti e maiuscole fedeli:** supporto completo ai caratteri accentati (`à è é ì ò ù â ê î ô û ä ö ü ç ã õ...`). Nomi, righe del tipo e intestazioni Magia/Trappola si stampano esattamente come sono scritti: maiuscole a piena altezza, ogni altra lettera in maiuscoletto, senza cambiare maiuscole e minuscole.
 
 ---
 
 ## ✨ Funzionalità principali
 
-- **🎯 Focus Formato Edison (Pre-Xyz):** supporta tutti e 7 i frame classici (*Normale, Effetto, Rituale, Fusione, Synchro, Magia, Trappola*).
-- **📥 Import multiformato:** liste testuali (con quantità e selettore artwork `[1]`, `[2]`), file **`.ydk`** (drag & drop o file picker) e link **`ydke://`**.
-- **🎨 Motore Canvas a 5 Layer (`813 × 1185 px`):** testo effetto giustificato con auto-scaling progressivo, controlli per singola carta (`−`/`+`, cambio artwork `‹ 1/N ›`, upload artwork locale) e watermark personalizzabile.
+- **🎯 Formato Edison prima di tutto (Pre-Xyz):** costruito attorno ai 7 frame dell'era Edison (*Normale, Effetto, Rituale, Fusione, Synchro, Magia, Trappola*), disegna anche carte Xyz, Pendulum, Link, Segna-Mostro, Abilità (Skill) e Divinità Egizie.
+- **📥 Import multiformato:** liste testuali (con quantità e selettore artwork `[1]`, `[2]`), file **`.ydk`** (drag & drop o file picker) e link **`ydke://`**. Opzioni di import: includere o escludere il side deck, e sostituire la lista attuale o aggiungere le nuove carte in coda.
+- **🖼️ Scelta degli artwork:** vengono caricati tutti gli artwork di ogni carta. Per le carte che ne hanno più di uno scegli **Standard**, **Alternativo** o **Chiedi**, che apre una finestra con una miniatura di ogni artwork.
+- **🎨 Motore Canvas a 5 Layer (`813 × 1185 px`):** testo effetto giustificato con auto-scaling progressivo, controlli per singola carta (`−`/`+`, cambio artwork `‹ 1/N ›`, upload artwork locale, ✎ per modificare la carta) e watermark personalizzabile.
+- **📝 Opzioni di testo:** le carte Magia in inglese possono dire "Magic", come le carte più vecchie. I Mostri Normali non riportano "Normale" nella riga del tipo (il frame giallo lo mostra già), a meno che non attivi l'opzione che lo rimette.
+- **✏️ Editor e creatore di carte:** ✎ apre una finestra di modifica con anteprima dal vivo per nome, riga del tipo, testo effetto e Pendulum, ATK/DEF, Attributo, Livello/Rango, Scale Pendulum, Frecce Link e Valore Link, e icona Magia/Trappola. Le modifiche valgono per ogni copia e per il PDF, e ogni campo ha il suo ripristino. La riga del tipo dei mostri ha caselle per Tipo, Evocazione, Pendulum, Abilità, Tuner ed Effetto/Normale, con le parole della lingua scelta; puoi comunque scriverla a mano. **+ Carta personalizzata** crea una carta da zero in qualsiasi frame disegnato dall'app, più Dark Synchro e Leggendaria, con il tuo artwork. **+ Segna-Mostro** e **+ Segna-Mostro (non mostro)** aggiungono Segna-Mostri vuoti.
 - **🔖 Codice Set distintivo (`GPRX-IT001`, `GPRX-EN001`, ...):** numerazione incrementale per carta unica salvata in `localStorage` / `catalog.json` con sync opzionale su Google Sheets.
-- **🖨️ Export PDF pronto per la stampa (`jsPDF`):** griglia centrata con tutte le carte che entrano nel foglio (da **A5** ad **A2**, **Letter**, **Legal**, **Tabloid**), carte da `59 × 86 mm`, crocini di taglio, fronti PNG lossless e retro duplex **specchiato orizzontalmente**.
+- **🖨️ Export PDF pronto per la stampa (`jsPDF`):** griglia centrata con tutte le carte che entrano nel foglio (da **A5** ad **A2**, **Letter**, **Legal**, **Tabloid**), carte da `59 × 86 mm`, cursori per scala (70–130%) e spazio tra carte (0–10 mm), crocini di taglio, bleed tipografico, bordo di taglio opzionale (0,5 o 1 mm), margine di sicurezza stampante opzionale di 10 mm (disattivato di default), fronti PNG lossless e retro duplex **specchiato orizzontalmente**: scegli tra le miniature di nove retri (TCG, OCG, Coreano, Proxy Forge, Classico, Originale, Master Duel, Geroglifici, Anime) o carica il tuo.
+- **👁️ Anteprima di stampa:** il selettore **Carte / Anteprima di stampa** mostra i fogli che il PDF stamperà, ogni fronte seguito dal suo retro specchiato quando hai scelto un retro.
 - **✂️ Siser Print & Cut (sperimentale):** segni di registro Siser opzionali nel PDF e un file di taglio SVG con i contorni delle carte, per tagliare il foglio stampato con Leonardo Design Studio (vedi sotto).
+- **🌗 Temi colore:** il menu dei temi nella barra in alto cambia i colori dell'interfaccia tra Proxy Forge (default), Duel Disk, Millennio, Tavolo da Duello, Raccoglitore e Originale. Carte e PDF restano uguali con ogni tema.
 
 ---
 
@@ -58,8 +63,8 @@ Hai trovato un bug di impaginazione, una traduzione mancante o un problema con u
 👉 **[Segnala un Bug o Richiedi una Funzione su GitHub](https://github.com/GregorioCavulla/YGO_ProxyForge/issues)**
 
 ### 🔮 Roadmap & Supporto Volontario
-Al momento il generatore è limitato volutamente al **formato Edison (Pre-Xyz)** perché **è il formato a cui gioco personalmente**!  
-Tuttavia, se ci sarà interesse dalla community (e un supporto volontario allo sviluppo), potrei valutare di ampliare in futuro il renderer open-source anche ai **formati e meccaniche più recenti (Xyz, Pendulum, Link)**.
+Il generatore è costruito attorno al **formato Edison (Pre-Xyz)** perché **è il formato a cui gioco personalmente**!  
+Ora disegna anche carte **Xyz, Pendulum, Link, Abilità (Skill) e Divinità Egizie**. Se una di queste si stampa male, apri una issue.
 
 > *Nota: eventuali donazioni volontarie future servono esclusivamente a sostenere il tempo di sviluppo e manutenzione del software open-source, mai alla vendita di carte, proxy o asset protetti da copyright.*
 

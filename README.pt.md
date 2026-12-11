@@ -33,18 +33,23 @@
 
 - **🌐 5 idiomas (`IT`, `EN`, `FR`, `DE`, `PT`):** alterne toda a interface e todas as cartas carregadas instantaneamente sem recarregar a página.
 - **🧠 Busca inteligente entre idiomas:** cole uma lista mista (`3 Dragão Branco de Olhos Azuis`, `2 Stardust Dragon`, `1 46986414`) e a API **YGOPRODeck v7** resolve todas as cartas **no idioma escolhido**.
-- **🏷️ Localização completa:** traduz Tipos, Subtipos, cabeçalhos (`[Carta de Magia]`, `[Carta de Armadilha]`), rótulos de Atributo (`TREVAS`, `LUZ`, `MAGIA`, `ARMADILHA`), acentos (`á, ã, ç, é, ô...`) e versalete (Small Caps).
+- **🏷️ Localização completa:** traduz Tipos, Subtipos, cabeçalhos (`[Carta de Magia]`, `[Carta de Armadilha]`), rótulos de Atributo (`TREVAS`, `LUZ`, `MAGIA`, `ARMADILHA`) e acentos (`á, ã, ç, é, ô...`). Nomes, linhas de Tipo e cabeçalhos são impressos exatamente como estão escritos: maiúsculas em altura total, as outras letras em versalete, sem mudar maiúsculas e minúsculas.
 
 ---
 
 ## ✨ Recursos principais
 
-- **🎯 Foco no Formato Edison (Pré-Xyz):** todos os 7 frames clássicos (*Normal, Efeito, Ritual, Fusão, Sincro, Magia, Armadilha*).
-- **📥 Importação multiformato:** texto livre, arquivos **`.ydk`** (arrastar e soltar) e links **`ydke://`**.
+- **🎯 Formato Edison em primeiro lugar (Pré-Xyz):** construído em torno dos 7 frames da era Edison (*Normal, Efeito, Ritual, Fusão, Sincro, Magia, Armadilha*), também desenha cartas Xyz, Pêndulo, Link, Ficha, Habilidade (Skill) e Deuses Egípcios.
+- **📥 Importação multiformato:** texto livre, arquivos **`.ydk`** (arrastar e soltar) e links **`ydke://`**, com ou sem o side deck, substituindo a lista atual ou adicionando as cartas depois dela.
+- **🖼️ Escolha das artes:** todas as artes de cada carta são carregadas. Para cartas com mais de uma, escolha **Padrão**, **Alternativa** ou **Perguntar**, que abre uma janela com uma miniatura de cada arte.
 - **🎨 Motor Canvas de 5 camadas (`813 × 1185 px`):** texto justificado com ajuste automático de fonte, controle de quantidade, troca/upload de arte e marca d'água.
+- **📝 Opções de texto:** cartas de Magia em inglês podem dizer "Magic", como as cartas antigas. Monstros Normais não levam "Normal" na linha de Tipo (o frame amarelo já o mostra), a menos que você marque a opção que o devolve.
+- **✏️ Editor e criador de cartas:** ✎ abre uma janela de edição com pré-visualização ao vivo (nome, linha de Tipo, textos, ATK/DEF, Atributo, Nível/Classe, Escalas Pêndulo, Setas Link e Classificação Link, ícone de Magia/Armadilha); cada campo tem seu próprio Restaurar e as edições valem para todas as cópias e para o PDF. A linha de Tipo dos monstros tem campos para Tipo, Invocação, Pêndulo, Habilidade, Regulador e Efeito/Normal, com as palavras do idioma escolhido; você ainda pode digitar qualquer linha à mão. **+ Carta personalizada** cria uma carta do zero em qualquer frame que a aplicação desenha, mais Dark Synchro e Lendária, com a sua arte. **+ Ficha de Monstro** e **+ Ficha não-Monstro** adicionam Fichas em branco.
 - **🔖 Código de Set (`GPRX-PT001`, ...)** persistido em JSON local e sincronizável com Google Sheets.
-- **🖨️ Exportação PDF (`jsPDF`):** grade centralizada com quantas cartas couberem na folha (**A5** a **A2**, **Letter**, **Legal**, **Tabloid**), marcas de corte e versos **espelhados para impressão frente e verso**.
+- **🖨️ Exportação PDF (`jsPDF`):** grade centralizada com quantas cartas couberem na folha (**A5** a **A2**, **Letter**, **Legal**, **Tabloid**), controles deslizantes de escala (70–130%) e espaço entre cartas (0–10 mm), marcas de corte, sangria, borda de corte opcional (0,5 ou 1 mm), margem de segurança da impressora opcional de 10 mm (desligada por padrão) e versos **espelhados para impressão frente e verso**, escolhidos entre miniaturas de nove versos (TCG, OCG, Coreano, Proxy Forge, Clássico, Original, Master Duel, Hieróglifos, Anime) ou uma imagem sua.
+- **👁️ Pré-visualização de impressão:** o seletor **Cartas / Pré-visualização de impressão** mostra as folhas que o PDF vai imprimir, cada frente seguida do seu verso espelhado quando um verso é escolhido.
 - **✂️ Siser Print & Cut (experimental):** marcas de registro Siser opcionais no PDF e um arquivo de corte SVG com os contornos das cartas, para cortar a folha impressa com o Leonardo Design Studio (passos no [README em inglês](./README.en.md)).
+- **🌗 Temas de cores:** o menu de temas na barra de ferramentas troca a interface entre Proxy Forge (padrão), Duel Disk, Milênio, Mesa de Duelo, Fichário e Original. As cartas e os PDFs ficam iguais em todos os temas.
 
 ---
 
@@ -54,7 +59,7 @@ Encontrou algum bug ou erro de tradução? **Abra uma Issue no GitHub** (também
 
 👉 **[Reportar Bug ou Sugerir Melhoria no GitHub](https://github.com/GregorioCavulla/YGO_ProxyForge/issues)**
 
-Por enquanto o gerador é focado no **formato Edison** (porque é o formato que eu jogo!), mas dependendo do interesse da comunidade e apoio voluntário ao desenvolvimento open-source, posso considerar expandir no futuro para formatos mais recentes (**Xyz, Pêndulo, Link**).
+O gerador é construído em torno do **formato Edison** (porque é o formato que eu jogo!). Agora também desenha cartas **Xyz, Pêndulo, Link, Habilidade (Skill) e Deuses Egípcios**: se alguma delas sair errada, abra uma Issue.
 
 <div align="center">
 

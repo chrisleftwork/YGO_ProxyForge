@@ -31,32 +31,41 @@ Want to brew and playtest Edison Format decks (*Blackwing*, *Vayu Turbo*, *Frog 
 
 ## 🌍 Built Multilingual From the Ground Up
 
-Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** treats **5 languages (`IT` default, `EN`, `FR`, `DE`, `PT`)** as first-class citizens across every part of the card:
+Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** treats **5 languages (`EN` default, `IT`, `FR`, `DE`, `PT`)** as first-class citizens across every part of the card:
 
 - **🌐 Instant Language Switching:** Toggle the entire UI and every loaded card between **Italian, English, French, German, and Portuguese** without reloading the page.
 - **🧠 Smart Cross-Language Lookup:** Paste a mixed-language list (e.g. `3 Drago Bianco Occhi Blu`, `2 Stardust Dragon`, `1 46986414`, `1 Force de Miroir`) and the **YGOPRODeck v7** client resolves each entry and outputs **every card in your selected target language**.
 - **🏷️ Full Card Anatomy Localization:** Automatically translates Monster Types & Subtypes (`[Bestia Alata / Effetto]`, `[Spellcaster / Synchro]`), Spell/Trap headers (`[Carta Magia]`, `[Carte Piège]`, `[Zauberkarte]`), and overlays localized Attribute labels (`OSCURITÀ`, `DARK`, `TÉNÈBRES`, `FINSTERNIS`, `TREVAS`) onto the attribute sphere.
-- **🔤 Accented Glyphs & Small Caps:** Full native accent support (`à è é ì ò ù â ê î ô û ä ö ü ç ã õ...`) and language-aware Small Caps rules for articles and prepositions across all 5 languages.
+- **🔤 Accented Glyphs & Exact Casing:** Full native accent support (`à è é ì ò ù â ê î ô û ä ö ü ç ã õ...`). Names, type lines and Spell/Trap headers print exactly as written: capitals at full height, every other letter in small caps, nothing recased.
 
 ---
 
 ## ✨ Core Features
 
-- **🎯 Edison Format Focus (Pre-Xyz):** Supports all 7 classic card layouts (*Normal, Effect, Ritual, Fusion, Synchro, Spell, Trap*).
+- **🎯 Edison Format First (Pre-Xyz):** Built around the 7 Edison-era layouts (*Normal, Effect, Ritual, Fusion, Synchro, Spell, Trap*), and also draws Xyz, Pendulum, Link, Token, Skill and Egyptian God cards.
 - **📥 Multi-Format Deck Import:**
   - Free-form text lists (supports quantities and alternate artwork index `[1]`, `[2]`, ...).
   - **`.ydk`** files (drag & drop or file picker).
   - **`ydke://`** links (Base64 little-endian `Main / Extra / Side` decoding).
+  - Import options: include or leave out the side deck, and replace the current list or add the new cards after it.
+  - Every artwork of each card is loaded. For cards with more than one, choose **Standard**, **Alternate**, or **Ask**, which opens a chooser with a thumbnail of each artwork.
 - **🎨 5-Layer HTML5 Canvas Engine (`813 × 1185 px`):**
   - Justified effect box layout with progressive auto-scaling so long texts never clip.
-  - Per-card live controls: quantity `−`/`+`, alternate artwork switcher (`‹ 1/N ›`), and local custom artwork upload.
+  - Per-card live controls: quantity `−`/`+`, alternate artwork switcher (`‹ 1/N ›`), local custom artwork upload, and ✎ to edit the card.
   - Built-in proxy watermark (bottom-right or diagonal across the artwork).
+- **📝 Wording Options:** English Spell cards can say "Magic", like older cards. Normal monsters leave "Normal" off their type line (the yellow frame already shows it) unless you tick the option that puts it back.
+- **✏️ Card Editor & Card Creator:**
+  - ✎ opens an edit dialog with a live preview: name, type line, effect and Pendulum text, ATK/DEF, Attribute, Level/Rank, Pendulum Scales, Link Arrows and Rating, and the Spell/Trap icon. Edits apply to every copy and to the PDF, and each field has its own reset.
+  - Monster type lines have slots for the Type, Summon, Pendulum, Ability, Tuner and Effect/Normal parts, filled from the language's words. You can still type any line by hand.
+  - **+ Custom Card** builds a card from scratch in any frame the app draws, plus Dark Synchro and Legendary, with your own artwork. **+ Monster Token** and **+ Non-monster Token** add blank Tokens.
 - **🔖 Custom Set Identifier (`GPRX-IT001`, `GPRX-EN001`, ...):**
   - Assigns an incremental set code per unique card, adapts the 2-letter language tag dynamically, persists locally (`localStorage` / `catalog.json`), and supports optional Google Sheets sync.
 - **🖨️ Print-Ready PDF Export (`jsPDF`):**
-  - Centered grid with as many cards as fit on the sheet (**A5** to **A2**, **Letter**, **Legal**, **Tabloid**), exact `59 × 86 mm` card proportions, configurable scale & gap, corner crop marks, and lossless PNG fronts.
-  - **Mirrored Duplex Backs:** classic-style or custom back with horizontally mirrored columns (first ↔ last) for clean double-sided printing.
+  - Centered grid with as many cards as fit on the sheet (**A5** to **A2**, **Letter**, **Legal**, **Tabloid**), exact `59 × 86 mm` card proportions, scale (70–130%) and card gap (0–10 mm) sliders, corner crop marks, print bleed, an optional cut border (0.5 or 1 mm), an optional 10 mm printer safety margin (off by default), and lossless PNG fronts.
+  - **Mirrored Duplex Backs:** pick one of nine backs from thumbnails (TCG, OCG, Korean, Proxy Forge, Classic, Original, Master Duel, Hieroglyphs, Anime) or upload your own, with horizontally mirrored columns (first ↔ last) for clean double-sided printing.
+  - **Print Preview:** the **Cards / Print preview** switch shows the sheets the PDF will print, each front followed by its mirrored back when a back is chosen.
 - **✂️ Siser Print & Cut (Experimental):** optional Siser registration marks in the PDF and an SVG cut file of the card outlines, to cut the printed sheet with Leonardo Design Studio (see below).
+- **🌗 Colour Themes:** the toolbar's theme menu switches the interface between Proxy Forge (default), Duel Disk, Millennium, Duel Table, Binder and Original. Cards and PDFs look the same under every theme.
 
 ---
 
@@ -67,8 +76,8 @@ Found a layout glitch, missing translation, or weird card interaction? **Please 
 👉 **[Report a Bug or Suggest a Feature](https://github.com/GregorioCavulla/YGO_ProxyForge/issues)**
 
 ### 🔮 Roadmap & Voluntary Support
-Right now, the generator is intentionally limited to **Edison Format (Pre-Xyz)** — simply because **that's the format I play**!  
-However, if there is strong community interest (and voluntary developer support), I may consider expanding the open-source renderer in the future to cover **newer formats & mechanics (Xyz, Pendulum, Link)**.
+The generator is built around **Edison Format (Pre-Xyz)** — simply because **that's the format I play**!  
+It now also draws **Xyz, Pendulum, Link, Skill and Egyptian God** cards. If one of them prints wrong, please open an issue.
 
 > *Note: Any future voluntary tips/donations strictly support open-source coding time and tool maintenance — never the sale of cards, proxies, or copyrighted assets.*
 
