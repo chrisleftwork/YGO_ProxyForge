@@ -1,6 +1,6 @@
 /**
  * Multilingual UI strings and technical Yu-Gi-Oh! dictionaries
- * Supported languages: it (default), en, fr, de, pt
+ * Supported languages: en (default), it, fr, de, pt
  */
 
 export const SUPPORTED_LANGS = ['it', 'en', 'fr', 'de', 'pt'];
@@ -500,7 +500,7 @@ export const ATTRIBUTE_LABELS = {
  * Translates a UI key with optional placeholder interpolation.
  */
 export function t(lang, key, params = {}) {
-  const dict = UI_STRINGS[lang] || UI_STRINGS.it;
+  const dict = UI_STRINGS[lang] || UI_STRINGS.en;
   let str = dict[key] ?? UI_STRINGS.en[key] ?? key;
   for (const [k, v] of Object.entries(params)) {
     str = str.replaceAll(`{${k}}`, String(v));

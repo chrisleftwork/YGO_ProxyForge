@@ -15,7 +15,7 @@ import { exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 
 const state = {
-  lang: 'it',
+  lang: 'en',
   useEdisonErrata: true,
   watermark: {
     mode: 'bottom',
