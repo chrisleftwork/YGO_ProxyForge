@@ -114,9 +114,21 @@ export function createCustomCardJson(type, uid) {
  * (with no id, so it gets no passcode, set code, errata or Token stats), then the parts its type
  * prints differently, its own id and the blank Token artwork.
  */
-export async function mapCustomCardToRenderModel(cardJson, lang, useMagicWording = false) {
+export async function mapCustomCardToRenderModel(
+  cardJson,
+  lang,
+  useMagicWording = false,
+  showNormal = false
+) {
   const { card, model: printed } = CUSTOM_CARD_TYPES[cardJson.customCard];
-  const model = mapYgoProToRenderModel({ ...DEFAULT_CARD, ...card }, lang, 0, false, useMagicWording);
+  const model = mapYgoProToRenderModel(
+    { ...DEFAULT_CARD, ...card },
+    lang,
+    0,
+    false,
+    useMagicWording,
+    showNormal
+  );
   Object.assign(model, typeof printed === 'function' ? printed(lang) : printed, {
     id: cardJson.id,
     passcode: '',

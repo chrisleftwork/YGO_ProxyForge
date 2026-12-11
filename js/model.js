@@ -120,8 +120,10 @@ function resolveSpellTrapIcon(cardJson) {
 
 /**
  * Builds the localized monster type line, e.g. "[Drago / Effetto]" or "[Guerriero / Synchro / Tuner / Effetto]".
+ * Printed cards list Normal ("[Dragon / Normal]"), but by default the line leaves it off, since the
+ * frame already shows it ("[Dragon]", "[Dragon / Pendulum]"); `showNormal` puts it back.
  */
-function buildMonsterTypeLine(cardJson, lang) {
+function buildMonsterTypeLine(cardJson, lang, showNormal) {
   const parts = [];
   if (cardJson.race) {
     parts.push(translateRace(cardJson.race, lang));
@@ -146,13 +148,14 @@ function buildMonsterTypeLine(cardJson, lang) {
   ];
 
   for (const sub of subtypeOrder) {
+    if (sub === 'Normal' && !showNormal) continue;
     if (rawType.includes(sub.toLowerCase())) {
       parts.push(translateSubtype(sub, lang));
     }
   }
 
-  // Fallback if neither Normal nor Effect matched (e.g. Token)
-  if (parts.length === 1 && !rawType.includes('normal') && !rawType.includes('effect')) {
+  // Tokens name neither Normal nor Effect but print as Normal monsters
+  if (showNormal && parts.length === 1 && !rawType.includes('normal') && !rawType.includes('effect')) {
     parts.push(translateSubtype('Normal', lang));
   }
 
@@ -175,6 +178,7 @@ function formatStat(val) {
  * @param {number} [artIndex=0]
  * @param {boolean} [useEdisonErrata=true]
  * @param {boolean} [useMagicWording=false] English Spell cards say "Magic" (older card wording)
+ * @param {boolean} [showNormal=false] Normal monsters say "Normal" on their type line
  * @returns {object} CardRenderModel
  */
 export function mapYgoProToRenderModel(
@@ -182,7 +186,8 @@ export function mapYgoProToRenderModel(
   lang,
   artIndex = 0,
   useEdisonErrata = true,
-  useMagicWording = false
+  useMagicWording = false,
+  showNormal = false
 ) {
   // Tokens come from the API without Attribute/Level/ATK/DEF; fill them from token_stats.json
   cardJson = withTokenStats(cardJson);
@@ -212,7 +217,7 @@ export function mapYgoProToRenderModel(
 
   let typeLine;
   if (cardCategory === 'monster') {
-    typeLine = buildMonsterTypeLine(cardJson, lang);
+    typeLine = buildMonsterTypeLine(cardJson, lang, showNormal);
   } else if (cardCategory === 'skill') {
     // Skill cards: "[Character / Skill]"; the API keeps the character name in `race`
     const character = cardJson.race ? `${cardJson.race} / ` : '';

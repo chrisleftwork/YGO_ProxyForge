@@ -25,6 +25,7 @@ const state = {
   lang: 'en',
   useEdisonErrata: true,
   useMagicWording: false,
+  showNormal: false,
   watermark: {
     mode: 'bottom',
     text: 'PROXY - NOT FOR TOURNAMENT USE',
@@ -77,6 +78,7 @@ function cacheDom() {
   dom.refetchTokenStatsBtn = document.getElementById('refetch-token-stats-btn');
   dom.edisonErrataToggle = document.getElementById('edison-errata-toggle');
   dom.magicWordingToggle = document.getElementById('magic-wording-toggle');
+  dom.showNormalToggle = document.getElementById('show-normal-toggle');
   dom.openErrataModalBtn = document.getElementById('open-errata-modal-btn');
   dom.errataModal = document.getElementById('errata-modal');
   dom.errataForm = document.getElementById('errata-form');
@@ -192,13 +194,19 @@ async function renderDeckItem(item) {
   const model = isBlankToken(item.cardJson)
     ? await mapBlankTokenToRenderModel(item.cardJson, state.lang, state.useMagicWording)
     : isCustomCard(item.cardJson)
-      ? await mapCustomCardToRenderModel(item.cardJson, state.lang, state.useMagicWording)
+      ? await mapCustomCardToRenderModel(
+          item.cardJson,
+          state.lang,
+          state.useMagicWording,
+          state.showNormal
+        )
       : mapYgoProToRenderModel(
           item.cardJson,
           state.lang,
           item.artIndex,
           effectiveErrata,
-          state.useMagicWording
+          state.useMagicWording,
+          state.showNormal
         );
   if (item.customArtUrl) {
     model.artworkUrl = item.customArtUrl;
@@ -647,6 +655,13 @@ function bindEvents() {
     }
   });
 
+  dom.showNormalToggle.addEventListener('change', async (e) => {
+    state.showNormal = e.target.checked;
+    if (state.deck.length > 0) {
+      await rerenderAllCards();
+    }
+  });
+
   // Pre-errata suggestion modal
   let errataLookupTimer = null;
   let lastLookedUpName = '';
@@ -763,6 +778,7 @@ function bindEvents() {
     getLang: () => state.lang,
     getWatermark: () => state.watermark,
     getMagicWording: () => state.useMagicWording,
+    getShowNormal: () => state.showNormal,
     onChange: rerenderItemsWithId,
     onCreate: appendDeckItem,
   });

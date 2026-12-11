@@ -63,8 +63,8 @@ const isPendulum = (b) => Boolean(b.isPendulum);
 const isSpellTrap = (b) => b.cardCategory === 'spell' || b.cardCategory === 'trap';
 const maxLevel = (b) => (b.levelStyle === 'rank' ? MAX_RANK : MAX_LEVEL);
 
-// { overrides: Map<cardId, object>, getLang(), getWatermark(), getMagicWording(), onChange(cardId),
-//   onCreate(item) }
+// { overrides: Map<cardId, object>, getLang(), getWatermark(), getMagicWording(), getShowNormal(),
+//   onChange(cardId), onCreate(item) }
 let host = null;
 const dom = {};
 let editingItem = null;
@@ -678,7 +678,12 @@ export async function openCardEditDialog(item, isNew = false) {
     const bases = {};
     for (const key of Object.keys(CUSTOM_CARD_TYPES)) {
       const cardJson = { ...item.cardJson, customCard: key };
-      bases[key] = await mapCustomCardToRenderModel(cardJson, lang, host.getMagicWording());
+      bases[key] = await mapCustomCardToRenderModel(
+        cardJson,
+        lang,
+        host.getMagicWording(),
+        host.getShowNormal()
+      );
     }
     base = bases[type];
     current = isNew ? base : item.model;
@@ -768,7 +773,8 @@ async function resetAllEdits() {
 /**
  * Wires the dialog up once at startup.
  * @param {{ overrides: Map<string, object>, getLang: () => string, getWatermark: () => object,
- *   getMagicWording: () => boolean, onChange: (cardId: string) => Promise<void>,
+ *   getMagicWording: () => boolean, getShowNormal: () => boolean,
+ *   onChange: (cardId: string) => Promise<void>,
  *   onCreate: (item: object) => Promise<void> }} options
  */
 export function initCardEditDialog(options) {
