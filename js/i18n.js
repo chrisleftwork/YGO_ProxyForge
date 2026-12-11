@@ -83,6 +83,7 @@ export const UI_STRINGS = {
     exportingPdf: 'Generazione PDF in corso ({page}/{total})...',
     exportPdfDone: 'PDF generato con successo!',
     exportPdfEmpty: 'Nessuna carta da esportare.',
+    exportCutFileBtn: 'Scarica file di taglio (SVG)',
     previewEmptyTitle: 'Nessuna carta caricata',
     previewEmptyDesc:
       'Incolla una decklist, un link ydke:// o carica un file .ydk nella barra laterale per generare le proxy.',
@@ -227,6 +228,7 @@ export const UI_STRINGS = {
     exportingPdf: 'Generating PDF ({page}/{total})...',
     exportPdfDone: 'PDF generated successfully!',
     exportPdfEmpty: 'No cards to export.',
+    exportCutFileBtn: 'Download cut file (SVG)',
     previewEmptyTitle: 'No cards loaded',
     previewEmptyDesc:
       'Paste a decklist, a ydke:// link, or upload a .ydk file in the sidebar to generate proxies.',
@@ -371,6 +373,7 @@ export const UI_STRINGS = {
     exportingPdf: 'Génération du PDF ({page}/{total})...',
     exportPdfDone: 'PDF généré avec succès !',
     exportPdfEmpty: 'Aucune carte à exporter.',
+    exportCutFileBtn: 'Télécharger le fichier de découpe (SVG)',
     previewEmptyTitle: 'Aucune carte chargée',
     previewEmptyDesc:
       'Collez une decklist, un lien ydke:// ou importez un fichier .ydk dans la barre latérale.',
@@ -515,6 +518,7 @@ export const UI_STRINGS = {
     exportingPdf: 'Erstelle PDF ({page}/{total})...',
     exportPdfDone: 'PDF erfolgreich erstellt!',
     exportPdfEmpty: 'Keine Karten zum Exportieren.',
+    exportCutFileBtn: 'Schneidedatei herunterladen (SVG)',
     previewEmptyTitle: 'Keine Karten geladen',
     previewEmptyDesc:
       'Füge eine Deckliste, einen ydke://-Link oder eine .ydk-Datei in der Seitenleiste ein.',
@@ -659,6 +663,7 @@ export const UI_STRINGS = {
     exportingPdf: 'Gerando PDF ({page}/{total})...',
     exportPdfDone: 'PDF gerado com sucesso!',
     exportPdfEmpty: 'Nenhuma carta para exportar.',
+    exportCutFileBtn: 'Baixar arquivo de corte (SVG)',
     previewEmptyTitle: 'Nenhuma carta carregada',
     previewEmptyDesc:
       'Cole uma decklist, um link ydke:// ou envie um arquivo .ydk na barra lateral para gerar proxies.',

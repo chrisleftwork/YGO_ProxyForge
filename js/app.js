@@ -15,7 +15,7 @@ import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
 import { renderCard } from './renderer.js';
 import { initCardEditDialog, openCardEditDialog, applyCardEdits } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
-import { computeLayout, exportDeckToPdf } from './pdf.js';
+import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 
 const state = {
@@ -103,6 +103,7 @@ function cacheDom() {
   dom.pdfSafetyMargin = document.getElementById('pdf-safety-margin');
   dom.pdfRegistrationMarks = document.getElementById('pdf-registration-marks');
   dom.exportPdfBtn = document.getElementById('export-pdf-btn');
+  dom.exportCutFileBtn = document.getElementById('export-cut-file-btn');
 
   dom.previewGrid = document.getElementById('preview-grid');
   dom.previewEmpty = document.getElementById('preview-empty');
@@ -870,6 +871,7 @@ function bindEvents() {
       dom.exportPdfBtn.disabled = false;
     }
   });
+  dom.exportCutFileBtn.addEventListener('click', () => downloadCutFile(state.pdf));
 }
 
 async function init() {

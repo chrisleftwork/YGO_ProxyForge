@@ -4,7 +4,7 @@
  * - Centered grid of 59x86 mm cards (scaled by user %), as many as fit on the sheet
  * - Configurable gap in mm and corner crop marks
  * - Duplex card backs (horizontally mirrored columns: first <-> last)
- * - Optional Siser Print & Cut registration marks
+ * - Optional Siser Print & Cut registration marks, and an SVG cut file of the card outlines
  */
 
 import { BACK_FILES, getBackImage } from './assets.js';
@@ -28,6 +28,8 @@ const SAFETY_MARGIN_MM = 10;
 // Keeps a 0.5 mm bleed 1 mm clear of the registration marks, which reach 6.5 mm into the sheet
 const REGISTRATION_MARGIN_MM = 8;
 const CUT_BORDER_COLOR = '#1a1a1a';
+// Corner radius of the card outlines in the cut file, at 100% scale
+const CUT_CORNER_RADIUS_MM = 1;
 
 /**
  * Lays out as many cards as fit on the sheet, as a grid centred on it.
@@ -340,5 +342,52 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
 
   const timestamp = new Date().toISOString().slice(0, 10);
   doc.save(`ygo-edison-proxies-${timestamp}.pdf`);
+}
+
+/**
+ * SVG path data of a closed rectangle outline with corners of radius r (square corners at r = 0).
+ */
+function outlinePath(x, y, w, h, r) {
+  const n = (v) => v.toFixed(3);
+  const arc = (endX, endY) => (r > 0 ? ` A${n(r)} ${n(r)} 0 0 1 ${n(endX)} ${n(endY)}` : '');
+  return (
+    `M${n(x + r)} ${n(y)} H${n(x + w - r)}${arc(x + w, y + r)} V${n(y + h - r)}${arc(x + w - r, y + h)}` +
+    ` H${n(x + r)}${arc(x, y + h - r)} V${n(y + r)}${arc(x + r, y)} Z`
+  );
+}
+
+/**
+ * Downloads the cut file for the current settings: an SVG in mm with the page outline, then the trim
+ * outline of every card position of a full front sheet. It holds only plain closed paths, for Leonardo
+ * Design Studio's "Artwork Only" import.
+ */
+export function downloadCutFile(options) {
+  const { paper, gapMm, cols, rows, cardW, cardH, startX, startY } = computeLayout(options);
+  const radius = CUT_CORNER_RADIUS_MM * (cardW / BASE_CARD_W_MM);
+  const pathAttrs = 'fill="none" stroke="#000" stroke-width="0.1"';
+  const w = paper.width.toFixed(3);
+  const h = paper.height.toFixed(3);
+  const lines = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}mm" height="${h}mm" viewBox="0 0 ${w} ${h}">`,
+    `  <path id="page" d="${outlinePath(0, 0, paper.width, paper.height, 0)}" ${pathAttrs}/>`,
+  ];
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const x = startX + col * (cardW + gapMm);
+      const y = startY + row * (cardH + gapMm);
+      lines.push(`  <path d="${outlinePath(x, y, cardW, cardH, radius)}" ${pathAttrs}/>`);
+    }
+  }
+  lines.push('</svg>', '');
+
+  const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'image/svg+xml' }));
+  const a = document.createElement('a');
+  const timestamp = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `ygo-edison-proxies-cut-${timestamp}.svg`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
