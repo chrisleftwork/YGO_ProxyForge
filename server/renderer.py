@@ -303,6 +303,15 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFon
     return lines
 
 
+_LINE_BREAKS_AS_SPACES = str.maketrans({"\t": " ", "\n": " ", "\f": " ", "\r": " "})
+
+
+def _single_line(text: str) -> str:
+    """Text for a one-line slot, with line breaks and tabs as spaces, as the browser's canvas
+    draws it (one Portuguese name in the card data ends in a line break)."""
+    return text.translate(_LINE_BREAKS_AS_SPACES)
+
+
 def _draw_compressed_text(
     canvas: Image.Image,
     text: str,
@@ -315,6 +324,7 @@ def _draw_compressed_text(
 ) -> None:
     if not text:
         return
+    text = _single_line(text)
     probe = ImageDraw.Draw(canvas)
     tw = _text_length(probe, text, font)
     if tw <= max_width or tw <= 0:
@@ -578,7 +588,7 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
             draw.text((set_x, 872), str(model["setCode"]), font=set_font, fill=set_code_color, anchor="rs")
 
     # 6. Proxy watermark text
-    wm_text = (watermark.get("text") or "").strip()
+    wm_text = _single_line(watermark.get("text") or "").strip()
     wm_mode = watermark.get("mode", "none")
     if wm_text and wm_mode == "bottom":
         wm_font = get_font("edition", 19)
