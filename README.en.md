@@ -67,6 +67,7 @@ Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** 
   - **Print Preview:** the **Cards / Print preview** switch shows the sheets the PDF will print, each front followed by its mirrored back when a back is chosen.
 - **✂️ Siser Print & Cut (Experimental):** optional Siser registration marks in the PDF and an SVG cut file of the card outlines, to cut the printed sheet with Leonardo Design Studio (see below).
 - **🌗 Colour Themes:** the toolbar's theme menu switches the interface between Proxy Forge (default), Duel Disk, Millennium, Duel Table, Binder and Original. Cards and PDFs look the same under every theme.
+- **💾 Saved Settings:** **Save settings** at the end of the sidebar keeps the sidebar's settings for your next visit, and downloading a PDF or cut file saves them too. They are kept in your browser, for the address you opened the app at, and never leave it. **Reset to saved** and **Reset to defaults** undo your changes. An uploaded card back is not kept.
 
 ---
 

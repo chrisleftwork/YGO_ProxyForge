@@ -51,6 +51,7 @@
 - **👁️ Aperçu avant impression :** le sélecteur **Cartes / Aperçu avant impression** montre les feuilles que le PDF imprimera, chaque recto suivi de son verso en miroir quand un dos est choisi.
 - **✂️ Siser Print & Cut (expérimental) :** marques de repérage Siser en option dans le PDF et fichier de découpe SVG avec les contours des cartes, pour découper la feuille imprimée avec Leonardo Design Studio (étapes dans le [README anglais](./README.en.md)).
 - **🌗 Thèmes de couleur :** le menu des thèmes de la barre d'outils passe l'interface de Proxy Forge (par défaut) à Duel Disk, Millénium, Table de Duel, Classeur ou Original. Les cartes et les PDF restent identiques avec chaque thème.
+- **💾 Paramètres enregistrés :** **Enregistrer les paramètres**, en bas de la barre latérale, garde les paramètres de la barre latérale pour votre prochaine visite, et télécharger un PDF ou un fichier de découpe les enregistre aussi. Ils restent dans votre navigateur, pour l'adresse où vous avez ouvert l'app, et n'en sortent jamais. **Revenir aux paramètres enregistrés** et **Rétablir les paramètres par défaut** annulent vos changements. Un dos importé n'est pas conservé.
 
 ---
 

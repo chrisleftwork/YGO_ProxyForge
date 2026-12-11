@@ -51,6 +51,7 @@
 - **👁️ Druckvorschau:** Der Umschalter **Karten / Druckvorschau** zeigt die Blätter, die das PDF druckt, jede Vorderseite gefolgt von ihrer gespiegelten Rückseite, wenn eine Rückseite gewählt ist.
 - **✂️ Siser Print & Cut (experimentell):** optionale Siser-Passermarken im PDF und eine SVG-Schneidedatei mit den Kartenumrissen, um das gedruckte Blatt mit Leonardo Design Studio zu schneiden (Anleitung im [englischen README](./README.en.md)).
 - **🌗 Farbschemata:** Das Farbschema-Menü in der Werkzeugleiste wechselt die Oberfläche zwischen Proxy Forge (Standard), Duel Disk, Millennium, Duelltisch, Sammelalbum und Original. Karten und PDFs sehen in jedem Schema gleich aus.
+- **💾 Gespeicherte Einstellungen:** **Einstellungen speichern** am Ende der Seitenleiste behält die Einstellungen der Seitenleiste für deinen nächsten Besuch, und auch das Herunterladen eines PDFs oder einer Schneidedatei speichert sie. Sie bleiben in deinem Browser, für die Adresse, unter der du die App geöffnet hast, und verlassen ihn nie. **Auf gespeicherte zurücksetzen** und **Auf Standardwerte zurücksetzen** machen deine Änderungen rückgängig. Eine hochgeladene Kartenrückseite wird nicht behalten.
 
 ---
 

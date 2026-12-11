@@ -51,6 +51,7 @@
 - **👁️ Pré-visualização de impressão:** o seletor **Cartas / Pré-visualização de impressão** mostra as folhas que o PDF vai imprimir, cada frente seguida do seu verso espelhado quando um verso é escolhido.
 - **✂️ Siser Print & Cut (experimental):** marcas de registro Siser opcionais no PDF e um arquivo de corte SVG com os contornos das cartas, para cortar a folha impressa com o Leonardo Design Studio (passos no [README em inglês](./README.en.md)).
 - **🌗 Temas de cores:** o menu de temas na barra de ferramentas troca a interface entre Proxy Forge (padrão), Duel Disk, Milênio, Mesa de Duelo, Fichário e Original. As cartas e os PDFs ficam iguais em todos os temas.
+- **💾 Configurações salvas:** **Salvar configurações**, no fim da barra lateral, guarda as configurações da barra lateral para a sua próxima visita, e baixar um PDF ou um arquivo de corte também as salva. Elas ficam no seu navegador, para o endereço em que você abriu o app, e nunca saem dele. **Voltar às configurações salvas** e **Restaurar as configurações padrão** desfazem as suas mudanças. Um verso enviado não é guardado.
 
 ---
 

@@ -54,6 +54,7 @@ A differenza della maggior parte dei generatori bloccati sul solo inglese, **YGO
 - **👁️ Anteprima di stampa:** il selettore **Carte / Anteprima di stampa** mostra i fogli che il PDF stamperà, ogni fronte seguito dal suo retro specchiato quando hai scelto un retro.
 - **✂️ Siser Print & Cut (sperimentale):** segni di registro Siser opzionali nel PDF e un file di taglio SVG con i contorni delle carte, per tagliare il foglio stampato con Leonardo Design Studio (vedi sotto).
 - **🌗 Temi colore:** il menu dei temi nella barra in alto cambia i colori dell'interfaccia tra Proxy Forge (default), Duel Disk, Millennio, Tavolo da Duello, Raccoglitore e Originale. Carte e PDF restano uguali con ogni tema.
+- **💾 Impostazioni salvate:** **Salva impostazioni**, in fondo alla barra laterale, conserva le impostazioni della barra laterale per la visita successiva, e anche scaricare un PDF o un file di taglio le salva. Restano nel tuo browser, per l'indirizzo da cui hai aperto l'app, e non ne escono mai. **Torna alle impostazioni salvate** e **Ripristina le impostazioni predefinite** annullano le modifiche. Un retro caricato non viene conservato.
 
 ---
 
