@@ -772,9 +772,20 @@ select:focus {
   background: #0b0d12;
 }
 
-/* Custom cards: the card type under the preview */
+/* Custom cards: the card type under the preview, with the artwork buttons beside it */
 .card-edit-custom {
   margin-top: 10px;
+}
+
+.card-edit-type-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.card-edit-type-row select {
+  flex: 1;
+  min-width: 0;
 }
 
 .card-edit-fields {

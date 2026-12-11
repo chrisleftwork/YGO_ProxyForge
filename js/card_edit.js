@@ -11,6 +11,7 @@
  *
  * Custom cards (js/custom_card.js) open in the card creator's mode: a card type picker under the
  * preview switches the frame and the fields, and edits are stored against that type's defaults.
+ * Beside the picker, the card's artwork can be uploaded or reset; Save makes it the card's own.
  */
 
 import { t, translateAttribute, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
@@ -71,7 +72,8 @@ let formArrows = new Set();
 // Card creator mode, for a custom card (null otherwise): { isNew, type, bases (the default model
 // of every type), lastShown (field id -> the type that last showed it), values (every field's
 // value, hidden ones included), untouched (what the fields would hold had the user not touched
-// them since the dialog opened: their Reset values) }
+// them since the dialog opened: their Reset values), art (the artwork Save gives the card: its
+// custom art, a photo picked here, or null for the blank one) }
 let custom = null;
 
 /**
@@ -537,9 +539,10 @@ async function drawPreview() {
       const base = dialogBase();
       const lang = host.getLang();
       const model = applyCardEdits({ ...base }, collectEdits(base, readForm(base)), lang);
-      // A custom card type's defaults have the blank artwork; the card's own goes on top
-      if (custom && item.customArtUrl) {
-        model.artworkUrl = item.customArtUrl;
+      // A custom card type's defaults have the blank artwork; the card's own, or a photo picked
+      // here, goes on top
+      if (custom?.art) {
+        model.artworkUrl = custom.art;
         model.artworkFallbackUrl = '';
       }
       previewCanvas ||= document.createElement('canvas');
@@ -594,6 +597,17 @@ function pickedCustomType() {
 
 function syncLegendaryStats() {
   dom.legendaryStatsBox.hidden = dom.cardType.value !== 'legendary';
+}
+
+/**
+ * Sets the artwork Save will give a custom card. A photo picked here that is replaced is revoked;
+ * the card's own artwork is only replaced on Save.
+ */
+function setCustomArt(url) {
+  if (custom.art && custom.art !== editingItem.customArtUrl) URL.revokeObjectURL(custom.art);
+  custom.art = url;
+  dom.artResetBtn.hidden = !url;
+  drawPreview();
 }
 
 function buildCardTypeSelect(lang) {
@@ -675,6 +689,7 @@ export async function openCardEditDialog(item, isNew = false) {
       lastShown: Object.fromEntries(FIELDS.map((field) => [field.id, type])),
       values: { ...current },
       untouched: { ...current },
+      art: item.customArtUrl,
     };
     buildCardTypeSelect(lang);
     dom.cardType.value = type === 'legendary-stats' ? 'legendary' : type;
@@ -700,6 +715,10 @@ export async function openCardEditDialog(item, isNew = false) {
     btn.title = t(lang, 'editFieldResetTooltip');
   }
   dom.resetAllBtn.title = t(lang, 'editResetAllTooltip');
+  dom.artUploadBtn.title = t(lang, 'cardUploadArtTooltip');
+  dom.artResetBtn.title = t(lang, 'cardResetArtTooltip');
+  for (const btn of [dom.artUploadBtn, dom.artResetBtn]) btn.setAttribute('aria-label', btn.title);
+  dom.artResetBtn.hidden = !custom?.art;
   writeForm(base, current);
 
   refreshEditState();
@@ -708,6 +727,8 @@ export async function openCardEditDialog(item, isNew = false) {
 
 function closeDialog() {
   if (dom.modal.open) dom.modal.close();
+  // A photo picked here and not saved is dropped
+  if (custom?.art && custom.art !== editingItem.customArtUrl) URL.revokeObjectURL(custom.art);
   editingItem = null;
   custom = null;
 }
@@ -719,7 +740,13 @@ async function saveEdits() {
   const edits = collectEdits(base, readForm(base));
   const cardId = cardIdOf(item);
   const isNew = custom?.isNew;
-  if (custom) item.cardJson = { ...item.cardJson, customCard: custom.type };
+  if (custom) {
+    item.cardJson = { ...item.cardJson, customCard: custom.type };
+    if (custom.art !== item.customArtUrl) {
+      if (item.customArtUrl) URL.revokeObjectURL(item.customArtUrl);
+      item.customArtUrl = custom.art;
+    }
+  }
   if (Object.keys(edits).length > 0) {
     host.overrides.set(cardId, edits);
   } else {
@@ -759,6 +786,9 @@ export function initCardEditDialog(options) {
   dom.cardType = $('card-edit-card-type');
   dom.legendaryStatsBox = $('card-edit-legendary-stats-box');
   dom.legendaryStats = $('card-edit-legendary-stats');
+  dom.artUploadBtn = $('card-edit-art-upload');
+  dom.artInput = $('card-edit-art-input');
+  dom.artResetBtn = $('card-edit-art-reset');
   dom.name = $('card-edit-name');
   dom.typeLine = $('card-edit-typeline');
   dom.typeSlotsBox = $('card-edit-type-slots');
@@ -793,6 +823,15 @@ export function initCardEditDialog(options) {
       switchCustomType(pickedCustomType());
     });
   }
+  dom.artUploadBtn.addEventListener('click', () => dom.artInput.click());
+  dom.artInput.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCustomArt(URL.createObjectURL(file));
+    // Clear the input so picking the same file again after a reset still fires 'change'
+    e.target.value = '';
+  });
+  dom.artResetBtn.addEventListener('click', () => setCustomArt(null));
 
   // The slots and the type line text follow each other; the text is what gets saved
   dom.typeSlotsBox.addEventListener('input', composeTypeLine);

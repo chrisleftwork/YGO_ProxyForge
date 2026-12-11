@@ -420,10 +420,16 @@
         <div class="card-edit-preview">
           <canvas id="card-edit-preview-canvas" class="proxy-canvas" width="813" height="1185"
             aria-hidden="true"></canvas>
-          <!-- Custom cards only: the card type, and for Legendary whether it prints ATK and DEF -->
+          <!-- Custom cards only: the card type with the artwork's upload and reset, and for Legendary
+               whether it prints ATK and DEF -->
           <div id="card-edit-custom" class="form-group card-edit-custom" hidden>
-            <label for="card-edit-card-type" data-i18n="customTypeLabel">Frame</label>
-            <select id="card-edit-card-type"></select>
+            <label for="card-edit-card-type" data-i18n="customTypeLabel">Card Type</label>
+            <div class="card-edit-type-row">
+              <select id="card-edit-card-type"></select>
+              <button id="card-edit-art-upload" type="button" class="btn-mini btn-upload-art">🖼</button>
+              <input id="card-edit-art-input" type="file" accept="image/*" hidden />
+              <button id="card-edit-art-reset" type="button" class="btn-mini btn-reset-art">↺</button>
+            </div>
             <div id="card-edit-legendary-stats-box">
               <label class="edit-check" for="card-edit-legendary-stats">
                 <input id="card-edit-legendary-stats" type="checkbox" />
