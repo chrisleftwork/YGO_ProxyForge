@@ -20,6 +20,23 @@ const TOKEN_NAMES = {
   pt: 'Ficha',
 };
 
+// What a non-monster Token prints differently from a monster: no Attribute, Level, type line or stats
+export const NON_MONSTER_TOKEN_FIELDS = {
+  cardCategory: 'token',
+  frameType: 'token-no-stats',
+  attribute: null,
+  attributeLabel: '',
+  level: null,
+  typeLine: '',
+  isNormalMonster: false,
+  atk: null,
+  def: null,
+};
+
+export function getTokenName(lang) {
+  return TOKEN_NAMES[lang] || TOKEN_NAMES.en;
+}
+
 export function isBlankToken(cardJson) {
   return BLANK_TOKEN_KINDS.includes(cardJson?.blankToken);
 }
@@ -78,7 +95,7 @@ export function getBlankTokenArtworkUrl() {
  */
 export async function mapBlankTokenToRenderModel(cardJson, lang, useMagicWording = false) {
   const model = mapYgoProToRenderModel({ ...cardJson, id: 0 }, lang, 0, false, useMagicWording);
-  const tokenName = TOKEN_NAMES[lang] || TOKEN_NAMES.en;
+  const tokenName = getTokenName(lang);
 
   model.id = cardJson.id;
   model.name = tokenName;
@@ -88,17 +105,7 @@ export async function mapBlankTokenToRenderModel(cardJson, lang, useMagicWording
   model.artworkFallbackUrl = '';
 
   if (cardJson.blankToken === 'nonmonster') {
-    Object.assign(model, {
-      cardCategory: 'token',
-      frameType: 'token-no-stats',
-      attribute: null,
-      attributeLabel: '',
-      level: null,
-      typeLine: '',
-      isNormalMonster: false,
-      atk: null,
-      def: null,
-    });
+    Object.assign(model, NON_MONSTER_TOKEN_FIELDS);
   } else {
     model.typeLine = `[${tokenName}]`;
     model.isNormalMonster = false;

@@ -8,6 +8,7 @@ import { parseDeckInput } from './parser.js';
 import { resolveDeckCards, fetchAllArtworks } from './api.js';
 import { mapYgoProToRenderModel } from './model.js';
 import { isBlankToken, createBlankTokenCardJson, mapBlankTokenToRenderModel } from './blank_token.js';
+import { isCustomCard, mapCustomCardToRenderModel } from './custom_card.js';
 import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, refetchTokenStats } from './tokens.js';
@@ -53,6 +54,10 @@ const state = {
 };
 
 let uidCounter = 1;
+
+// Blank Tokens and custom cards are made in the app: they have no online data, and only Clear
+// removes them
+const isMadeHere = (cardJson) => isBlankToken(cardJson) || isCustomCard(cardJson);
 
 const dom = {};
 
@@ -185,13 +190,15 @@ async function renderDeckItem(item) {
   syncCardErrataButton(item);
   const model = isBlankToken(item.cardJson)
     ? await mapBlankTokenToRenderModel(item.cardJson, state.lang, state.useMagicWording)
-    : mapYgoProToRenderModel(
-        item.cardJson,
-        state.lang,
-        item.artIndex,
-        effectiveErrata,
-        state.useMagicWording
-      );
+    : isCustomCard(item.cardJson)
+      ? await mapCustomCardToRenderModel(item.cardJson, state.lang, state.useMagicWording)
+      : mapYgoProToRenderModel(
+          item.cardJson,
+          state.lang,
+          item.artIndex,
+          effectiveErrata,
+          state.useMagicWording
+        );
   if (item.customArtUrl) {
     model.artworkUrl = item.customArtUrl;
     model.artworkFallbackUrl = '';
@@ -490,12 +497,12 @@ async function handleLoadDeck() {
     }
 
     if (replaceList) {
-      // Blank Tokens the user added by hand stay; revoke the old custom art of everything else
-      const keptTokens = state.deck.filter((old) => isBlankToken(old.cardJson));
+      // Blank Tokens and custom cards stay; revoke the old custom art of everything else
+      const kept = state.deck.filter((old) => isMadeHere(old.cardJson));
       for (const old of state.deck) {
-        if (old.customArtUrl && !isBlankToken(old.cardJson)) URL.revokeObjectURL(old.customArtUrl);
+        if (old.customArtUrl && !isMadeHere(old.cardJson)) URL.revokeObjectURL(old.customArtUrl);
       }
-      state.deck = [...newItems, ...keptTokens];
+      state.deck = [...newItems, ...kept];
       renderPreviewGrid();
       await rerenderAllCards();
     } else {
@@ -548,8 +555,8 @@ async function handleLanguageChange(newLang) {
   state.isLoading = true;
   dom.exportPdfBtn.disabled = true;
   try {
-    // Blank Tokens have no online data; they re-render in the new language below
-    const idEntries = state.deck.filter((item) => !isBlankToken(item.cardJson)).map((item) => ({
+    // Blank Tokens and custom cards have no online data; they re-render in the new language below
+    const idEntries = state.deck.filter((item) => !isMadeHere(item.cardJson)).map((item) => ({
       query: String(item.cardJson.id),
       isId: true,
       qty: item.qty,
