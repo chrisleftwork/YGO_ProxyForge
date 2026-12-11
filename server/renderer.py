@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import math
 import threading
 from collections import deque
 from functools import lru_cache
@@ -315,21 +316,22 @@ def _single_line(text: str) -> str:
 def _draw_compressed_text(
     canvas: Image.Image,
     text: str,
-    x: int,
+    x: float,
     y: int,
-    max_width: int,
+    max_width: float,
     font: ImageFont.FreeTypeFont,
     fill: str,
     anchor: str = "ls",
-) -> None:
+) -> float:
+    """Draws one line of text narrowed to max_width; returns the width drawn."""
     if not text:
-        return
+        return 0.0
     text = _single_line(text)
     probe = ImageDraw.Draw(canvas)
     tw = _text_length(probe, text, font)
     if tw <= max_width or tw <= 0:
         _draw_text(probe, (x, y), text, font, fill, anchor)
-        return
+        return tw
 
     # Render onto temporary strip using the exact requested anchor baseline/top, then compress X
     boxes = [probe.textbbox((0, 0), run, font=run_font, anchor=anchor) for run, run_font in _font_runs(text, font)]
@@ -346,7 +348,61 @@ def _draw_compressed_text(
     paste_x = x - int(max_width) if anchor.startswith("r") else x
     paste_y = y - origin_y
     # Composited rather than pasted, so the text also blends right on a transparent layer
-    canvas.alpha_composite(compressed, (paste_x, paste_y))
+    canvas.alpha_composite(compressed, (round(paste_x), paste_y))
+    return max_width
+
+
+# Edition texts printed in Copperplate rather than Stone Serif (mirrors WIDE_EDITIONS in js/renderer.js)
+_WIDE_EDITIONS = ("SPEED DUEL", "DUEL TERMINAL")
+
+# Real cards print the standard edition texts wider than their fonts draw them: each is stretched
+# horizontally to the width it prints at (mirrors LAYOUT_CONFIG.edition.stretchX in js/renderer.js)
+_EDITION_STRETCH = {"1st Edition": 1.08, "LIMITED EDITION": 1.11, "SPEED DUEL": 1.29, "DUEL TERMINAL": 1.29}
+
+
+def _draw_stretched(
+    canvas: Image.Image,
+    parts: list[tuple[str, ImageFont.FreeTypeFont, int]],
+    x: float,
+    y: int,
+    fill: str,
+    scale: float,
+) -> float:
+    """Draws text parts (text, font, rise above the baseline) one after another from x on baseline
+    y, scaled horizontally by scale, and returns the width drawn."""
+    probe = ImageDraw.Draw(canvas)
+    advances = [_text_length(probe, text, font) for text, font, _ in parts]
+    boxes = [probe.textbbox((0, -rise), text, font=font, anchor="ls") for text, font, rise in parts]
+    top, bottom = min(b[1] for b in boxes), max(b[3] for b in boxes)
+    pad = 4
+    # The strip lands on a whole pixel; the text starts inside it where it lands on x once scaled
+    left = math.floor(x - pad * scale)
+    start = (x - left) / scale
+    strip = Image.new("RGBA", (math.ceil(start + sum(advances)) + pad, bottom - top + 2 * pad), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(strip)
+    origin_y = pad - top
+    for (text, font, rise), advance in zip(parts, advances):
+        _draw_text(sdraw, (start, origin_y - rise), text, font, fill, "ls")
+        start += advance
+    stretched = strip.resize((max(1, round(strip.width * scale)), strip.height), Image.Resampling.LANCZOS)
+    canvas.alpha_composite(stretched, (left, y - origin_y))
+    return sum(advances) * scale
+
+
+def _draw_edition(canvas: Image.Image, text: str, x: float, y: int, max_width: float, fill: str) -> float:
+    """Draws an edition text left-aligned at x, narrowed to max_width, and returns the width
+    drawn. "1st Edition" prints its "st" smaller and raised, and the standard texts print
+    stretched, as on real cards (mirrors drawEdition in js/renderer.js)."""
+    font = get_font("edition_wide", 29) if text in _WIDE_EDITIONS else get_font("edition", 22)
+    stretch = _EDITION_STRETCH.get(text)
+    if stretch is None:
+        return _draw_compressed_text(canvas, text, x, y, max_width, font, fill)
+    if text == "1st Edition":
+        # Narrower than any slot it goes in, so it is never squeezed
+        parts = [("1", font, 0), ("st", get_font("edition", 16), 6), (" Edition", font, 0)]
+        return _draw_stretched(canvas, parts, x, y, fill, stretch)
+    width = _text_length(ImageDraw.Draw(canvas), text, font)
+    return _draw_stretched(canvas, [(text, font, 0)], x, y, fill, min(stretch, max_width / width))
 
 
 def _draw_fitted_text(
@@ -574,30 +630,49 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
         if model.get("def") is not None:
             draw.text((676, 1106), str(model["def"]), font=stats_font, fill="#111111", anchor="ls")
 
-    passcode_font = get_font("small_print", 23)
-    passcode_end_x = 44.0
+    # Bottom row from the left: the passcode (Skill cards have none), then on Pendulum frames the
+    # edition, each narrowed to its width, 24 px apart (mirrors renderTextLayer in js/renderer.js)
+    is_link = frame_type == "link"
+    edition = str(model.get("edition") or "")
+    row_x = 44.0
     if model.get("passcode") and not is_skill:
-        draw.text((44, 1150), str(model["passcode"]), font=passcode_font, fill=passcode_color, anchor="ls")
-        passcode_end_x = 44 + draw.textlength(str(model["passcode"]), font=passcode_font)
+        passcode_font = get_font("small_print", 23)
+        passcode_w = 150 if is_pendulum else 240
+        row_x += 24 + _draw_compressed_text(
+            canvas, str(model["passcode"]), row_x, 1150, passcode_w, passcode_font, passcode_color
+        )
+    if is_pendulum and edition:
+        row_x += 24 + _draw_edition(canvas, edition, row_x, 1150, 240, passcode_color)
+
+    # Set code, right-aligned between the artwork and the text box (Link frames: between the bottom
+    # and bottom-right Link Arrows; Pendulum frames: in the text box, on the ATK line), and the
+    # edition under the left edge of the artwork (Link frames: right of the bottom-left Link Arrow)
     if model.get("setCode"):
         set_font = get_font("small_print", 22)
         if is_pendulum:
-            # No gap under the artwork on Pendulum frames: bottom row, after the passcode
-            draw.text((passcode_end_x + 24, 1150), str(model["setCode"]), font=set_font, fill=passcode_color, anchor="ls")
+            _draw_compressed_text(canvas, str(model["setCode"]), 66, 1106, 300, set_font, set_code_color)
         else:
-            # Link frames: end it left of the bottom-right Link Arrow
-            set_x = 664 if frame_type == "link" else 728
-            draw.text((set_x, 872), str(model["setCode"]), font=set_font, fill=set_code_color, anchor="rs")
+            set_x, set_w = (664, 209) if is_link else (728, 300)
+            _draw_compressed_text(
+                canvas, str(model["setCode"]), set_x, 872, set_w, set_font, set_code_color, anchor="rs"
+            )
+    if edition and not is_pendulum:
+        edition_x, edition_w = (150, 205) if is_link else (85, 300)
+        _draw_edition(canvas, edition, edition_x, 872, edition_w, set_code_color)
 
-    # 6. Proxy watermark text
-    wm_text = _single_line(watermark.get("text") or "").strip()
+    # 6. Proxy watermark text: a card's own text replaces the global one, and an empty one hides it
+    wm_text = model.get("watermarkText")
+    if wm_text is None:
+        wm_text = watermark.get("text")
+    wm_text = _single_line(wm_text or "").strip()
     wm_mode = watermark.get("mode", "none")
     if wm_text and wm_mode == "bottom":
         wm_font = get_font("small_print", 19)
         wm_color = "#141414" if passcode_color == "#111111" else "#ffffff"
-        # Drawn on its own layer and blended in at 88%, as the browser does. Narrowed to 460 px
+        # Drawn on its own layer and blended in at 88%, as the browser does. Narrowed to 460 px, or
+        # to what the bottom row leaves free
         overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        _draw_compressed_text(overlay, wm_text, 772, 1150, 460, wm_font, wm_color, anchor="rs")
+        _draw_compressed_text(overlay, wm_text, 772, 1150, min(460, 772 - row_x), wm_font, wm_color, anchor="rs")
         overlay.putalpha(overlay.getchannel("A").point(lambda a: int(a * 0.88)))
         canvas = Image.alpha_composite(canvas, overlay)
     elif wm_text and wm_mode == "diagonal":

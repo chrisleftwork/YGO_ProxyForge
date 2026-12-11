@@ -109,6 +109,9 @@ FONT_FILES = {
     "lore_italic": "fonts/card-lore-italic.ttf",
     # Passcode, set code and bottom watermark
     "small_print": "fonts/card-pack-and-serial-and-watermark_fontStoneSerifITCProMedium.OTF",
+    # Edition texts; SPEED DUEL and DUEL TERMINAL in the second
+    "edition": "fonts/1st-Edition-and-LIMITEDEDITION_font-StoneSerifITCProSemiBd.OTF",
+    "edition_wide": "fonts/speed-duel-and-DUEL-TERMINAL_FONT-Copperplate-Gothic-Std-31-BC.ttf",
     "pendulum_scale": "fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf",
     "attribute": "fonts/Attribute-text-StoneSerifITCProBold.OTF",
 }

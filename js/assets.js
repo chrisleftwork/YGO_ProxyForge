@@ -97,6 +97,9 @@ const FONT_FILES = {
   YGOLoreItalic: 'fonts/card-lore-italic.ttf',
   // Passcode, set code and bottom watermark
   YGOSmallPrint: 'fonts/card-pack-and-serial-and-watermark_fontStoneSerifITCProMedium.OTF',
+  // Edition texts; SPEED DUEL and DUEL TERMINAL in the second
+  YGOEdition: 'fonts/1st-Edition-and-LIMITEDEDITION_font-StoneSerifITCProSemiBd.OTF',
+  YGOEditionWide: 'fonts/speed-duel-and-DUEL-TERMINAL_FONT-Copperplate-Gothic-Std-31-BC.ttf',
   YGOPendulumScale: 'fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf',
   YGOAttribute: 'fonts/Attribute-text-StoneSerifITCProBold.OTF',
 };

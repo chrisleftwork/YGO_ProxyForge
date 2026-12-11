@@ -135,15 +135,52 @@ export const LAYOUT_CONFIG = {
     x: 44,
     y: 1150,
     fontSize: 23,
+    maxWidth: 240,
+    // Pendulum frames: the edition follows it on the bottom row
+    pendulumMaxWidth: 150,
+    // Space after it, and after a Pendulum edition, on the bottom row
+    gap: 24,
     fontFamily: '"YGOSmallPrint", Georgia, serif',
   },
   setCode: {
     rightX: 728,
-    // Link frames: end the set code left of the bottom-right Link Arrow
+    maxWidth: 300,
+    // Link frames: between the bottom and bottom-right Link Arrows
     linkRightX: 664,
+    linkMaxWidth: 209,
     y: 872,
+    // Pendulum frames have no gap under the artwork: in the text box, on the ATK line
+    pendulumX: 66,
+    pendulumY: 1106,
     fontSize: 22,
     fontFamily: '"YGOSmallPrint", Georgia, serif',
+  },
+  // "1st Edition", "LIMITED EDITION"...: under the left edge of the artwork, on the set code's
+  // baseline (Pendulum frames: on the bottom row after the passcode)
+  edition: {
+    x: 85,
+    maxWidth: 300,
+    // Link frames: between the bottom-left and bottom Link Arrows
+    linkX: 150,
+    linkMaxWidth: 205,
+    pendulumMaxWidth: 240,
+    fontSize: 22,
+    fontFamily: '"YGOEdition", Georgia, serif',
+    // "SPEED DUEL" and "DUEL TERMINAL": Copperplate, whose capitals are short for their size
+    wideFontSize: 29,
+    wideFontFamily: '"YGOEditionWide", Georgia, serif',
+    // The "st" of "1st Edition", smaller and raised (matched to real card scans)
+    ordinalFontSize: 16,
+    ordinalRise: 6,
+    // Real cards print the standard texts wider than their fonts draw them: each is stretched
+    // horizontally to the width it prints at (measured on scans of SBCB-EN001, SBCB-EN087 and
+    // EXVC-ENSP1). Other texts print as the font draws them
+    stretchX: {
+      '1st Edition': 1.08,
+      'LIMITED EDITION': 1.11,
+      'SPEED DUEL': 1.29,
+      'DUEL TERMINAL': 1.29,
+    },
   },
   // Box around the Link Rating digit printed on Link frames ("LINK-N", bottom right). Every Link
   // frame is identical there apart from the digit (mirrors _LINK_RATING_BOX in server/renderer.py)
@@ -163,6 +200,7 @@ export const LAYOUT_CONFIG = {
     bottomRightX: 772,
     bottomY: 1150,
     bottomFontSize: 19,
+    bottomMaxWidth: 460,
     bottomFontFamily: '"YGOSmallPrint", Georgia, serif',
     diagonalCenterX: 406.5,
     diagonalCenterY: 525,
@@ -174,7 +212,8 @@ export const LAYOUT_CONFIG = {
 
 /**
  * Text colors per frame. Frames not listed use dark text everywhere.
- * title: card name; passcode: bottom-left passcode and bottom watermark; setCode: set code.
+ * title: card name; passcode: the bottom row (passcode, Pendulum edition, bottom watermark);
+ * setCode: set code and the edition under the artwork.
  */
 const LIGHT_TEXT = { title: '#ffffff', passcode: '#f0f0f0', setCode: '#f0f0f0' };
 const FRAME_STYLES = {
@@ -418,7 +457,7 @@ function drawDiacritic(ctx, base, accent, cursorX, y, baseWidth, fontSize, isIta
 
 /**
  * Draws text using the active card font, synthesizing clean diacritics for any
- * accented characters missing from the subsetted Web Font.
+ * accented characters missing from the subsetted Web Font. Returns the width drawn.
  */
 function fillTextWithAccents(ctx, text, x, y, maxWidth = Infinity) {
   const str = String(text || '');
@@ -438,7 +477,7 @@ function fillTextWithAccents(ctx, text, x, y, maxWidth = Infinity) {
     } else {
       ctx.fillText(str, x, y);
     }
-    return;
+    return Math.min(ctx.measureText(str).width, maxWidth);
   }
 
   const fontSize = parseFontSize(ctx.font);
@@ -477,6 +516,7 @@ function fillTextWithAccents(ctx, text, x, y, maxWidth = Infinity) {
   }
 
   ctx.restore();
+  return totalWidth * scaleX;
 }
 
 /**
@@ -981,6 +1021,43 @@ function renderPendulumLayer(ctx, model) {
   }
 }
 
+// Edition texts printed in Copperplate rather than Stone Serif
+const WIDE_EDITIONS = ['SPEED DUEL', 'DUEL TERMINAL'];
+
+/**
+ * Draws an edition text left-aligned at x, narrowed to maxWidth, and returns the width drawn.
+ * "1st Edition" prints its "st" smaller and raised, and the standard texts print stretched, as on
+ * real cards (mirrors _draw_edition in server/renderer.py). ctx.fillStyle must be set.
+ */
+function drawEdition(ctx, text, x, y, maxWidth) {
+  const cfg = LAYOUT_CONFIG.edition;
+  const stretch = cfg.stretchX[text] ?? 1;
+  const font = `${cfg.fontSize}px ${cfg.fontFamily}`;
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.translate(x, y);
+  ctx.scale(stretch, 1);
+  let width;
+  if (text === '1st Edition') {
+    // Narrower than any slot it goes in, so it is never squeezed
+    ctx.font = font;
+    width = fillTextWithAccents(ctx, '1', 0, 0);
+    ctx.font = `${cfg.ordinalFontSize}px ${cfg.fontFamily}`;
+    width += fillTextWithAccents(ctx, 'st', width, -cfg.ordinalRise);
+    ctx.font = font;
+    width += fillTextWithAccents(ctx, ' Edition', width, 0);
+  } else {
+    ctx.font = WIDE_EDITIONS.includes(text) ? `${cfg.wideFontSize}px ${cfg.wideFontFamily}` : font;
+    width = fillTextWithAccents(ctx, text, 0, 0, maxWidth / stretch);
+  }
+  ctx.restore();
+  return width * stretch;
+}
+
+/**
+ * Returns where the bottom row's free space starts, which limits the bottom watermark.
+ */
 function renderTextLayer(ctx, model) {
   const style = getFrameStyle(model.frameType);
   const titleColor = style.title;
@@ -1076,45 +1153,66 @@ function renderTextLayer(ctx, model) {
     ctx.restore();
   }
 
-  // 4. Passcode (8 digits bottom-left; Skill cards have none)
-  let passcodeEndX = LAYOUT_CONFIG.passcode.x;
+  // 4. Bottom row from the left: the passcode (Skill cards have none), then on Pendulum frames the
+  // edition. Each is narrowed to its width.
+  const passcode = LAYOUT_CONFIG.passcode;
+  const setCode = LAYOUT_CONFIG.setCode;
+  const edition = LAYOUT_CONFIG.edition;
+  const isLink = model.frameType === 'link';
+  let rowX = passcode.x;
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
   if (model.cardCategory !== 'skill' && model.passcode) {
-    const cfg = LAYOUT_CONFIG.passcode;
-    ctx.save();
-    ctx.font = `${cfg.fontSize}px ${cfg.fontFamily}`;
+    ctx.font = `${passcode.fontSize}px ${passcode.fontFamily}`;
     ctx.fillStyle = style.passcode;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText(model.passcode, cfg.x, cfg.y);
-    passcodeEndX = cfg.x + ctx.measureText(model.passcode).width;
-    ctx.restore();
+    const maxWidth = model.isPendulum ? passcode.pendulumMaxWidth : passcode.maxWidth;
+    rowX += fillTextWithAccents(ctx, model.passcode, rowX, passcode.y, maxWidth) + passcode.gap;
+  }
+  if (model.isPendulum && model.edition) {
+    ctx.fillStyle = style.passcode;
+    rowX += drawEdition(ctx, model.edition, rowX, passcode.y, edition.pendulumMaxWidth) + passcode.gap;
   }
 
-  // 5. Set Code (between artwork bottom-right and effect box top-right).
-  // Pendulum frames have no gap there, so it goes on the bottom row after the passcode.
+  // 5. Set code, right-aligned between the artwork and the text box (Pendulum frames: in the text
+  // box, on the ATK line), and the edition under the left edge of the artwork
   if (model.setCode) {
-    const cfg = LAYOUT_CONFIG.setCode;
-    ctx.save();
-    ctx.font = `${cfg.fontSize}px ${cfg.fontFamily}`;
-    ctx.textBaseline = 'alphabetic';
+    ctx.font = `${setCode.fontSize}px ${setCode.fontFamily}`;
+    ctx.fillStyle = style.setCode;
     if (model.isPendulum) {
-      ctx.fillStyle = style.passcode;
-      ctx.textAlign = 'left';
-      ctx.fillText(model.setCode, passcodeEndX + 24, LAYOUT_CONFIG.passcode.y);
+      fillTextWithAccents(ctx, model.setCode, setCode.pendulumX, setCode.pendulumY, setCode.maxWidth);
     } else {
-      ctx.fillStyle = style.setCode;
       ctx.textAlign = 'right';
-      ctx.fillText(model.setCode, model.frameType === 'link' ? cfg.linkRightX : cfg.rightX, cfg.y);
+      fillTextWithAccents(
+        ctx,
+        model.setCode,
+        isLink ? setCode.linkRightX : setCode.rightX,
+        setCode.y,
+        isLink ? setCode.linkMaxWidth : setCode.maxWidth
+      );
     }
-    ctx.restore();
   }
+  if (!model.isPendulum && model.edition) {
+    ctx.fillStyle = style.setCode;
+    drawEdition(
+      ctx,
+      model.edition,
+      isLink ? edition.linkX : edition.x,
+      setCode.y,
+      isLink ? edition.linkMaxWidth : edition.maxWidth
+    );
+  }
+  ctx.restore();
+  return rowX;
 }
 
 /**
- * Layer 5: Customizable Proxy Watermark.
+ * Layer 5: Customizable Proxy Watermark. The bottom one is narrowed to start no further left than
+ * minX. A card's own watermark text replaces the global one, and an empty one hides it.
  */
-function renderWatermarkLayer(ctx, model, watermark) {
-  if (!watermark || watermark.mode === 'none' || !watermark.text) return;
+function renderWatermarkLayer(ctx, model, watermark, minX) {
+  const text = model.watermarkText ?? watermark?.text;
+  if (!watermark || watermark.mode === 'none' || !text) return;
   const cfg = LAYOUT_CONFIG.watermark;
   const isDarkFrame = getFrameStyle(model.frameType).passcode !== '#111111';
 
@@ -1124,7 +1222,8 @@ function renderWatermarkLayer(ctx, model, watermark) {
     ctx.fillStyle = isDarkFrame ? 'rgba(255,255,255,0.88)' : 'rgba(20,20,20,0.88)';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
-    fillTextWithAccents(ctx, watermark.text, cfg.bottomRightX, cfg.bottomY, 460);
+    const maxWidth = Math.min(cfg.bottomMaxWidth, cfg.bottomRightX - minX);
+    fillTextWithAccents(ctx, text, cfg.bottomRightX, cfg.bottomY, maxWidth);
     ctx.restore();
   } else if (watermark.mode === 'diagonal') {
     ctx.save();
@@ -1136,7 +1235,7 @@ function renderWatermarkLayer(ctx, model, watermark) {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
     ctx.shadowBlur = 4;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
-    fillTextWithAccents(ctx, watermark.text, 0, 0, 680);
+    fillTextWithAccents(ctx, text, 0, 0, 680);
     ctx.restore();
   }
 }
@@ -1198,6 +1297,6 @@ export async function renderCard(canvas, model, watermark = { text: '', mode: 'n
   await renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg);
   renderEffectBoxLogoLayer(ctx, effectLogoImg, watermark);
   renderPendulumLayer(ctx, model);
-  renderTextLayer(ctx, model);
-  renderWatermarkLayer(ctx, model, watermark);
+  const bottomRowFreeX = renderTextLayer(ctx, model);
+  renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX);
 }
