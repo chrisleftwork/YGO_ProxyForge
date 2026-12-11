@@ -8,11 +8,15 @@
  * Each field has its own Reset, which puts that field back in the form (Save applies it);
  * "Reset all edits" removes every edit on the card at once. The artwork has its own reset
  * (↺ on the card) and is never changed here.
+ *
+ * Custom cards (js/custom_card.js) open in the card creator's mode: a card type picker under the
+ * preview switches the frame and the fields, and edits are stored against that type's defaults.
  */
 
 import { t, translateAttribute, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
 import { renderCard } from './renderer.js';
 import { LINK_ARROW_ORDER, getAttributeAssetUrl, getIconAssetUrl } from './assets.js';
+import { CUSTOM_CARD_TYPES, isCustomCard, mapCustomCardToRenderModel } from './custom_card.js';
 
 const MONSTER_ATTRIBUTES = ['DARK', 'LIGHT', 'EARTH', 'WATER', 'FIRE', 'WIND', 'DIVINE'];
 
@@ -58,11 +62,17 @@ const isPendulum = (b) => Boolean(b.isPendulum);
 const isSpellTrap = (b) => b.cardCategory === 'spell' || b.cardCategory === 'trap';
 const maxLevel = (b) => (b.levelStyle === 'rank' ? MAX_RANK : MAX_LEVEL);
 
-// { overrides: Map<cardId, object>, getLang(), getWatermark(), onChange(cardId) }
+// { overrides: Map<cardId, object>, getLang(), getWatermark(), getMagicWording(), onChange(cardId),
+//   onCreate(item) }
 let host = null;
 const dom = {};
 let editingItem = null;
 let formArrows = new Set();
+// Card creator mode, for a custom card (null otherwise): { isNew, type, bases (the default model
+// of every type), lastShown (field id -> the type that last showed it), values (every field's
+// value, hidden ones included), untouched (what the fields would hold had the user not touched
+// them since the dialog opened: their Reset values) }
+let custom = null;
 
 /**
  * Value of a model field as the dialog sees it. Models made before the Pendulum Scale could
@@ -147,6 +157,14 @@ const FIELDS = [
     write: (v) => {
       dom.level.value = v.level ?? '';
     },
+  },
+  {
+    // Dark Synchro Level stars can run from either side
+    id: 'levelSide',
+    keys: ['levelSide'],
+    applies: (b) => b.frameType === 'dark-synchro',
+    read: (b) => ({ levelSide: pickerValue(dom.levelSidePicker) || modelValue(b, 'levelSide') }),
+    write: (v) => setPickerValue(dom.levelSidePicker, v.levelSide ?? ''),
   },
   {
     // Left and right share one box unless "different scales" is ticked
@@ -250,6 +268,16 @@ function baseOf(item) {
   return item.baseModel || item.model;
 }
 
+// The model the form's edits are made against: the generated one, or the custom card type's defaults
+function dialogBase() {
+  return custom ? custom.bases[custom.type] : baseOf(editingItem);
+}
+
+// What each field's Reset puts back
+function untouchedValues() {
+  return custom ? custom.untouched : dialogBase();
+}
+
 function cardIdOf(item) {
   return String(item.cardJson.id);
 }
@@ -264,6 +292,12 @@ function readForm(base) {
     if (field.applies(base)) Object.assign(values, field.read(base));
   }
   return values;
+}
+
+function writeForm(base, values) {
+  for (const field of FIELDS) {
+    if (field.applies(base)) field.write(fieldValues(values, field));
+  }
 }
 
 /**
@@ -465,14 +499,15 @@ function buildPickersFor(base, lang) {
 function refreshEditState() {
   const item = editingItem;
   if (!item) return;
-  const base = baseOf(item);
+  const base = dialogBase();
+  const untouched = untouchedValues();
   const values = readForm(base);
   let anyEdited = false;
   for (const field of FIELDS) {
     const el = fieldEl(field.id);
     if (!el) continue;
     const edited =
-      field.applies(base) && field.keys.some((k) => !sameValue(values[k], modelValue(base, k)));
+      field.applies(base) && field.keys.some((k) => !sameValue(values[k], modelValue(untouched, k)));
     el.classList.toggle('is-edited', edited);
     anyEdited ||= edited;
   }
@@ -499,9 +534,14 @@ async function drawPreview() {
       previewQueued = false;
       const item = editingItem;
       if (!item) break;
-      const base = baseOf(item);
+      const base = dialogBase();
       const lang = host.getLang();
       const model = applyCardEdits({ ...base }, collectEdits(base, readForm(base)), lang);
+      // A custom card type's defaults have the blank artwork; the card's own goes on top
+      if (custom && item.customArtUrl) {
+        model.artworkUrl = item.customArtUrl;
+        model.artworkFallbackUrl = '';
+      }
       previewCanvas ||= document.createElement('canvas');
       await renderCard(previewCanvas, model, host.getWatermark());
       if (editingItem !== item) continue;
@@ -519,31 +559,137 @@ async function drawPreview() {
 }
 
 function resetField(id) {
-  const item = editingItem;
   const field = FIELDS.find((f) => f.id === id);
-  if (!item || !field) return;
-  const base = baseOf(item);
-  field.write(fieldValues(base, field));
+  if (!editingItem || !field) return;
+  field.write(fieldValues(untouchedValues(), field));
   // Putting the arrows back also puts the Link Rating in step with them
   if (id === 'linkArrows') dom.linkRating.value = String(formArrows.size);
   refreshEditState();
 }
 
 /**
- * Opens the dialog for a deck item, showing only the fields its card prints.
+ * Shows only the fields a card prints, with the pickers, labels and ranges it needs.
  */
-export function openCardEditDialog(item) {
-  const base = baseOf(item);
-  const current = item.model || base;
-  if (!base || !dom.modal) return;
-  editingItem = item;
-  const lang = host.getLang();
-
+function showFieldsFor(base, lang) {
   buildPickersFor(base, lang);
   // Spell, Trap and Skill type lines are edited as text only
   dom.typeSlotsBox.hidden = !isMonster(base);
   dom.levelLabel.textContent = t(lang, base.levelStyle === 'rank' ? 'editRankLabel' : 'editLevelLabel');
   dom.level.max = String(maxLevel(base));
+  for (const field of FIELDS) {
+    const el = fieldEl(field.id);
+    if (el) el.hidden = !field.applies(base);
+  }
+  // A row of fields disappears when none of its fields apply
+  for (const row of dom.form.querySelectorAll('[data-edit-row]')) {
+    row.hidden = [...row.querySelectorAll('[data-edit-field]')].every((el) => el.hidden);
+  }
+}
+
+// The type picked under the preview: Legendary prints ATK and DEF when its box is ticked
+function pickedCustomType() {
+  const type = dom.cardType.value;
+  return type === 'legendary' && dom.legendaryStats.checked ? 'legendary-stats' : type;
+}
+
+function syncLegendaryStats() {
+  dom.legendaryStatsBox.hidden = dom.cardType.value !== 'legendary';
+}
+
+function buildCardTypeSelect(lang) {
+  const pendulum = document.createElement('optgroup');
+  pendulum.label = translateSubtype('Pendulum', lang);
+  const options = [];
+  for (const [type, { label }] of Object.entries(CUSTOM_CARD_TYPES)) {
+    if (!label) continue;
+    const option = new Option(label(lang), type);
+    if (!type.startsWith('pendulum-')) {
+      options.push(option);
+      continue;
+    }
+    if (pendulum.childElementCount === 0) options.push(pendulum);
+    pendulum.append(option);
+  }
+  dom.cardType.replaceChildren(...options);
+}
+
+/**
+ * Switches a custom card to another type. A field the new type prints keeps its value when that
+ * value differs from the default of the type that last showed the field (for the type line, only
+ * when that type has the same card category), clamped the way the form clamps it; otherwise it
+ * takes the new type's default. Fields it does not print keep their values while the dialog is
+ * open. The values Reset puts back change by the same rule.
+ */
+function switchCustomType(type) {
+  const from = dialogBase();
+  const to = custom.bases[type];
+  Object.assign(custom.values, readForm(from));
+  for (const field of FIELDS) {
+    if (field.applies(from)) custom.lastShown[field.id] = custom.type;
+  }
+  const carryOver = (values) => {
+    const next = { ...values };
+    for (const field of FIELDS) {
+      if (!field.applies(to)) continue;
+      const shownBy = custom.bases[custom.lastShown[field.id]];
+      const keeps =
+        field.keys.some((k) => !sameValue(modelValue(values, k), modelValue(shownBy, k))) &&
+        (field.id !== 'typeLine' || shownBy.cardCategory === to.cardCategory);
+      Object.assign(next, fieldValues(keeps ? values : to, field));
+    }
+    // Written into the form and read back, so they come out clamped
+    writeForm(to, next);
+    return Object.assign(next, readForm(to));
+  };
+
+  custom.type = type;
+  showFieldsFor(to, host.getLang());
+  custom.untouched = carryOver(custom.untouched);
+  custom.values = carryOver(custom.values);
+  writeForm(to, custom.values);
+  refreshEditState();
+}
+
+/**
+ * Opens the dialog for a deck item, showing only the fields its card prints. A custom card opens
+ * in the card creator's mode; `isNew` marks one that is not in the deck yet (Save adds it).
+ */
+export async function openCardEditDialog(item, isNew = false) {
+  if (!dom.modal) return;
+  const lang = host.getLang();
+  let base = baseOf(item);
+  let current = item.model || base;
+  if (isCustomCard(item.cardJson)) {
+    const type = item.cardJson.customCard;
+    const bases = {};
+    for (const key of Object.keys(CUSTOM_CARD_TYPES)) {
+      const cardJson = { ...item.cardJson, customCard: key };
+      bases[key] = await mapCustomCardToRenderModel(cardJson, lang, host.getMagicWording());
+    }
+    base = bases[type];
+    current = isNew ? base : item.model;
+    custom = {
+      isNew,
+      type,
+      bases,
+      lastShown: Object.fromEntries(FIELDS.map((field) => [field.id, type])),
+      values: { ...current },
+      untouched: { ...current },
+    };
+    buildCardTypeSelect(lang);
+    dom.cardType.value = type === 'legendary-stats' ? 'legendary' : type;
+    dom.legendaryStats.checked = type === 'legendary-stats';
+    syncLegendaryStats();
+  } else {
+    custom = null;
+  }
+  if (!base) return;
+  editingItem = item;
+
+  dom.title.textContent = t(lang, custom ? 'customCardTitle' : 'editModalTitle');
+  dom.customBox.hidden = !custom;
+  dom.resetAllBtn.hidden = Boolean(custom);
+  showFieldsFor(base, lang);
   dom.arrowHint.textContent = t(lang, 'editLinkArrowsHint');
   dom.arrowHint.classList.remove('is-warning');
   for (const btn of dom.arrowGrid.querySelectorAll('[data-arrow]')) {
@@ -554,17 +700,7 @@ export function openCardEditDialog(item) {
     btn.title = t(lang, 'editFieldResetTooltip');
   }
   dom.resetAllBtn.title = t(lang, 'editResetAllTooltip');
-
-  for (const field of FIELDS) {
-    const applies = field.applies(base);
-    const el = fieldEl(field.id);
-    if (el) el.hidden = !applies;
-    if (applies) field.write(fieldValues(current, field));
-  }
-  // A row of fields disappears when none of its fields apply
-  for (const row of dom.form.querySelectorAll('[data-edit-row]')) {
-    row.hidden = [...row.querySelectorAll('[data-edit-field]')].every((el) => el.hidden);
-  }
+  writeForm(base, current);
 
   refreshEditState();
   if (!dom.modal.open) dom.modal.showModal();
@@ -573,21 +709,24 @@ export function openCardEditDialog(item) {
 function closeDialog() {
   if (dom.modal.open) dom.modal.close();
   editingItem = null;
+  custom = null;
 }
 
 async function saveEdits() {
   const item = editingItem;
   if (!item) return;
-  const base = baseOf(item);
+  const base = dialogBase();
   const edits = collectEdits(base, readForm(base));
   const cardId = cardIdOf(item);
+  const isNew = custom?.isNew;
+  if (custom) item.cardJson = { ...item.cardJson, customCard: custom.type };
   if (Object.keys(edits).length > 0) {
     host.overrides.set(cardId, edits);
   } else {
     host.overrides.delete(cardId);
   }
   closeDialog();
-  await host.onChange(cardId);
+  await (isNew ? host.onCreate(item) : host.onChange(cardId));
 }
 
 async function resetAllEdits() {
@@ -602,7 +741,8 @@ async function resetAllEdits() {
 /**
  * Wires the dialog up once at startup.
  * @param {{ overrides: Map<string, object>, getLang: () => string, getWatermark: () => object,
- *   onChange: (cardId: string) => Promise<void> }} options
+ *   getMagicWording: () => boolean, onChange: (cardId: string) => Promise<void>,
+ *   onCreate: (item: object) => Promise<void> }} options
  */
 export function initCardEditDialog(options) {
   host = options;
@@ -610,10 +750,15 @@ export function initCardEditDialog(options) {
   dom.modal = $('card-edit-modal');
   if (!dom.modal) return;
   dom.form = $('card-edit-form');
+  dom.title = $('card-edit-title');
   dom.closeBtn = $('card-edit-close-btn');
   dom.cancelBtn = $('card-edit-cancel-btn');
   dom.resetAllBtn = $('card-edit-restore-btn');
   dom.preview = $('card-edit-preview-canvas');
+  dom.customBox = $('card-edit-custom');
+  dom.cardType = $('card-edit-card-type');
+  dom.legendaryStatsBox = $('card-edit-legendary-stats-box');
+  dom.legendaryStats = $('card-edit-legendary-stats');
   dom.name = $('card-edit-name');
   dom.typeLine = $('card-edit-typeline');
   dom.typeSlotsBox = $('card-edit-type-slots');
@@ -624,6 +769,7 @@ export function initCardEditDialog(options) {
   dom.attributePicker = $('card-edit-attribute');
   dom.levelLabel = $('card-edit-level-label');
   dom.level = $('card-edit-level');
+  dom.levelSidePicker = $('card-edit-level-side');
   dom.iconPicker = $('card-edit-icon');
   dom.scaleBothRow = $('card-edit-scale-both');
   dom.scaleBoth = $('card-edit-scale');
@@ -641,6 +787,13 @@ export function initCardEditDialog(options) {
 
   buildArrowGrid();
 
+  for (const control of [dom.cardType, dom.legendaryStats]) {
+    control.addEventListener('change', () => {
+      syncLegendaryStats();
+      switchCustomType(pickedCustomType());
+    });
+  }
+
   // The slots and the type line text follow each other; the text is what gets saved
   dom.typeSlotsBox.addEventListener('input', composeTypeLine);
   dom.typeLine.addEventListener('input', fillTypeSlots);
@@ -652,7 +805,7 @@ export function initCardEditDialog(options) {
     // original one if the box was emptied)
     const input = e.target;
     if (input instanceof HTMLInputElement && input.dataset.editKey && editingItem) {
-      const base = baseOf(editingItem);
+      const base = dialogBase();
       const field = FIELDS.find((f) => f.keys.includes(input.dataset.editKey));
       if (field) input.value = field.read(base)[input.dataset.editKey] ?? '';
     }
@@ -679,8 +832,11 @@ export function initCardEditDialog(options) {
   dom.modal.addEventListener('click', (e) => {
     if (e.target === dom.modal) closeDialog();
   });
+  // Escape closes the dialog without closeDialog(). close() also fires this event, a task later:
+  // by then the dialog may be open again (for another card), so only an event that still finds
+  // it closed clears the state.
   dom.modal.addEventListener('close', () => {
-    editingItem = null;
+    if (!dom.modal.open) closeDialog();
   });
   dom.form.addEventListener('submit', async (e) => {
     e.preventDefault();

@@ -83,16 +83,16 @@
           </button>
         </div>
 
-        <div class="btn-row token-btn-row">
+        <div class="token-btn-grid">
           <button id="add-monster-token-btn" type="button" class="btn btn-secondary" data-i18n="addMonsterTokenBtn">
             + Monster Token
           </button>
           <button id="add-nonmonster-token-btn" type="button" class="btn btn-secondary" data-i18n="addNonMonsterTokenBtn">
             + Non-monster Token
           </button>
-        </div>
-
-        <div class="btn-row">
+          <button id="add-custom-card-btn" type="button" class="btn btn-secondary" data-i18n="addCustomCardBtn">
+            + Custom Card
+          </button>
           <button id="refetch-token-stats-btn" type="button" class="btn btn-secondary" data-i18n="refetchTokenStatsBtn">
             Refetch Token Stats
           </button>
@@ -411,7 +411,7 @@
   <dialog id="card-edit-modal" class="modal">
     <form id="card-edit-form" class="modal-card" method="dialog">
       <div class="modal-header">
-        <h2 data-i18n="editModalTitle">Edit Card</h2>
+        <h2 id="card-edit-title" data-i18n="editModalTitle">Edit Card</h2>
         <button id="card-edit-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
       </div>
       <p class="modal-hint" data-i18n="editModalHint">Changes apply to every copy of this card.</p>
@@ -420,6 +420,17 @@
         <div class="card-edit-preview">
           <canvas id="card-edit-preview-canvas" class="proxy-canvas" width="813" height="1185"
             aria-hidden="true"></canvas>
+          <!-- Custom cards only: the card type, and for Legendary whether it prints ATK and DEF -->
+          <div id="card-edit-custom" class="form-group card-edit-custom" hidden>
+            <label for="card-edit-card-type" data-i18n="customTypeLabel">Frame</label>
+            <select id="card-edit-card-type"></select>
+            <div id="card-edit-legendary-stats-box">
+              <label class="edit-check" for="card-edit-legendary-stats">
+                <input id="card-edit-legendary-stats" type="checkbox" />
+                <span><span data-i18n="editAtkLabel">ATK</span> / <span data-i18n="editDefLabel">DEF</span></span>
+              </label>
+            </div>
+          </div>
         </div>
 
         <div class="card-edit-fields">
@@ -478,6 +489,26 @@
                   data-i18n="editFieldReset">Reset</button>
               </div>
               <input id="card-edit-level" type="number" min="0" max="12" step="1" data-edit-key="level" />
+            </div>
+
+            <div class="form-group edit-field" data-edit-field="levelSide">
+              <div class="edit-field-head">
+                <span id="card-edit-level-side-label" class="edit-field-label"
+                  data-i18n="editLevelSideLabel">Star side</span>
+                <button type="button" class="btn-field-reset" data-reset-field="levelSide"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <div id="card-edit-level-side" class="edit-chip-picker" role="radiogroup"
+                aria-labelledby="card-edit-level-side-label">
+                <label class="edit-chip">
+                  <input type="radio" name="card-edit-level-side" value="left" />
+                  <span class="edit-chip-label" data-i18n="editPendScaleLeftLabel">Left</span>
+                </label>
+                <label class="edit-chip">
+                  <input type="radio" name="card-edit-level-side" value="right" />
+                  <span class="edit-chip-label" data-i18n="editPendScaleRightLabel">Right</span>
+                </label>
+              </div>
             </div>
 
             <div class="form-group edit-field" data-edit-field="pendScale">

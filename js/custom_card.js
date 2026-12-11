@@ -6,7 +6,7 @@
  */
 
 import { mapYgoProToRenderModel } from './model.js';
-import { translateRace, translateSubtype } from './i18n.js';
+import { t, translateRace, translateSubtype, getSpellTrapHeader } from './i18n.js';
 import { NON_MONSTER_TOKEN_FIELDS, getBlankTokenArtworkUrl, getTokenName } from './blank_token.js';
 
 const LOREM = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Ut et massa mi. Aliquam in hendrerit urna.';
@@ -26,18 +26,24 @@ const DEFAULT_CARD = {
 const PENDULUM_CARD = { scale: 4, pend_desc: LOREM, monster_desc: LOREM };
 const GOD_CARD = { type: 'Effect Monster', race: 'Divine-Beast', attribute: 'DIVINE', level: 10, atk: 4000, def: 4000 };
 
+// Card creator names, from words the app already translates
+const subtype = (word) => (lang) => translateSubtype(word, lang);
+const pendulum = (word) => (lang) => `${translateSubtype('Pendulum', lang)} ${translateSubtype(word, lang)}`;
+
 /**
- * Every card type: `card` is what the mapper gets on top of DEFAULT_CARD (its `type` also picks
- * the frame), `model` what the type prints differently from what the mapper makes of it (an
- * object, or a function of the language).
+ * Every card type, in the card creator's order: `label` names it there (from the language),
+ * `card` is what the mapper gets on top of DEFAULT_CARD (its `type` also picks the frame), `model`
+ * what the type prints differently from what the mapper makes of it (an object, or a function of
+ * the language).
  */
 export const CUSTOM_CARD_TYPES = {
-  normal: { card: { type: 'Normal Monster' } },
-  effect: { card: { type: 'Effect Monster' } },
-  ritual: { card: { type: 'Ritual Effect Monster' } },
-  fusion: { card: { type: 'Fusion Effect Monster' } },
-  synchro: { card: { type: 'Synchro Effect Monster' } },
+  normal: { label: subtype('Normal'), card: { type: 'Normal Monster' } },
+  effect: { label: subtype('Effect'), card: { type: 'Effect Monster' } },
+  ritual: { label: subtype('Ritual'), card: { type: 'Ritual Effect Monster' } },
+  fusion: { label: subtype('Fusion'), card: { type: 'Fusion Effect Monster' } },
+  synchro: { label: subtype('Synchro'), card: { type: 'Synchro Effect Monster' } },
   'dark-synchro': {
+    label: () => 'Dark Synchro',
     card: { type: 'Synchro Effect Monster' },
     model: (lang) => ({
       frameType: 'dark-synchro',
@@ -45,29 +51,62 @@ export const CUSTOM_CARD_TYPES = {
       levelSide: 'left',
     }),
   },
-  xyz: { card: { type: 'XYZ Effect Monster' } },
-  link: { card: { type: 'Link Effect Monster', linkmarkers: ['Bottom-Left', 'Bottom-Right'] } },
-  'pendulum-normal': { card: { type: 'Pendulum Normal Monster', ...PENDULUM_CARD } },
-  'pendulum-effect': { card: { type: 'Pendulum Effect Monster', ...PENDULUM_CARD } },
-  'pendulum-ritual': { card: { type: 'Pendulum Ritual Effect Monster', ...PENDULUM_CARD } },
-  'pendulum-fusion': { card: { type: 'Pendulum Fusion Effect Monster', ...PENDULUM_CARD } },
-  'pendulum-synchro': { card: { type: 'Pendulum Synchro Effect Monster', ...PENDULUM_CARD } },
-  'pendulum-xyz': { card: { type: 'XYZ Pendulum Effect Monster', ...PENDULUM_CARD } },
-  spell: { card: { type: 'Spell Card' } },
-  trap: { card: { type: 'Trap Card' } },
-  token: { card: { type: 'Token' }, model: (lang) => ({ typeLine: `[${getTokenName(lang)}]` }) },
-  'token-no-stats': { card: { type: 'Token' }, model: NON_MONSTER_TOKEN_FIELDS },
+  xyz: { label: subtype('Xyz'), card: { type: 'XYZ Effect Monster' } },
+  link: {
+    label: subtype('Link'),
+    card: { type: 'Link Effect Monster', linkmarkers: ['Bottom-Left', 'Bottom-Right'] },
+  },
+  'pendulum-normal': { label: pendulum('Normal'), card: { type: 'Pendulum Normal Monster', ...PENDULUM_CARD } },
+  'pendulum-effect': { label: pendulum('Effect'), card: { type: 'Pendulum Effect Monster', ...PENDULUM_CARD } },
+  'pendulum-ritual': {
+    label: pendulum('Ritual'),
+    card: { type: 'Pendulum Ritual Effect Monster', ...PENDULUM_CARD },
+  },
+  'pendulum-fusion': {
+    label: pendulum('Fusion'),
+    card: { type: 'Pendulum Fusion Effect Monster', ...PENDULUM_CARD },
+  },
+  'pendulum-synchro': {
+    label: pendulum('Synchro'),
+    card: { type: 'Pendulum Synchro Effect Monster', ...PENDULUM_CARD },
+  },
+  'pendulum-xyz': { label: pendulum('Xyz'), card: { type: 'XYZ Pendulum Effect Monster', ...PENDULUM_CARD } },
+  spell: { label: (lang) => getSpellTrapHeader('spell', lang), card: { type: 'Spell Card' } },
+  trap: { label: (lang) => getSpellTrapHeader('trap', lang), card: { type: 'Trap Card' } },
+  token: {
+    label: getTokenName,
+    card: { type: 'Token' },
+    model: (lang) => ({ typeLine: `[${getTokenName(lang)}]` }),
+  },
+  'token-no-stats': {
+    label: (lang) => t(lang, 'customTypeNonMonsterToken'),
+    card: { type: 'Token' },
+    model: NON_MONSTER_TOKEN_FIELDS,
+  },
   // No character: the type line is "[Skill]"
-  skill: { card: { type: 'Skill Card', race: '' } },
-  legendary: { card: { type: 'Effect Monster' }, model: { frameType: 'legendary', atk: null, def: null } },
+  skill: { label: subtype('Skill'), card: { type: 'Skill Card', race: '' } },
+  legendary: {
+    label: (lang) => t(lang, 'customTypeLegendary'),
+    card: { type: 'Effect Monster' },
+    model: { frameType: 'legendary', atk: null, def: null },
+  },
+  // No label: the creator shows it as Legendary with its ATK and DEF box ticked
   'legendary-stats': { card: { type: 'Effect Monster' }, model: { frameType: 'legendary-stats' } },
-  obelisk: { card: GOD_CARD, model: { frameType: 'obelisk' } },
-  slifer: { card: GOD_CARD, model: { frameType: 'slifer' } },
-  ra: { card: GOD_CARD, model: { frameType: 'ra' } },
+  obelisk: { label: () => 'Obelisk', card: GOD_CARD, model: { frameType: 'obelisk' } },
+  slifer: { label: () => 'Slifer', card: GOD_CARD, model: { frameType: 'slifer' } },
+  ra: { label: () => 'Ra', card: GOD_CARD, model: { frameType: 'ra' } },
 };
 
 export function isCustomCard(cardJson) {
   return Object.hasOwn(CUSTOM_CARD_TYPES, cardJson?.customCard ?? '');
+}
+
+/**
+ * Card data for a new custom card. The id is a string no real card has, so its edits stay with
+ * this card only and it is never looked up online.
+ */
+export function createCustomCardJson(type, uid) {
+  return { id: `custom-card-${uid}`, customCard: type };
 }
 
 /**

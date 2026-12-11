@@ -8,7 +8,7 @@ import { parseDeckInput } from './parser.js';
 import { resolveDeckCards, fetchAllArtworks } from './api.js';
 import { mapYgoProToRenderModel } from './model.js';
 import { isBlankToken, createBlankTokenCardJson, mapBlankTokenToRenderModel } from './blank_token.js';
-import { isCustomCard, mapCustomCardToRenderModel } from './custom_card.js';
+import { isCustomCard, createCustomCardJson, mapCustomCardToRenderModel } from './custom_card.js';
 import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, refetchTokenStats } from './tokens.js';
@@ -73,6 +73,7 @@ function cacheDom() {
   dom.clearDeckBtn = document.getElementById('clear-deck-btn');
   dom.addMonsterTokenBtn = document.getElementById('add-monster-token-btn');
   dom.addNonMonsterTokenBtn = document.getElementById('add-nonmonster-token-btn');
+  dom.addCustomCardBtn = document.getElementById('add-custom-card-btn');
   dom.refetchTokenStatsBtn = document.getElementById('refetch-token-stats-btn');
   dom.edisonErrataToggle = document.getElementById('edison-errata-toggle');
   dom.magicWordingToggle = document.getElementById('magic-wording-toggle');
@@ -251,11 +252,23 @@ async function handleRefetchTokenStats() {
 }
 
 /**
+ * Adds a card made in the app to the end of the deck, drawing only its tile.
+ */
+async function appendDeckItem(item) {
+  state.deck.push(item);
+  const cardEl = createCardElement(item);
+  dom.previewGrid.appendChild(cardEl);
+  updateTotalBadge();
+  await renderDeckItem(item);
+  cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+/**
  * Adds one blank Token ('monster' or 'nonmonster') to the end of the deck.
  */
 async function addBlankToken(kind) {
   const uid = uidCounter++;
-  const item = {
+  await appendDeckItem({
     uid,
     cardJson: createBlankTokenCardJson(kind, uid),
     qty: 1,
@@ -265,13 +278,26 @@ async function addBlankToken(kind) {
     model: null,
     canvas: null,
     errataBtn: null,
+  });
+}
+
+/**
+ * Opens the card creator on a new Normal monster; its Save adds the card to the end of the deck.
+ */
+function openCardCreator() {
+  const uid = uidCounter++;
+  const item = {
+    uid,
+    cardJson: createCustomCardJson('normal', uid),
+    qty: 1,
+    artIndex: 0,
+    useEdisonErrata: null,
+    customArtUrl: null,
+    model: null,
+    canvas: null,
+    errataBtn: null,
   };
-  state.deck.push(item);
-  const cardEl = createCardElement(item);
-  dom.previewGrid.appendChild(cardEl);
-  updateTotalBadge();
-  await renderDeckItem(item);
-  cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  openCardEditDialog(item, true);
 }
 
 function createCardElement(item) {
@@ -602,6 +628,7 @@ function bindEvents() {
   dom.loadDeckBtn.addEventListener('click', handleLoadDeck);
   dom.addMonsterTokenBtn.addEventListener('click', () => addBlankToken('monster'));
   dom.addNonMonsterTokenBtn.addEventListener('click', () => addBlankToken('nonmonster'));
+  dom.addCustomCardBtn.addEventListener('click', openCardCreator);
   dom.refetchTokenStatsBtn.addEventListener('click', handleRefetchTokenStats);
   dom.edisonErrataToggle.addEventListener('change', async (e) => {
     state.useEdisonErrata = e.target.checked;
@@ -729,12 +756,15 @@ function bindEvents() {
     closeErrataModal();
   });
 
-  // Per-card edit dialog (js/card_edit.js); edits are kept per card ID in state.textOverrides
+  // Per-card edit dialog (js/card_edit.js), also the card creator; edits are kept per card ID in
+  // state.textOverrides
   initCardEditDialog({
     overrides: state.textOverrides,
     getLang: () => state.lang,
     getWatermark: () => state.watermark,
+    getMagicWording: () => state.useMagicWording,
     onChange: rerenderItemsWithId,
+    onCreate: appendDeckItem,
   });
   initArtChooser();
   initPrintPreview(state);

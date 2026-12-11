@@ -389,9 +389,14 @@ select:focus {
   gap: 8px;
 }
 
-/* Add blank Token buttons: share the row evenly */
-.token-btn-row .btn {
-  flex: 1;
+/* Add blank Token / custom card buttons and Refetch Token Stats: two to a row, evenly */
+.token-btn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.token-btn-grid .btn {
   padding-left: 8px;
   padding-right: 8px;
 }
@@ -765,6 +770,11 @@ select:focus {
   aspect-ratio: 813 / 1185;
   border-radius: 6px;
   background: #0b0d12;
+}
+
+/* Custom cards: the card type under the preview */
+.card-edit-custom {
+  margin-top: 10px;
 }
 
 .card-edit-fields {
