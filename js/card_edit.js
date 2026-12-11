@@ -10,7 +10,7 @@
  * (↺ on the card) and is never changed here.
  */
 
-import { t, translateAttribute } from './i18n.js';
+import { t, translateAttribute, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
 import { renderCard } from './renderer.js';
 import { LINK_ARROW_ORDER, getAttributeAssetUrl, getIconAssetUrl } from './assets.js';
 
@@ -35,6 +35,19 @@ const MAX_LEVEL = 12;
 const MAX_RANK = 13;
 const MAX_SCALE = 13;
 const MAX_LINK_RATING = LINK_ARROW_ORDER.length;
+
+// Type slot suggestions. YGOPRODeck has three Types that are not translated: they print in English.
+const SLOT_RACES = [...Object.keys(MONSTER_RACES), 'Cyberse', 'Wyrm', 'Illusion'];
+
+// The type line slots after the Type, in print order. A slot without a label key is named by
+// its own words. "Dark Synchro" has no translation, so it stays in English.
+const TYPE_SLOTS = [
+  { label: 'editTypeSlotSummon', words: ['Ritual', 'Fusion', 'Synchro', 'Xyz', 'Link', 'Dark Synchro'] },
+  { words: ['Pendulum'] },
+  { label: 'editTypeSlotAbility', words: ['Flip', 'Gemini', 'Spirit', 'Toon', 'Union'] },
+  { words: ['Tuner'] },
+  { words: ['Effect', 'Normal'] },
+];
 
 // Link Arrow picker cells, row by row around the artwork (null = the centre cell)
 const ARROW_GRID = ['TL', 'T', 'TR', 'L', null, 'R', 'BL', 'B', 'BR'];
@@ -116,6 +129,7 @@ const FIELDS = [
     read: () => ({ typeLine: dom.typeLine.value }),
     write: (v) => {
       dom.typeLine.value = v.typeLine ?? '';
+      fillTypeSlots();
     },
   },
   {
@@ -325,6 +339,63 @@ function buildArrowGrid() {
 }
 
 /**
+ * Fills the type slots with the language's words: Type suggestions, then each slot's options.
+ */
+function buildTypeSlots(lang) {
+  dom.typeRaces.replaceChildren(...SLOT_RACES.map((race) => new Option(translateRace(race, lang))));
+  TYPE_SLOTS.forEach((slot, i) => {
+    const select = dom.typeSlots[i];
+    const words = slot.words.map((word) => translateSubtype(word, lang));
+    select.replaceChildren(new Option(''), ...words.map((word) => new Option(word)));
+    select.previousElementSibling.textContent = slot.label ? t(lang, slot.label) : words.join(' / ');
+  });
+}
+
+// The option of a slot that matches a type line part, ignoring case
+function slotOption(select, part) {
+  const word = part.toLowerCase();
+  return [...select.options].find((o) => o.value && o.value.toLowerCase() === word);
+}
+
+/**
+ * Sets the slots from the type line text, which it never changes. The first part is the Type
+ * unless it is a slot's word; each later part must be a word of a slot after the previous
+ * part's. A line that does not fit is custom: the slots are emptied and turned off.
+ */
+function fillTypeSlots() {
+  const inner = dom.typeLine.value.trim().replace(/^\[/, '').replace(/\]$/, '').trim();
+  const parts = inner ? inner.split('/').map((p) => p.trim()) : [];
+  let race = '';
+  const words = dom.typeSlots.map(() => '');
+  let next = 0;
+  let fits = true;
+  for (const [i, part] of parts.entries()) {
+    const slot = dom.typeSlots.findIndex((select, s) => s >= next && slotOption(select, part));
+    if (slot >= 0) {
+      words[slot] = slotOption(dom.typeSlots[slot], part).value;
+      next = slot + 1;
+    } else if (i === 0 && part) {
+      race = part;
+    } else {
+      fits = false;
+      break;
+    }
+  }
+  dom.typeRace.value = fits ? race : '';
+  dom.typeSlots.forEach((select, s) => {
+    select.value = fits ? words[s] : '';
+  });
+  for (const el of [dom.typeRace, ...dom.typeSlots]) el.disabled = !fits;
+  dom.typeCustom.hidden = fits;
+}
+
+// Writes the filled slots into the type line text, bracketed like a generated type line
+function composeTypeLine() {
+  const parts = [dom.typeRace.value.trim(), ...dom.typeSlots.map((s) => s.value)].filter(Boolean);
+  dom.typeLine.value = parts.length > 0 ? `[${parts.join(' / ')}]` : '';
+}
+
+/**
  * Fills a radio-chip picker with { value, label, img } options.
  */
 export function buildPicker(container, name, options) {
@@ -362,6 +433,7 @@ export function buildPicker(container, name, options) {
 
 function buildPickersFor(base, lang) {
   if (isMonster(base)) {
+    buildTypeSlots(lang);
     const attrs = [...MONSTER_ATTRIBUTES];
     const current = modelValue(base, 'attribute');
     if (current && !attrs.includes(current)) attrs.push(current);
@@ -468,6 +540,8 @@ export function openCardEditDialog(item) {
   const lang = host.getLang();
 
   buildPickersFor(base, lang);
+  // Spell, Trap and Skill type lines are edited as text only
+  dom.typeSlotsBox.hidden = !isMonster(base);
   dom.levelLabel.textContent = t(lang, base.levelStyle === 'rank' ? 'editRankLabel' : 'editLevelLabel');
   dom.level.max = String(maxLevel(base));
   dom.arrowHint.textContent = t(lang, 'editLinkArrowsHint');
@@ -542,6 +616,11 @@ export function initCardEditDialog(options) {
   dom.preview = $('card-edit-preview-canvas');
   dom.name = $('card-edit-name');
   dom.typeLine = $('card-edit-typeline');
+  dom.typeSlotsBox = $('card-edit-type-slots');
+  dom.typeRace = $('card-edit-type-race');
+  dom.typeRaces = $('card-edit-type-races');
+  dom.typeSlots = [...dom.typeSlotsBox.querySelectorAll('select')];
+  dom.typeCustom = $('card-edit-type-custom');
   dom.attributePicker = $('card-edit-attribute');
   dom.levelLabel = $('card-edit-level-label');
   dom.level = $('card-edit-level');
@@ -561,6 +640,10 @@ export function initCardEditDialog(options) {
   dom.def = $('card-edit-def');
 
   buildArrowGrid();
+
+  // The slots and the type line text follow each other; the text is what gets saved
+  dom.typeSlotsBox.addEventListener('input', composeTypeLine);
+  dom.typeLine.addEventListener('input', fillTypeSlots);
 
   // Any typing, picking or ticking updates the edited marks and the preview
   dom.form.addEventListener('input', refreshEditState);

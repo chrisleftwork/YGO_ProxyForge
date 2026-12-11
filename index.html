@@ -440,6 +440,22 @@
               <button type="button" class="btn-field-reset" data-reset-field="typeLine"
                 data-i18n="editFieldReset">Reset</button>
             </div>
+            <!-- Monster type lines: one slot per part, in print order. The slots only read and
+                 write the text box below, which stays free to edit -->
+            <div id="card-edit-type-slots" class="edit-type-slots">
+              <label>
+                <span data-i18n="editTypeSlotType">Type</span>
+                <input id="card-edit-type-race" type="text" list="card-edit-type-races" />
+              </label>
+              <datalist id="card-edit-type-races"></datalist>
+              <label><span>Summon</span><select></select></label>
+              <label><span>Pendulum</span><select></select></label>
+              <label><span>Ability</span><select></select></label>
+              <label><span>Tuner</span><select></select></label>
+              <label><span>Effect / Normal</span><select></select></label>
+              <p id="card-edit-type-custom" class="edit-hint" data-i18n="editTypeLineCustom" hidden>
+                Custom line: the slots turn back on when the text fits them.</p>
+            </div>
             <input id="card-edit-typeline" type="text" />
           </div>
 

@@ -966,6 +966,35 @@ select:focus {
   font-weight: 700;
 }
 
+/* Type line slots above the type line text: three to a row */
+.edit-type-slots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 8px;
+  margin-bottom: 2px;
+}
+
+.edit-type-slots label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.edit-type-slots input,
+.edit-type-slots select {
+  padding: 5px 8px;
+}
+
+.edit-type-slots :disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.edit-type-slots .edit-hint {
+  grid-column: 1 / -1;
+}
+
 /* Pendulum Scale: one shared box, or Left/Right boxes */
 .edit-scale-sides {
   display: flex;
