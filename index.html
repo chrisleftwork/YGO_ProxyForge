@@ -44,6 +44,17 @@
           <input id="ydk-file-input" type="file" accept=".ydk,.txt" hidden />
         </div>
 
+        <div class="form-group checkbox-group">
+          <label for="include-side-toggle">
+            <input id="include-side-toggle" type="checkbox" checked />
+            <span data-i18n="includeSideLabel">Include the side deck</span>
+          </label>
+          <label for="replace-list-toggle">
+            <input id="replace-list-toggle" type="checkbox" checked />
+            <span data-i18n="replaceListLabel">Replace the current list</span>
+          </label>
+        </div>
+
         <div class="btn-row">
           <button id="load-deck-btn" type="button" class="btn btn-primary" data-i18n="loadDeckBtn">
             Carica Deck

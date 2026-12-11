@@ -55,6 +55,8 @@ function cacheDom() {
   dom.deckTextarea = document.getElementById('deck-input');
   dom.ydkDropzone = document.getElementById('ydk-dropzone');
   dom.ydkFileInput = document.getElementById('ydk-file-input');
+  dom.includeSideToggle = document.getElementById('include-side-toggle');
+  dom.replaceListToggle = document.getElementById('replace-list-toggle');
   dom.loadDeckBtn = document.getElementById('load-deck-btn');
   dom.clearDeckBtn = document.getElementById('clear-deck-btn');
   dom.addMonsterTokenBtn = document.getElementById('add-monster-token-btn');
@@ -430,11 +432,12 @@ async function handleLoadDeck() {
     return;
   }
 
-  const entries = parseDeckInput(raw);
+  const entries = parseDeckInput(raw, { includeSide: dom.includeSideToggle.checked });
   if (entries.length === 0) {
     setStatus(t(state.lang, 'errorEmptyInput'), 'error');
     return;
   }
+  const replaceList = dom.replaceListToggle.checked;
 
   state.isLoading = true;
   dom.loadDeckBtn.disabled = true;
@@ -443,13 +446,7 @@ async function handleLoadDeck() {
   try {
     const { resolved, notFound } = await resolveDeckCards(entries, state.lang, setProgress);
 
-    // Blank Tokens the user added by hand stay; revoke the old custom art of everything else
-    const keptTokens = state.deck.filter((old) => isBlankToken(old.cardJson));
-    for (const old of state.deck) {
-      if (old.customArtUrl && !isBlankToken(old.cardJson)) URL.revokeObjectURL(old.customArtUrl);
-    }
-
-    state.deck = resolved.map(({ entry, cardJson }) => ({
+    const newItems = resolved.map(({ entry, cardJson }) => ({
       uid: uidCounter++,
       cardJson,
       qty: entry.qty,
@@ -460,10 +457,25 @@ async function handleLoadDeck() {
       canvas: null,
       errataBtn: null,
     }));
-    state.deck.push(...keptTokens);
 
-    renderPreviewGrid();
-    await rerenderAllCards();
+    if (replaceList) {
+      // Blank Tokens the user added by hand stay; revoke the old custom art of everything else
+      const keptTokens = state.deck.filter((old) => isBlankToken(old.cardJson));
+      for (const old of state.deck) {
+        if (old.customArtUrl && !isBlankToken(old.cardJson)) URL.revokeObjectURL(old.customArtUrl);
+      }
+      state.deck = [...newItems, ...keptTokens];
+      renderPreviewGrid();
+      await rerenderAllCards();
+    } else {
+      // Append: the cards already in the list keep their tiles; only the new ones are drawn
+      state.deck.push(...newItems);
+      for (const item of newItems) {
+        dom.previewGrid.appendChild(createCardElement(item));
+      }
+      updateTotalBadge();
+      await Promise.all(newItems.map((item) => renderDeckItem(item)));
+    }
 
     const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
     if (notFound.length > 0) {

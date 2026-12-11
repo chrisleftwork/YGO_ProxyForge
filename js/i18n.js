@@ -14,6 +14,8 @@ export const UI_STRINGS = {
     deckPlaceholder:
       'Incolla lista carte o link ydke://...\nEsempi:\n3 Drago Bianco Occhi Blu\n1 46986414\n2 Stardust Dragon [1]\n1 Forza Riflessa',
     dropzoneText: 'Trascina qui un file .ydk oppure clicca per selezionarlo',
+    includeSideLabel: 'Includi il side deck',
+    replaceListLabel: 'Sostituisci la lista attuale',
     loadDeckBtn: 'Carica Deck',
     addMonsterTokenBtn: '+ Segna-Mostro',
     addNonMonsterTokenBtn: '+ Segna-Mostro (non mostro)',
@@ -140,6 +142,8 @@ export const UI_STRINGS = {
     deckPlaceholder:
       'Paste card list or ydke:// link...\nExamples:\n3 Blue-Eyes White Dragon\n1 46986414\n2 Stardust Dragon [1]\n1 Mirror Force',
     dropzoneText: 'Drop a .ydk file here or click to browse',
+    includeSideLabel: 'Include the side deck',
+    replaceListLabel: 'Replace the current list',
     loadDeckBtn: 'Load Deck',
     addMonsterTokenBtn: '+ Monster Token',
     addNonMonsterTokenBtn: '+ Non-monster Token',
@@ -266,6 +270,8 @@ export const UI_STRINGS = {
     deckPlaceholder:
       'Collez une liste ou un lien ydke://...\nExemples:\n3 Dragon Blanc aux Yeux Bleus\n1 46986414\n2 Stardust Dragon [1]\n1 Force de Miroir',
     dropzoneText: 'Glissez un fichier .ydk ici ou cliquez pour choisir',
+    includeSideLabel: 'Inclure le side deck',
+    replaceListLabel: 'Remplacer la liste actuelle',
     loadDeckBtn: 'Charger le Deck',
     addMonsterTokenBtn: '+ Jeton Monstre',
     addNonMonsterTokenBtn: '+ Jeton non-Monstre',
@@ -392,6 +398,8 @@ export const UI_STRINGS = {
     deckPlaceholder:
       'Kartenliste oder ydke://-Link einfügen...\nBeispiele:\n3 Blauäugiger w. Drache\n1 46986414\n2 Stardust Dragon [1]\n1 Spiegelkraft',
     dropzoneText: '.ydk-Datei hierher ziehen oder klicken',
+    includeSideLabel: 'Side Deck einbeziehen',
+    replaceListLabel: 'Aktuelle Liste ersetzen',
     loadDeckBtn: 'Deck laden',
     addMonsterTokenBtn: '+ Monster-Spielmarke',
     addNonMonsterTokenBtn: '+ Nicht-Monster-Spielmarke',
@@ -518,6 +526,8 @@ export const UI_STRINGS = {
     deckPlaceholder:
       'Cole a lista de cartas ou link ydke://...\nExemplos:\n3 Dragão Branco de Olhos Azuis\n1 46986414\n2 Stardust Dragon [1]\n1 Força do Espelho',
     dropzoneText: 'Arraste um arquivo .ydk aqui ou clique para selecionar',
+    includeSideLabel: 'Incluir o side deck',
+    replaceListLabel: 'Substituir a lista atual',
     loadDeckBtn: 'Carregar Deck',
     addMonsterTokenBtn: '+ Ficha de Monstro',
     addNonMonsterTokenBtn: '+ Ficha não-Monstro',
