@@ -1089,7 +1089,8 @@ export function initCardEditDialog(options) {
   dom.closeBtn.addEventListener('click', closeDialog);
   dom.cancelBtn.addEventListener('click', closeDialog);
   dom.modal.addEventListener('click', (e) => {
-    if (e.target === dom.modal) closeDialog();
+    // The second click of a double click on a card (which opened the dialog) is not meant for it
+    if (e.target === dom.modal && e.detail < 2) closeDialog();
   });
   // Escape closes the dialog without closeDialog(). close() also fires this event, a task later:
   // by then the dialog may be open again (for another card), so only an event that still finds

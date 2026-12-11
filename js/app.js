@@ -592,6 +592,8 @@ function createCardElement(item) {
   editBtn.setAttribute('aria-label', t(state.lang, 'cardEditTooltip'));
   item.editBtn = editBtn;
   editBtn.addEventListener('click', () => openCardEditDialog(item));
+  // A click or tap on the card itself does the same
+  canvasWrap.addEventListener('click', () => openCardEditDialog(item));
   syncCardActionButtons(item);
 
   const duplicateBtn = document.createElement('button');

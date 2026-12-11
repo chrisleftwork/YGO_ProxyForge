@@ -670,6 +670,8 @@ select:focus {
   background: #0b0d12;
   border-radius: 6px;
   overflow: hidden;
+  /* A click opens the card's edit dialog, like ✎ */
+  cursor: pointer;
 }
 
 .proxy-canvas {
