@@ -20,7 +20,7 @@ import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
 import { initTheme } from './theme.js';
-import { initSettings } from './settings.js';
+import { initSettings, readSettings, saveSettings } from './settings.js';
 
 const state = {
   lang: 'en',
@@ -938,6 +938,8 @@ function bindEvents() {
       return;
     }
     dom.exportPdfBtn.disabled = true;
+    // The settings as they are now, saved once the download has started
+    const settings = readSettings();
     const pdfOptions = {
       format: state.pdf.format,
       scale: state.pdf.scale,
@@ -968,6 +970,7 @@ function bindEvents() {
         });
       }
       setStatus(t(state.lang, 'exportPdfDone'), 'success');
+      saveSettings(settings);
     } catch (err) {
       console.error(err);
       setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
@@ -975,7 +978,10 @@ function bindEvents() {
       dom.exportPdfBtn.disabled = false;
     }
   });
-  dom.exportCutFileBtn.addEventListener('click', () => downloadCutFile(state.pdf));
+  dom.exportCutFileBtn.addEventListener('click', () => {
+    downloadCutFile(state.pdf);
+    saveSettings(readSettings());
+  });
 }
 
 async function init() {
