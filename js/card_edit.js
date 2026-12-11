@@ -10,7 +10,8 @@
  * (↺ on the card) and is never changed here.
  *
  * Custom cards (js/custom_card.js) open in the card creator's mode: a card type picker under the
- * preview switches the frame and the fields, and edits are stored against that type's defaults.
+ * preview switches the frame, the fields and the type line slots' words, and edits are stored
+ * against that type's defaults.
  * Beside the picker, the card's artwork can be uploaded or reset; Save makes it the card's own.
  */
 
@@ -42,13 +43,25 @@ const MAX_SCALE = 13;
 const MAX_LINK_RATING = LINK_ARROW_ORDER.length;
 
 // The type line slots after the Type, in print order. A slot without a label key is named by
-// its own words. "Dark Synchro" has no translation, so it stays in English.
+// its own words. "Dark Synchro" has no translation, so it stays in English. In the card creator a
+// slot offers only the words its card type prints (`prints`): the type's own Summon, Pendulum on
+// Pendulum types, Normal on Normal types and the Token (which prints as a Normal monster), and
+// Effect and the Abilities on the others.
 const TYPE_SLOTS = [
-  { label: 'editTypeSlotSummon', words: ['Ritual', 'Fusion', 'Synchro', 'Xyz', 'Link', 'Dark Synchro'] },
-  { words: ['Pendulum'] },
-  { label: 'editTypeSlotAbility', words: ['Flip', 'Gemini', 'Spirit', 'Toon', 'Union'] },
-  { words: ['Tuner'] },
-  { words: ['Effect', 'Normal'] },
+  {
+    label: 'editTypeSlotSummon',
+    words: ['Ritual', 'Fusion', 'Synchro', 'Xyz', 'Link', 'Dark Synchro'],
+    // "Xyz" goes with the xyz and pendulum-xyz frames, "Dark Synchro" with dark-synchro
+    prints: (word, b) => word.toLowerCase().replace(' ', '-') === b.frameType.replace(/^pendulum-/, ''),
+  },
+  { words: ['Pendulum'], prints: (word, b) => isPendulum(b) },
+  {
+    label: 'editTypeSlotAbility',
+    words: ['Flip', 'Gemini', 'Spirit', 'Toon', 'Union'],
+    prints: (word, b) => !printsNormal(b),
+  },
+  { words: ['Tuner'], prints: () => true },
+  { words: ['Effect', 'Normal'], prints: (word, b) => (word === 'Normal') === printsNormal(b) },
 ];
 
 // Link Arrow picker cells, row by row around the artwork (null = the centre cell)
@@ -57,6 +70,7 @@ const ARROW_GRID = ['TL', 'T', 'TR', 'L', null, 'R', 'BL', 'B', 'BR'];
 const isMonster = (b) => b.cardCategory === 'monster';
 const isLink = (b) => b.frameType === 'link';
 const isPendulum = (b) => Boolean(b.isPendulum);
+const printsNormal = (b) => b.isNormalMonster || b.frameType === 'token';
 const isSpellTrap = (b) => b.cardCategory === 'spell' || b.cardCategory === 'trap';
 const maxLevel = (b) => (b.levelStyle === 'rank' ? MAX_RANK : MAX_LEVEL);
 
@@ -67,10 +81,12 @@ const dom = {};
 let editingItem = null;
 let formArrows = new Set();
 // Card creator mode, for a custom card (null otherwise): { isNew, type, bases (the default model
-// of every type), lastShown (field id -> the type that last showed it), values (every field's
-// value, hidden ones included), untouched (what the fields would hold had the user not touched
-// them since the dialog opened: their Reset values), art (the artwork Save gives the card: its
-// custom art, a photo picked here, or null for the blank one) }
+// of every type), lastShown (field id -> the type that last showed it), savedTypeLine and
+// userTypeLine (the type line as saved and as the user last left it, each { line, type } with
+// the type it was made on), values (every field's value, hidden ones included), untouched (what
+// the fields would hold had the user not touched them since the dialog opened: their Reset
+// values), art (the artwork Save gives the card: its custom art, a photo picked here, or null
+// for the blank one) }
 let custom = null;
 
 /**
@@ -371,17 +387,26 @@ function buildArrowGrid() {
   );
 }
 
+// Each slot's words in the language: all of them, or in the card creator those its card type prints
+function slotWordsFor(base, lang) {
+  return TYPE_SLOTS.map(({ words, prints }) =>
+    (custom ? words.filter((word) => prints(word, base)) : words).map((word) => translateSubtype(word, lang))
+  );
+}
+
 /**
  * Fills the type slots with the language's words: Type suggestions, then each slot's options.
+ * A slot with no word for the card creator's card type is left out.
  */
-function buildTypeSlots(lang) {
+function buildTypeSlots(base, lang) {
   const races = Object.keys(MONSTER_RACES).map((race) => new Option(translateRace(race, lang)));
   dom.typeRaces.replaceChildren(...races);
-  TYPE_SLOTS.forEach((slot, i) => {
+  slotWordsFor(base, lang).forEach((words, i) => {
+    const { label } = TYPE_SLOTS[i];
     const select = dom.typeSlots[i];
-    const words = slot.words.map((word) => translateSubtype(word, lang));
     select.replaceChildren(new Option(''), ...words.map((word) => new Option(word)));
-    select.previousElementSibling.textContent = slot.label ? t(lang, slot.label) : words.join(' / ');
+    select.previousElementSibling.textContent = label ? t(lang, label) : words.join(' / ');
+    select.parentElement.hidden = words.length === 0;
   });
 }
 
@@ -391,43 +416,56 @@ function slotOption(select, part) {
   return [...select.options].find((o) => o.value && o.value.toLowerCase() === word);
 }
 
+/**
+ * Splits a type line into its Type and each slot's word as written, given the words each slot
+ * offers. The first part is the Type unless it is a slot's word; each later part must be a word
+ * of a slot after the previous part's (ignoring case). Null for a line that does not fit.
+ */
+function splitTypeLine(line, slotWords) {
+  const inner = line.trim().replace(/^\[/, '').replace(/\]$/, '').trim();
+  const parts = inner ? inner.split('/').map((p) => p.trim()) : [];
+  const split = { race: '', words: slotWords.map(() => '') };
+  let next = 0;
+  for (const [i, part] of parts.entries()) {
+    const word = part.toLowerCase();
+    const slot = slotWords.findIndex((words, s) => s >= next && words.some((w) => w.toLowerCase() === word));
+    if (slot >= 0) {
+      split.words[slot] = part;
+      next = slot + 1;
+    } else if (i === 0 && part) {
+      split.race = part;
+    } else {
+      return null;
+    }
+  }
+  return split;
+}
+
+// A type line from its parts, bracketed and joined like a generated one; empty parts are left out
+function joinTypeLine(parts) {
+  const filled = parts.filter(Boolean);
+  return filled.length > 0 ? `[${filled.join(' / ')}]` : '';
+}
+
 // Each slot's word as the type line text writes it (set by fillTypeSlots and composeTypeLine)
 const typedSlotWords = [];
 
 /**
- * Sets the slots from the type line text, which it never changes. The first part is the Type
- * unless it is a slot's word; each later part must be a word of a slot after the previous
- * part's. A line that does not fit is custom: the slots are emptied and turned off. Each
- * slot remembers its word as written, so picking another slot keeps the typed spelling.
+ * Sets the slots from the type line text, which it never changes. A line that does not fit the
+ * slots is custom: the slots are emptied and turned off. Each slot remembers its word as
+ * written, so picking another slot keeps the typed spelling.
  */
 function fillTypeSlots() {
-  const inner = dom.typeLine.value.trim().replace(/^\[/, '').replace(/\]$/, '').trim();
-  const parts = inner ? inner.split('/').map((p) => p.trim()) : [];
-  let race = '';
-  const words = dom.typeSlots.map(() => '');
-  const typed = dom.typeSlots.map(() => '');
-  let next = 0;
-  let fits = true;
-  for (const [i, part] of parts.entries()) {
-    const slot = dom.typeSlots.findIndex((select, s) => s >= next && slotOption(select, part));
-    if (slot >= 0) {
-      words[slot] = slotOption(dom.typeSlots[slot], part).value;
-      typed[slot] = part;
-      next = slot + 1;
-    } else if (i === 0 && part) {
-      race = part;
-    } else {
-      fits = false;
-      break;
-    }
-  }
-  dom.typeRace.value = fits ? race : '';
+  const slotWords = dom.typeSlots.map((select) => [...select.options].map((o) => o.value).filter(Boolean));
+  const split = splitTypeLine(dom.typeLine.value, slotWords);
+  dom.typeRace.value = split?.race ?? '';
   dom.typeSlots.forEach((select, s) => {
-    select.value = fits ? words[s] : '';
-    typedSlotWords[s] = fits ? typed[s] : '';
+    const typed = split?.words[s] ?? '';
+    select.value = typed ? slotOption(select, typed).value : '';
+    typedSlotWords[s] = typed;
   });
-  for (const el of [dom.typeRace, ...dom.typeSlots]) el.disabled = !fits;
-  dom.typeCustom.hidden = fits;
+  for (const el of [dom.typeRace, ...dom.typeSlots]) el.disabled = !split;
+  dom.typeCustom.hidden = Boolean(split);
 }
 
 // A slot's word for the type line: as typed while the slot still holds it, else as picked
@@ -444,8 +482,7 @@ function composeTypeLine() {
   words.forEach((word, s) => {
     typedSlotWords[s] = word;
   });
-  const parts = [dom.typeRace.value.trim(), ...words].filter(Boolean);
-  dom.typeLine.value = parts.length > 0 ? `[${parts.join(' / ')}]` : '';
+  dom.typeLine.value = joinTypeLine([dom.typeRace.value.trim(), ...words]);
 }
 
 /**
@@ -486,7 +523,7 @@ export function buildPicker(container, name, options) {
 
 function buildPickersFor(base, lang) {
   if (isMonster(base)) {
-    buildTypeSlots(lang);
+    buildTypeSlots(base, lang);
     const attrs = [...MONSTER_ATTRIBUTES];
     const current = modelValue(base, 'attribute');
     if (current && !attrs.includes(current)) attrs.push(current);
@@ -645,27 +682,72 @@ function buildCardTypeSelect(lang) {
 }
 
 /**
+ * The type line an edited monster line gets when a custom card switches from type `from` (the
+ * one the line was made on) to `to`. A part the user left at the default of `from` takes the
+ * default of `to`. Any other part keeps what the user made of it: the Type always, and a slot's
+ * word, or its emptied slot, where `to` offers it. A word that stays keeps its spelling. A line
+ * that does not fit the slots, or that the switch leaves as it was, is kept as written.
+ */
+function switchTypeLine(line, from, to) {
+  const lang = host.getLang();
+  const fromWords = slotWordsFor(from, lang);
+  const toWords = slotWordsFor(to, lang);
+  const edited = splitTypeLine(line, fromWords);
+  if (!edited) return line;
+  const before = splitTypeLine(from.typeLine, fromWords);
+  const after = splitTypeLine(to.typeLine, toWords);
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const keeps = (word, s) =>
+    same(word, after.words[s]) ||
+    (!same(word, before.words[s]) && (!word || toWords[s].some((w) => same(w, word))));
+  const parts = [
+    edited.race === before.race ? after.race : edited.race,
+    ...edited.words.map((word, s) => (keeps(word, s) ? word : after.words[s])),
+  ];
+  const editedParts = [edited.race, ...edited.words];
+  return parts.every((part, i) => part === editedParts[i]) ? line : joinTypeLine(parts);
+}
+
+/**
+ * The type line a custom card switching to type `to` gets from `line`, made on `type`. A line
+ * left at that type's default, or made for another card category, takes the default of `to`; a
+ * monster line keeps the user's changes (see switchTypeLine), and any other is kept as written.
+ */
+function carryTypeLine({ line, type }, to) {
+  const from = custom.bases[type];
+  if (sameValue(line, from.typeLine) || from.cardCategory !== to.cardCategory) return to.typeLine;
+  return isMonster(to) ? switchTypeLine(line, from, to) : line;
+}
+
+/**
  * Switches a custom card to another type. A field the new type prints keeps its value when that
- * value differs from the default of the type that last showed the field (for the type line, only
- * when that type has the same card category), clamped the way the form clamps it; otherwise it
- * takes the new type's default. Fields it does not print keep their values while the dialog is
- * open. The values Reset puts back change by the same rule.
+ * value differs from the default of the type that last showed the field, clamped the way the
+ * form clamps it; otherwise it takes the new type's default. The type line is built from the
+ * line as the user last left it and the type it was on (see carryTypeLine), never from what an
+ * earlier switch made of it. Fields the new type does not print keep their values while the
+ * dialog is open. The values Reset puts back change by the same rules, from the saved type line.
  */
 function switchCustomType(type) {
   const from = dialogBase();
   const to = custom.bases[type];
-  Object.assign(custom.values, readForm(from));
+  const shown = readForm(from);
+  if ('typeLine' in shown && !sameValue(shown.typeLine, custom.values.typeLine)) {
+    custom.userTypeLine = { line: shown.typeLine, type: custom.type };
+  }
+  Object.assign(custom.values, shown);
   for (const field of FIELDS) {
     if (field.applies(from)) custom.lastShown[field.id] = custom.type;
   }
-  const carryOver = (values) => {
+  const carryOver = (values, typeLine) => {
     const next = { ...values };
     for (const field of FIELDS) {
       if (!field.applies(to)) continue;
+      if (field.id === 'typeLine') {
+        next.typeLine = carryTypeLine(typeLine, to);
+        continue;
+      }
       const shownBy = custom.bases[custom.lastShown[field.id]];
-      const keeps =
-        field.keys.some((k) => !sameValue(modelValue(values, k), modelValue(shownBy, k))) &&
-        (field.id !== 'typeLine' || shownBy.cardCategory === to.cardCategory);
+      const keeps = field.keys.some((k) => !sameValue(modelValue(values, k), modelValue(shownBy, k)));
       Object.assign(next, fieldValues(keeps ? values : to, field));
     }
     // Written into the form and read back, so they come out clamped
@@ -675,8 +757,8 @@ function switchCustomType(type) {
 
   custom.type = type;
   showFieldsFor(to, host.getLang());
-  custom.untouched = carryOver(custom.untouched);
-  custom.values = carryOver(custom.values);
+  custom.untouched = carryOver(custom.untouched, custom.savedTypeLine);
+  custom.values = carryOver(custom.values, custom.userTypeLine);
   writeForm(to, custom.values);
   refreshEditState();
 }
@@ -709,6 +791,8 @@ export async function openCardEditDialog(item, isNew = false) {
       type,
       bases,
       lastShown: Object.fromEntries(FIELDS.map((field) => [field.id, type])),
+      savedTypeLine: { line: current.typeLine, type },
+      userTypeLine: { line: current.typeLine, type },
       values: { ...current },
       untouched: { ...current },
       art: item.customArtUrl,
