@@ -47,6 +47,7 @@ A differenza della maggior parte dei generatori bloccati sul solo inglese, **YGO
 - **🎨 Motore Canvas a 5 Layer (`813 × 1185 px`):** testo effetto giustificato con auto-scaling progressivo, controlli per singola carta (`−`/`+`, cambio artwork `‹ 1/N ›`, upload artwork locale) e watermark personalizzabile.
 - **🔖 Codice Set distintivo (`GPRX-IT001`, `GPRX-EN001`, ...):** numerazione incrementale per carta unica salvata in `localStorage` / `catalog.json` con sync opzionale su Google Sheets.
 - **🖨️ Export PDF pronto per la stampa (`jsPDF`):** griglia centrata con tutte le carte che entrano nel foglio (da **A5** ad **A2**, **Letter**, **Legal**, **Tabloid**), carte da `59 × 86 mm`, crocini di taglio, fronti PNG lossless e retro duplex **specchiato orizzontalmente**.
+- **✂️ Siser Print & Cut (sperimentale):** segni di registro Siser opzionali nel PDF e un file di taglio SVG con i contorni delle carte, per tagliare il foglio stampato con Leonardo Design Studio (vedi sotto).
 
 ---
 
@@ -91,6 +92,22 @@ chmod +x start-local.sh
 ./start-local.sh
 ```
 *(Al primo avvio crea automaticamente `.venv`, installa le dipendenze e apre il browser).*
+
+---
+
+## ✂️ Siser Print & Cut (Sperimentale)
+
+Stampa il PDF con la tua stampante, poi taglia le carte con un plotter Siser in **Leonardo Design Studio (LDS)**. Il PDF riporta una copia dei *Page Marks* di LDS per la fotocamera del plotter, e il file di taglio contiene i contorni delle carte nella loro posizione sul foglio.
+
+1. Attiva **Segni di registro Siser Print & Cut**, lascia attivo il **Bleed tipografico** e uno **Spazio tra carte** di almeno 1 mm. Scarica il PDF e il file di taglio senza cambiare impostazioni nel frattempo.
+2. Stampa il PDF a dimensioni reali (100%), con la stampa senza bordi disattivata.
+3. In LDS crea una pagina dello stesso formato e attiva **Print and Cut Job** con **Page Marks**.
+4. Importa il file di taglio come **Artwork Only** (*Editable Artwork* nel manuale di LDS 1.1.8), non come Print and Cut né come Cut only.
+5. Posiziona l'importazione a X 0, Y 0, oppure centrala sulla pagina. Elimina il contorno della pagina e imposta i contorni delle carte su **Cut**.
+6. Carica il foglio stampato e taglia. Lo stesso lavoro vale per ogni foglio del PDF.
+7. Prova prima su carta comune. Se i tagli sono spostati, esegui la calibrazione del plotter.
+
+> *Questa procedura è sperimentale e non è supportata da Siser. Le misure dei segni vengono dal progetto [MTGProxyPrinter-Siser](https://github.com/bigntazt/MTGProxyPrinter-Siser/blob/siser-dev/doc/architecture/siser-page-marks.md) di bigntazt, i cui fogli con questi segni sono stati tagliati come un foglio stampato da LDS su Letter (Siser Juliet, LDS 1.1.31); anche un foglio A4 con la grafica in orizzontale è stato tagliato in modo pulito. Gli altri formati, l'A4 verticale e il Siser Romeo non sono stati provati. Il Juliet legge i segni su una larghezza massima di 282 mm, quindi i fogli A3 e A2 non sono adatti.*
 
 ---
 

@@ -56,6 +56,7 @@ Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** 
 - **🖨️ Print-Ready PDF Export (`jsPDF`):**
   - Centered grid with as many cards as fit on the sheet (**A5** to **A2**, **Letter**, **Legal**, **Tabloid**), exact `59 × 86 mm` card proportions, configurable scale & gap, corner crop marks, and lossless PNG fronts.
   - **Mirrored Duplex Backs:** classic-style or custom back with horizontally mirrored columns (first ↔ last) for clean double-sided printing.
+- **✂️ Siser Print & Cut (Experimental):** optional Siser registration marks in the PDF and an SVG cut file of the card outlines, to cut the printed sheet with Leonardo Design Studio (see below).
 
 ---
 
@@ -100,6 +101,22 @@ chmod +x start-local.sh
 ./start-local.sh
 ```
 *(Automatically sets up `.venv`, installs dependencies on first launch, and opens the app in your browser).*
+
+---
+
+## ✂️ Siser Print & Cut (Experimental)
+
+Print the PDF on your own printer, then cut the cards with a Siser cutter in **Leonardo Design Studio (LDS)**. The PDF carries copies of LDS's *Page Marks* for the cutter's camera, and the cut file holds the card outlines at their place on the sheet.
+
+1. Turn on **Siser Print & Cut registration marks**, keep **Print bleed** on and a **Card gap** of at least 1 mm. Download the PDF and the cut file without changing any setting in between.
+2. Print the PDF at actual size (100%), with borderless printing off.
+3. In LDS, create a page of the same paper size and turn on **Print and Cut Job** with **Page Marks**.
+4. Import the cut file as **Artwork Only** (*Editable Artwork* in the LDS 1.1.8 manual), not as Print and Cut and not as Cut only.
+5. Place the import at X 0, Y 0, or centre it on the page. Delete the page outline and set the card outlines to **Cut**.
+6. Load the printed sheet and cut. The same job serves every sheet of the PDF.
+7. Test on plain paper first. If the cuts are offset, run the cutter's calibration.
+
+> *This workflow is experimental and is not supported by Siser. The mark measurements come from the [MTGProxyPrinter-Siser](https://github.com/bigntazt/MTGProxyPrinter-Siser/blob/siser-dev/doc/architecture/siser-page-marks.md) project by bigntazt, whose sheets with these marks cut the same as an LDS-printed sheet on Letter (Siser Juliet, LDS 1.1.31); an A4 sheet with landscape artwork also cut cleanly. Other sizes, portrait A4 and the Siser Romeo are untested. The Juliet reads marks across at most 282 mm, so A3 and A2 sheets do not fit.*
 
 ---
 

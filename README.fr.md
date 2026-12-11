@@ -44,6 +44,7 @@
 - **🎨 Moteur Canvas 5 couches (`813 × 1185 px`) :** texte justifié avec mise à l'échelle automatique, gestion des quantités, artworks alternatifs/personnalisés et filigrane proxy.
 - **🔖 Code de Set (`GPRX-FR001`, ...)** avec registre JSON persistant et synchronisation Google Sheets optionnelle.
 - **🖨️ Export PDF (`jsPDF`) :** grille centrée avec autant de cartes que la feuille en contient (**A5** à **A2**, **Letter**, **Legal**, **Tabloid**), traits de coupe et dos **recto/verso en miroir**.
+- **✂️ Siser Print & Cut (expérimental) :** marques de repérage Siser en option dans le PDF et fichier de découpe SVG avec les contours des cartes, pour découper la feuille imprimée avec Leonardo Design Studio (étapes dans le [README anglais](./README.en.md)).
 
 ---
 
