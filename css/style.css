@@ -53,6 +53,15 @@
   --danger: #ef4444;
   --success: #22c55e;
   --warn: #f59e0b;
+  --on-primary: #fff;
+  --on-accent: #111827;
+  --link-hover: #60a5fa;
+  --bg-button: #2a3040;
+  --bg-button-hover: #363d52;
+  --bg-mini: #272c3b;
+  --border-hover: #3f4862;
+  --border-hover-strong: #4a5370;
+  --arrow-off: #48506a;
   --radius: 10px;
 }
 
@@ -232,7 +241,7 @@ select:focus {
 .dropzone:hover,
 .dropzone.dragover {
   border-color: var(--primary);
-  background: rgba(59, 130, 246, 0.08);
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
   color: var(--text-main);
 }
 
@@ -266,7 +275,7 @@ select:focus {
 .btn-primary {
   flex: 1;
   background: var(--primary);
-  color: #fff;
+  color: var(--on-primary);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -274,17 +283,17 @@ select:focus {
 }
 
 .btn-secondary {
-  background: #2a3040;
+  background: var(--bg-button);
   color: var(--text-main);
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background: #363d52;
+  background: var(--bg-button-hover);
 }
 
 .btn-accent {
   background: var(--accent);
-  color: #111827;
+  color: var(--on-accent);
 }
 
 .btn-accent:hover:not(:disabled) {
@@ -388,7 +397,7 @@ select:focus {
 .toolbar-link:hover {
   color: var(--text-main);
   border-color: var(--primary);
-  background: rgba(59, 130, 246, 0.1);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
 
 .toolbar-link-download {
@@ -407,7 +416,7 @@ select:focus {
 }
 
 .toolbar-link-bug:hover {
-  border-color: var(--accent);
+  border-color: var(--warn);
   background: rgba(245, 158, 11, 0.1);
 }
 
@@ -524,7 +533,7 @@ select:focus {
 }
 
 .btn-mini {
-  background: #272c3b;
+  background: var(--bg-mini);
   color: var(--text-main);
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -540,7 +549,7 @@ select:focus {
 }
 
 .btn-mini:hover {
-  background: #363d52;
+  background: var(--bg-button-hover);
 }
 
 .btn-remove:hover {
@@ -562,7 +571,7 @@ select:focus {
 
 .btn-errata.is-on {
   background: rgba(212, 162, 62, 0.2);
-  border-color: var(--accent, #d4a23e);
+  border-color: var(--warn);
   color: #f3c86a;
 }
 
@@ -576,7 +585,7 @@ select:focus {
 
 /* Edit button glows when the card has custom text */
 .btn-edit-text.is-on {
-  background: rgba(59, 130, 246, 0.22);
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
   border-color: var(--primary);
 }
 
@@ -743,12 +752,12 @@ select:focus {
 }
 
 .edit-chip:hover {
-  border-color: #3f4862;
+  border-color: var(--border-hover);
 }
 
 .edit-chip:has(input:checked) {
   border-color: var(--primary);
-  background: rgba(59, 130, 246, 0.18);
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
 }
 
 .edit-chip:has(input:focus-visible) {
@@ -857,7 +866,7 @@ select:focus {
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg-input);
-  color: #48506a;
+  color: var(--arrow-off);
   cursor: pointer;
 }
 
@@ -869,7 +878,7 @@ select:focus {
 }
 
 .link-arrow:hover {
-  border-color: #4a5370;
+  border-color: var(--border-hover-strong);
 }
 
 .link-arrow.is-on {
@@ -972,7 +981,7 @@ select:focus {
 }
 
 .link-btn:hover {
-  color: #60a5fa;
+  color: var(--link-hover);
 }
 
 .modal {
