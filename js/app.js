@@ -229,8 +229,9 @@ async function renderDeckItem(item) {
   }
   // Keep the generated model so the edit dialog can diff against it and restore it
   item.baseModel = { ...model };
-  applyCardEdits(model, state.textOverrides.get(String(item.cardJson.id)), state.lang);
-  applyCardText(model, state.cardText);
+  const edits = state.textOverrides.get(String(item.cardJson.id));
+  applyCardEdits(model, edits, state.lang);
+  applyCardText(model, state.cardText, edits);
   item.model = model;
   syncCardActionButtons(item);
   if (item.canvas) {

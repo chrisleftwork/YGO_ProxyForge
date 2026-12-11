@@ -654,6 +654,80 @@
               <input id="card-edit-def" type="text" />
             </div>
           </div>
+
+          <!-- Texts chosen in the sidebar: "As in the sidebar", or the card's own choice; the text
+               box shows for Custom text -->
+          <div class="edit-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="edition">
+              <div class="edit-field-head">
+                <label id="card-edit-edition-label" for="card-edit-edition"
+                  data-i18n="editionLabel">Edition</label>
+                <button type="button" class="btn-field-reset" data-reset-field="edition"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <select id="card-edit-edition">
+                <option value="" data-i18n="editAsInSidebar">As in the sidebar</option>
+                <option value="none" data-i18n="editionNone">None</option>
+                <option value="1st Edition">1st Edition</option>
+                <option value="LIMITED EDITION">LIMITED EDITION</option>
+                <option value="SPEED DUEL">SPEED DUEL</option>
+                <option value="DUEL TERMINAL">DUEL TERMINAL</option>
+                <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+              </select>
+              <input id="card-edit-edition-custom" type="text"
+                aria-labelledby="card-edit-edition-label" hidden />
+            </div>
+            <div class="form-group edit-field" data-edit-field="setCode">
+              <div class="edit-field-head">
+                <label id="card-edit-set-code-label" for="card-edit-set-code"
+                  data-i18n="setCodeLabel">Set code</label>
+                <button type="button" class="btn-field-reset" data-reset-field="setCode"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <select id="card-edit-set-code">
+                <option value="" data-i18n="editAsInSidebar">As in the sidebar</option>
+                <option value="original" data-i18n="cardTextOriginal">Original</option>
+                <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+                <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+              </select>
+              <input id="card-edit-set-code-custom" type="text"
+                aria-labelledby="card-edit-set-code-label" hidden />
+            </div>
+          </div>
+
+          <div class="edit-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="passcode">
+              <div class="edit-field-head">
+                <label id="card-edit-passcode-label" for="card-edit-passcode"
+                  data-i18n="passcodeLabel">Passcode</label>
+                <button type="button" class="btn-field-reset" data-reset-field="passcode"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <select id="card-edit-passcode">
+                <option value="" data-i18n="editAsInSidebar">As in the sidebar</option>
+                <option value="original" data-i18n="cardTextOriginal">Original</option>
+                <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+                <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+              </select>
+              <input id="card-edit-passcode-custom" type="text"
+                aria-labelledby="card-edit-passcode-label" hidden />
+            </div>
+            <div class="form-group edit-field" data-edit-field="watermarkText">
+              <div class="edit-field-head">
+                <label id="card-edit-watermark-label" for="card-edit-watermark"
+                  data-i18n="watermarkTextLabel">Watermark text</label>
+                <button type="button" class="btn-field-reset" data-reset-field="watermarkText"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <select id="card-edit-watermark">
+                <option value="" data-i18n="editAsInSidebar">As in the sidebar</option>
+                <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+                <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+              </select>
+              <input id="card-edit-watermark-custom" type="text"
+                aria-labelledby="card-edit-watermark-label" hidden />
+            </div>
+          </div>
         </div>
       </div>
 

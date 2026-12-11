@@ -1,6 +1,7 @@
 /**
  * Card edit dialog (✎ on each card) with a live preview: text, ATK/DEF, Attribute, Level/Rank,
- * Pendulum Scales, Link Arrows and Link Rating, and the Spell/Trap icon.
+ * Pendulum Scales, Link Arrows and Link Rating, the Spell/Trap icon, and the card's own choice of
+ * the edition, set code, passcode and watermark text the sidebar sets for every card.
  *
  * Edits are stored per card ID as only the model fields that differ from the generated model.
  * They apply to every copy of the card: the preview grid, the browser PDF and the server PDF
@@ -130,6 +131,29 @@ function setPickerValue(container, value) {
   for (const input of container.querySelectorAll('input')) {
     input.checked = input.value === value;
   }
+}
+
+/**
+ * The field of a text chosen in the sidebar (see applyCardText): "As in the sidebar" stores
+ * nothing; any other choice is the card's own, with its text for Custom text.
+ */
+function cardTextField(key, applies) {
+  const choiceKey = `${key}Choice`;
+  const customKey = `${key}Custom`;
+  return {
+    id: key,
+    keys: [choiceKey, customKey],
+    applies,
+    read: () => {
+      const choice = dom[choiceKey].value;
+      return { [choiceKey]: choice, [customKey]: choice === 'custom' ? dom[customKey].value : '' };
+    },
+    write: (v) => {
+      dom[choiceKey].value = v[choiceKey] ?? '';
+      dom[customKey].value = v[customKey] ?? '';
+      syncCardTextCustom(key);
+    },
+  };
 }
 
 /**
@@ -266,6 +290,11 @@ const FIELDS = [
       dom.def.value = v.def ?? '';
     },
   },
+  cardTextField('edition', () => true),
+  cardTextField('setCode', () => true),
+  // Skill cards print no passcode
+  cardTextField('passcode', (b) => b.cardCategory !== 'skill'),
+  cardTextField('watermarkText', () => true),
 ];
 
 /**
@@ -281,19 +310,22 @@ export function applyCardEdits(model, edits, lang) {
 
 // Model keys of the texts beside the card text box that are chosen rather than typed. The choice
 // for a key is stored as `<key>Choice`, and the text of a Custom choice as `<key>Custom`.
-const CARD_TEXT_KEYS = ['edition', 'setCode', 'passcode'];
+const CARD_TEXT_KEYS = ['edition', 'setCode', 'passcode', 'watermarkText'];
 
 /**
- * Sets the edition, set code and passcode a model prints from the choices for them: Original
- * keeps the model's own, None and Hidden print nothing, Custom prints its text, and any other
- * choice (a standard edition) prints itself.
+ * Sets the edition, set code, passcode and watermark text a model prints from the choices for
+ * them: the sidebar's, with the card's own (in its edits) laid over them. Original keeps the
+ * model's own, None and Hidden print nothing, Custom prints its text, and any other choice (a
+ * standard edition) prints itself. Without a choice (the sidebar has none for the watermark) the
+ * model keeps its own; a model without watermarkText prints the global watermark text.
  */
-export function applyCardText(model, choices) {
+export function applyCardText(model, sidebar, edits = {}) {
   for (const key of CARD_TEXT_KEYS) {
+    const choices = edits[`${key}Choice`] ? edits : sidebar;
     const choice = choices[`${key}Choice`];
-    if (choice === 'original') continue;
+    if (!choice || choice === 'original') continue;
     model[key] =
-      choice === 'custom' ? choices[`${key}Custom`] : choice === 'none' || choice === 'hidden' ? '' : choice;
+      choice === 'custom' ? (choices[`${key}Custom`] ?? '') : choice === 'none' || choice === 'hidden' ? '' : choice;
   }
   return model;
 }
@@ -356,6 +388,11 @@ function syncScaleSplit() {
   const split = dom.scaleSplit.checked;
   dom.scaleBothRow.hidden = split;
   dom.scaleSidesRow.hidden = !split;
+}
+
+// A text box for Custom text shows only while Custom text is chosen
+function syncCardTextCustom(key) {
+  dom[`${key}Custom`].hidden = dom[`${key}Choice`].value !== 'custom';
 }
 
 function syncArrowButtons() {
@@ -611,8 +648,9 @@ async function drawPreview() {
       if (!item) break;
       const base = dialogBase();
       const lang = host.getLang();
-      const model = applyCardEdits({ ...base }, collectEdits(base, readForm(base)), lang);
-      applyCardText(model, host.getCardText());
+      const edits = collectEdits(base, readForm(base));
+      const model = applyCardEdits({ ...base }, edits, lang);
+      applyCardText(model, host.getCardText(), edits);
       // A custom card type's defaults have the blank artwork; the card's own, or a photo picked
       // here, goes on top
       if (custom?.art) {
@@ -657,6 +695,8 @@ function showFieldsFor(base, lang) {
     const el = fieldEl(field.id);
     if (el) el.hidden = !field.applies(base);
   }
+  // A card's watermark text stays while the watermark is off, so Save keeps it
+  fieldEl('watermarkText').hidden = host.getWatermark().mode === 'none';
   // A row of fields disappears when none of its fields apply
   for (const row of dom.form.querySelectorAll('[data-edit-row]')) {
     row.hidden = [...row.querySelectorAll('[data-edit-field]')].every((el) => el.hidden);
@@ -941,6 +981,14 @@ export function initCardEditDialog(options) {
   dom.desc = $('card-edit-desc');
   dom.atk = $('card-edit-atk');
   dom.def = $('card-edit-def');
+  dom.editionChoice = $('card-edit-edition');
+  dom.editionCustom = $('card-edit-edition-custom');
+  dom.setCodeChoice = $('card-edit-set-code');
+  dom.setCodeCustom = $('card-edit-set-code-custom');
+  dom.passcodeChoice = $('card-edit-passcode');
+  dom.passcodeCustom = $('card-edit-passcode-custom');
+  dom.watermarkTextChoice = $('card-edit-watermark');
+  dom.watermarkTextCustom = $('card-edit-watermark-custom');
 
   buildArrowGrid();
 
@@ -977,6 +1025,10 @@ export function initCardEditDialog(options) {
     }
     refreshEditState();
   });
+
+  for (const key of CARD_TEXT_KEYS) {
+    dom[`${key}Choice`].addEventListener('change', () => syncCardTextCustom(key));
+  }
 
   dom.scaleSplit.addEventListener('change', () => {
     // Splitting starts both sides from the shared value; joining keeps the left one
