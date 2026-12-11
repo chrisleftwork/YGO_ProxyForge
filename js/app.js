@@ -17,6 +17,7 @@ import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js'
 const state = {
   lang: 'en',
   useEdisonErrata: true,
+  useMagicWording: false,
   watermark: {
     mode: 'bottom',
     text: 'PROXY - NOT FOR TOURNAMENT USE',
@@ -51,6 +52,7 @@ function cacheDom() {
   dom.loadDeckBtn = document.getElementById('load-deck-btn');
   dom.clearDeckBtn = document.getElementById('clear-deck-btn');
   dom.edisonErrataToggle = document.getElementById('edison-errata-toggle');
+  dom.magicWordingToggle = document.getElementById('magic-wording-toggle');
   dom.openErrataModalBtn = document.getElementById('open-errata-modal-btn');
   dom.errataModal = document.getElementById('errata-modal');
   dom.errataForm = document.getElementById('errata-form');
@@ -159,7 +161,8 @@ async function renderDeckItem(item) {
     item.cardJson,
     state.lang,
     item.artIndex,
-    effectiveErrata
+    effectiveErrata,
+    state.useMagicWording
   );
   if (item.customArtUrl) {
     model.artworkUrl = item.customArtUrl;
@@ -449,6 +452,13 @@ function bindEvents() {
     for (const item of state.deck) {
       item.useEdisonErrata = null;
     }
+    if (state.deck.length > 0) {
+      await rerenderAllCards();
+    }
+  });
+
+  dom.magicWordingToggle.addEventListener('change', async (e) => {
+    state.useMagicWording = e.target.checked;
     if (state.deck.length > 0) {
       await rerenderAllCards();
     }

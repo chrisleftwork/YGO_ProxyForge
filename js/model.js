@@ -173,9 +173,18 @@ function formatStat(val) {
  * @param {string} lang
  * @param {number} [artIndex=0]
  * @param {boolean} [useEdisonErrata=true]
+ * @param {boolean} [useMagicWording=false] English Spell cards say "Magic" (older card wording)
  * @returns {object} CardRenderModel
  */
-export function mapYgoProToRenderModel(cardJson, lang, artIndex = 0, useEdisonErrata = true) {
+export function mapYgoProToRenderModel(
+  cardJson,
+  lang,
+  artIndex = 0,
+  useEdisonErrata = true,
+  useMagicWording = false
+) {
+  // "Magic" wording only changes English text; other languages already use their own word for Magic
+  const magicWording = useMagicWording && lang === 'en';
   const frameType = resolveFrameType(cardJson);
   const cardCategory =
     frameType === 'spell' || frameType === 'trap' || frameType === 'skill' ? frameType : 'monster';
@@ -206,7 +215,10 @@ export function mapYgoProToRenderModel(cardJson, lang, artIndex = 0, useEdisonEr
     const character = cardJson.race ? `${cardJson.race} / ` : '';
     typeLine = `[${character}${translateSubtype('Skill', lang)}]`;
   } else {
-    typeLine = `[${getSpellTrapHeader(cardCategory, lang)}]`;
+    typeLine =
+      magicWording && cardCategory === 'spell'
+        ? '[Magic Card]'
+        : `[${getSpellTrapHeader(cardCategory, lang)}]`;
   }
 
   const spellTrapIcon =
@@ -236,7 +248,8 @@ export function mapYgoProToRenderModel(cardJson, lang, artIndex = 0, useEdisonEr
     cardCategory,
     frameType,
     attribute,
-    attributeLabel: translateAttribute(attribute, lang),
+    attributeLabel:
+      magicWording && attribute === 'SPELL' ? 'MAGIC' : translateAttribute(attribute, lang),
     // Level, or Rank for Xyz monsters (YGOPRODeck keeps Rank in `level`); Link monsters have none
     level: cardCategory === 'monster' && !isLink ? (cardJson.level ?? null) : null,
     levelStyle: isXyz ? 'rank' : 'level',
