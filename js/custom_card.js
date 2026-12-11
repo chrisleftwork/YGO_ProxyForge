@@ -2,10 +2,13 @@
  * Custom cards the user makes from a card type (no decklist entry, no API data). The card data
  * holds an id no real card has and the card type. A custom card is mapped from that type's
  * defaults, so the fields the user did not edit follow the language and the Spell wording; its
- * edits are stored like any card's, as the fields that differ from those defaults.
+ * edits are stored like any card's, as the fields that differ from those defaults. A custom card
+ * made from another card (⧉ on its tile) also holds that card's artworks, if it has any, and a
+ * copy of a real card holds that card's id as `sourceId`.
  */
 
 import { mapYgoProToRenderModel } from './model.js';
+import { assignSetCode } from './catalog.js';
 import { t, translateRace, translateSubtype, getSpellTrapHeader } from './i18n.js';
 import { NON_MONSTER_TOKEN_FIELDS, getBlankTokenArtworkUrl, getTokenName } from './blank_token.js';
 
@@ -111,30 +114,37 @@ export function createCustomCardJson(type, uid) {
 
 /**
  * Maps a custom card to its type's default CardRenderModel. It goes through the regular mapper
- * (with no id, so it gets no passcode, set code, errata or Token stats), then the parts its type
- * prints differently, its own id and the blank Token artwork.
+ * (with no id, so it gets no set code, errata or Token stats), then the parts its type prints
+ * differently and its own id. A card with artworks shows the one at artIndex and prints its
+ * passcode, as a real card does, and a copy of a real card prints that card's set code; any other
+ * gets the blank Token artwork and prints neither.
  */
 export async function mapCustomCardToRenderModel(
   cardJson,
   lang,
   useMagicWording = false,
-  showNormal = false
+  showNormal = false,
+  artIndex = 0
 ) {
   const { card, model: printed } = CUSTOM_CARD_TYPES[cardJson.customCard];
   const model = mapYgoProToRenderModel(
-    { ...DEFAULT_CARD, ...card },
+    { ...DEFAULT_CARD, ...card, card_images: cardJson.card_images },
     lang,
-    0,
+    artIndex,
     false,
     useMagicWording,
     showNormal
   );
   Object.assign(model, typeof printed === 'function' ? printed(lang) : printed, {
     id: cardJson.id,
-    passcode: '',
-    setCode: '',
-    artworkUrl: await getBlankTokenArtworkUrl(),
-    artworkFallbackUrl: '',
+    setCode: cardJson.sourceId ? assignSetCode({ id: cardJson.sourceId }, lang) : '',
   });
+  if (!cardJson.card_images) {
+    Object.assign(model, {
+      passcode: '',
+      artworkUrl: await getBlankTokenArtworkUrl(),
+      artworkFallbackUrl: '',
+    });
+  }
   return model;
 }

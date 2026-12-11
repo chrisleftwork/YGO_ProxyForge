@@ -76,18 +76,19 @@ const isSpellTrap = (b) => b.cardCategory === 'spell' || b.cardCategory === 'tra
 const maxLevel = (b) => (b.levelStyle === 'rank' ? MAX_RANK : MAX_LEVEL);
 
 // { overrides: Map<cardId, object>, getLang(), getWatermark(), getCardText(), getMagicWording(),
-//   getShowNormal(), onChange(cardId), onCreate(item) }
+//   getShowNormal(), onChange(cardId) }
 let host = null;
 const dom = {};
 let editingItem = null;
 let formArrows = new Set();
-// Card creator mode, for a custom card (null otherwise): { isNew, type, bases (the default model
-// of every type), lastShown (field id -> the type that last showed it), savedTypeLine and
-// userTypeLine (the type line as saved and as the user last left it, each { line, type } with
-// the type it was made on), values (every field's value, hidden ones included), untouched (what
-// the fields would hold had the user not touched them since the dialog opened: their Reset
-// values), art (the artwork Save gives the card: its custom art, a photo picked here, or null
-// for the blank one) }
+// Card creator mode, for a custom card (null otherwise): { onCreate (what Save hands a card that
+// is not in the deck yet to), type, bases (the default model of every type), lastShown (field
+// id -> the type that last showed it), savedTypeLine and userTypeLine (the type line as saved
+// and as the user last left it, each { line, type } with the type it was made on), values (every
+// field's value, hidden ones included), untouched (what the fields would hold had the user not
+// touched them since the dialog opened: their Reset values), art (the artwork Save gives the
+// card: its custom art, a photo picked here, or null for the blank one or the artwork its card
+// data holds) }
 let custom = null;
 
 /**
@@ -824,10 +825,12 @@ function switchCustomType(type) {
 }
 
 /**
- * Opens the dialog for a deck item, showing only the fields its card prints. A custom card opens
- * in the card creator's mode; `isNew` marks one that is not in the deck yet (Save adds it).
+ * Opens the dialog for a deck item, showing only the fields its card prints, filled from the
+ * item's model. A custom card opens in the card creator's mode, from its type's defaults while it
+ * has no model. `create` is given for a custom card that is not in the deck yet: Save hands the
+ * card to `create.onCreate`, and `create.art` is a photo it starts with, as if picked here.
  */
-export async function openCardEditDialog(item, isNew = false) {
+export async function openCardEditDialog(item, create = null) {
   if (!dom.modal) return;
   const lang = host.getLang();
   let base = baseOf(item);
@@ -841,13 +844,16 @@ export async function openCardEditDialog(item, isNew = false) {
         cardJson,
         lang,
         host.getMagicWording(),
-        host.getShowNormal()
+        host.getShowNormal(),
+        item.artIndex
       );
     }
     base = bases[type];
-    current = isNew ? base : item.model;
+    current = item.model || base;
+    // Opened again before the last open showed (a quick double click): drop that one's photo
+    if (custom?.art && custom.art !== editingItem?.customArtUrl) URL.revokeObjectURL(custom.art);
     custom = {
-      isNew,
+      onCreate: create?.onCreate,
       type,
       bases,
       lastShown: Object.fromEntries(FIELDS.map((field) => [field.id, type])),
@@ -855,7 +861,7 @@ export async function openCardEditDialog(item, isNew = false) {
       userTypeLine: { line: current.typeLine, type },
       values: { ...current },
       untouched: { ...current },
-      art: item.customArtUrl,
+      art: create?.art ?? item.customArtUrl,
     };
     buildCardTypeSelect(lang);
     dom.cardType.value = type === 'legendary-stats' ? 'legendary' : type;
@@ -905,7 +911,7 @@ async function saveEdits() {
   const base = dialogBase();
   const edits = collectEdits(base, readForm(base));
   const cardId = cardIdOf(item);
-  const isNew = custom?.isNew;
+  const onCreate = custom?.onCreate;
   if (custom) {
     item.cardJson = { ...item.cardJson, customCard: custom.type };
     if (custom.art !== item.customArtUrl) {
@@ -919,7 +925,7 @@ async function saveEdits() {
     host.overrides.delete(cardId);
   }
   closeDialog();
-  await (isNew ? host.onCreate(item) : host.onChange(cardId));
+  await (onCreate ? onCreate(item) : host.onChange(cardId));
 }
 
 async function resetAllEdits() {
@@ -935,8 +941,7 @@ async function resetAllEdits() {
  * Wires the dialog up once at startup.
  * @param {{ overrides: Map<string, object>, getLang: () => string, getWatermark: () => object,
  *   getCardText: () => object, getMagicWording: () => boolean, getShowNormal: () => boolean,
- *   onChange: (cardId: string) => Promise<void>,
- *   onCreate: (item: object) => Promise<void> }} options
+ *   onChange: (cardId: string) => Promise<void> }} options
  */
 export function initCardEditDialog(options) {
   host = options;

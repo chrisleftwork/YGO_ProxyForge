@@ -224,7 +224,8 @@ async function renderDeckItem(item) {
           item.cardJson,
           state.lang,
           state.useMagicWording,
-          state.showNormal
+          state.showNormal,
+          item.artIndex
         )
       : mapYgoProToRenderModel(
           item.cardJson,
@@ -295,12 +296,19 @@ async function handleRefetchTokenStats() {
 }
 
 /**
- * Adds a card made in the app to the end of the deck, drawing only its tile.
+ * Adds a card made in the app to the deck, drawing only its tile: right after `after` while that
+ * is in the deck, else at the end.
  */
-async function appendDeckItem(item) {
-  state.deck.push(item);
+async function appendDeckItem(item, after = null) {
+  const at = state.deck.indexOf(after);
   const cardEl = createCardElement(item);
-  dom.previewGrid.appendChild(cardEl);
+  if (at >= 0) {
+    state.deck.splice(at + 1, 0, item);
+    dom.previewGrid.querySelector(`[data-uid="${after.uid}"]`).after(cardEl);
+  } else {
+    state.deck.push(item);
+    dom.previewGrid.appendChild(cardEl);
+  }
   updateTotalBadge();
   await renderDeckItem(item);
   cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -340,7 +348,42 @@ function openCardCreator() {
     canvas: null,
     errataBtn: null,
   };
-  openCardEditDialog(item, true);
+  openCardEditDialog(item, { onCreate: appendDeckItem });
+}
+
+/**
+ * Opens the card creator on a copy of a deck item's card, of the same type, starting from the
+ * tile's model (its edits included) and showing the same artwork, from the card's own artworks or
+ * a copy of its photo. Its Save adds the custom card right after the item.
+ */
+async function openCustomCopy(source) {
+  const { cardJson } = source;
+  const model = { ...source.model };
+  // The form cannot hold "no Level": a monster without one starts at 0, which draws the same
+  const hasLevel = model.cardCategory === 'monster' && model.frameType !== 'link';
+  if (hasLevel && typeof model.level !== 'number') model.level = 0;
+  const uid = uidCounter++;
+  const copy = createCustomCardJson(model.frameType, uid);
+  if (cardJson.card_images?.length > 0) copy.card_images = cardJson.card_images;
+  // A copy of a real card, or of such a copy, prints that card's set code
+  const sourceId = isMadeHere(cardJson) ? cardJson.sourceId : cardJson.id;
+  if (sourceId) copy.sourceId = sourceId;
+  // Never share an object URL between two cards: the dialog owns its own URL of the same photo
+  const art = source.customArtUrl
+    ? URL.createObjectURL(await (await fetch(source.customArtUrl)).blob())
+    : null;
+  const item = {
+    uid,
+    cardJson: copy,
+    qty: 1,
+    artIndex: model.artIndex,
+    useEdisonErrata: null,
+    customArtUrl: null,
+    model,
+    canvas: null,
+    errataBtn: null,
+  };
+  openCardEditDialog(item, { art, onCreate: (created) => appendDeckItem(created, source) });
 }
 
 function createCardElement(item) {
@@ -487,6 +530,15 @@ function createCardElement(item) {
   editBtn.addEventListener('click', () => openCardEditDialog(item));
   syncCardActionButtons(item);
 
+  const duplicateBtn = document.createElement('button');
+  duplicateBtn.type = 'button';
+  duplicateBtn.className = 'btn-mini';
+  duplicateBtn.textContent = '⧉';
+  duplicateBtn.title = t(state.lang, 'cardDuplicateTooltip');
+  duplicateBtn.setAttribute('aria-label', duplicateBtn.title);
+  // There is nothing to copy before the tile's first draw
+  duplicateBtn.addEventListener('click', () => item.model && openCustomCopy(item));
+
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
   removeBtn.className = 'btn-mini btn-remove';
@@ -501,7 +553,7 @@ function createCardElement(item) {
     updateTotalBadge();
   });
 
-  actionsGroup.append(errataBtn, uploadLabel, editBtn, resetArtBtn, removeBtn);
+  actionsGroup.append(errataBtn, uploadLabel, editBtn, resetArtBtn, duplicateBtn, removeBtn);
   controls.append(qtyGroup, artGroup, actionsGroup);
   cardEl.append(canvasWrap, controls);
 
@@ -816,7 +868,6 @@ function bindEvents() {
     getMagicWording: () => state.useMagicWording,
     getShowNormal: () => state.showNormal,
     onChange: rerenderItemsWithId,
-    onCreate: appendDeckItem,
   });
   initArtChooser();
   initPrintPreview(state);
