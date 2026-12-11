@@ -24,6 +24,7 @@ const BASE_CARD_W_MM = 59;
 const BASE_CARD_H_MM = 86;
 const BLEED_MM = 0.5;
 const SAFETY_MARGIN_MM = 10;
+const CUT_BORDER_COLOR = '#1a1a1a';
 
 /**
  * Lays out as many cards as fit on the sheet, as a grid centred on it.
@@ -52,14 +53,24 @@ export function computeLayout({ format, scale, gap, safetyMargin }) {
 }
 
 /**
- * Converts a card canvas or image into a Data URL, optionally extending outer borders by bleedPx.
+ * Converts a card canvas or image into a Data URL, optionally drawing a cut border borderPx wide
+ * just inside its edge, then extending outer borders by bleedPx.
  */
 function sourceToDataUrl(
   source,
-  { width = CARD_WIDTH, height = CARD_HEIGHT, bleedPx = 0, mimeType = 'image/png', quality, fillBg = false } = {}
+  {
+    width = CARD_WIDTH,
+    height = CARD_HEIGHT,
+    bleedPx = 0,
+    borderPx = 0,
+    mimeType = 'image/png',
+    quality,
+    fillBg = false,
+  } = {}
 ) {
   let srcCanvas = source;
-  if (!(source instanceof HTMLCanvasElement) || source.width !== width || source.height !== height) {
+  // The cut border is drawn on a copy, never on the card tile shown in the page
+  if (borderPx > 0 || !(source instanceof HTMLCanvasElement) || source.width !== width || source.height !== height) {
     srcCanvas = document.createElement('canvas');
     srcCanvas.width = width;
     srcCanvas.height = height;
@@ -69,6 +80,11 @@ function sourceToDataUrl(
       sctx.fillRect(0, 0, width, height);
     }
     sctx.drawImage(source, 0, 0, width, height);
+    if (borderPx > 0) {
+      sctx.strokeStyle = CUT_BORDER_COLOR;
+      sctx.lineWidth = borderPx;
+      sctx.strokeRect(borderPx / 2, borderPx / 2, width - borderPx, height - borderPx);
+    }
   }
 
   if (bleedPx <= 0) {
@@ -157,6 +173,7 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
     scale = 100,
     gap = 1,
     safetyMargin = false,
+    cutBorder = 0,
     cropMarks = true,
     bleed = true,
     backMode = 'none',
@@ -174,6 +191,7 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
   const bleedMm = bleed ? BLEED_MM : 0;
   const bleedPx = bleedMm > 0 ? Math.round((bleedMm / cardW) * CARD_WIDTH) : 0;
   const markLen = bleedMm > 0 ? 3 : 2.5;
+  const borderPx = Math.round((cutBorder / cardW) * CARD_WIDTH);
 
   // Prepare unique card Data URLs (front)
   const frontDataUrls = new Map();
@@ -186,7 +204,7 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
       await renderCard(offscreenCanvas, item.model, watermark);
       sourceCanvas = offscreenCanvas;
     }
-    frontDataUrls.set(i, sourceToDataUrl(sourceCanvas, { bleedPx, mimeType: 'image/png' }));
+    frontDataUrls.set(i, sourceToDataUrl(sourceCanvas, { bleedPx, borderPx, mimeType: 'image/png' }));
   }
 
   // Expand copies into flat list of item indices
@@ -205,10 +223,22 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
   if (backMode === 'proxyforge' || backMode === 'classic' || backMode === 'og') {
     const backImg = await getBackImage(backMode);
     if (backImg) {
-      backDataUrl = sourceToDataUrl(backImg, { bleedPx, mimeType: 'image/jpeg', quality: 0.95, fillBg: true });
+      backDataUrl = sourceToDataUrl(backImg, {
+        bleedPx,
+        borderPx,
+        mimeType: 'image/jpeg',
+        quality: 0.95,
+        fillBg: true,
+      });
     }
   } else if (backMode === 'custom' && customBackImage) {
-    backDataUrl = sourceToDataUrl(customBackImage, { bleedPx, mimeType: 'image/jpeg', quality: 0.95, fillBg: true });
+    backDataUrl = sourceToDataUrl(customBackImage, {
+      bleedPx,
+      borderPx,
+      mimeType: 'image/jpeg',
+      quality: 0.95,
+      fillBg: true,
+    });
   }
 
   const doc = new JsPDF({

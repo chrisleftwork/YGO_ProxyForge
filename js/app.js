@@ -36,6 +36,7 @@ const state = {
     scale: 100,
     gap: 1,
     safetyMargin: false,
+    cutBorder: 0,
     cropMarks: true,
     bleed: true,
   },
@@ -94,6 +95,8 @@ function cacheDom() {
   dom.pdfScaleValue = document.getElementById('pdf-scale-value');
   dom.pdfGap = document.getElementById('pdf-gap');
   dom.pdfGapValue = document.getElementById('pdf-gap-value');
+  dom.pdfCutBorder = document.getElementById('pdf-cut-border');
+  dom.pdfCutBorderValue = document.getElementById('pdf-cut-border-value');
   dom.pdfCropMarks = document.getElementById('pdf-crop-marks');
   dom.pdfBleed = document.getElementById('pdf-bleed');
   dom.pdfSafetyMargin = document.getElementById('pdf-safety-margin');
@@ -795,6 +798,10 @@ function bindEvents() {
     state.pdf.gap = Number(e.target.value) || 0;
     dom.pdfGapValue.textContent = `${state.pdf.gap} mm`;
   });
+  dom.pdfCutBorder.addEventListener('input', (e) => {
+    state.pdf.cutBorder = Number(e.target.value) || 0;
+    dom.pdfCutBorderValue.textContent = `${state.pdf.cutBorder} mm`;
+  });
   dom.pdfCropMarks.addEventListener('change', (e) => {
     state.pdf.cropMarks = e.target.checked;
   });
@@ -820,6 +827,7 @@ function bindEvents() {
       scale: state.pdf.scale,
       gap: state.pdf.gap,
       safetyMargin: state.pdf.safetyMargin,
+      cutBorder: state.pdf.cutBorder,
       cropMarks: state.pdf.cropMarks,
       bleed: state.pdf.bleed,
       backMode: state.back.mode,

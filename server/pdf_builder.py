@@ -5,7 +5,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as rl_canvas
@@ -23,6 +23,7 @@ PAPER_SIZES_MM = {
     "tabloid": (279.4, 431.8),
     "a2": (420.0, 594.0),
 }
+CUT_BORDER_COLOR = "#1a1a1a"
 
 
 def _to_jpeg_reader(img: Image.Image, quality: int = 92) -> ImageReader:
@@ -30,6 +31,13 @@ def _to_jpeg_reader(img: Image.Image, quality: int = 92) -> ImageReader:
     img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
     buf.seek(0)
     return ImageReader(buf)
+
+
+def _with_cut_border(img: Image.Image, border_px: int) -> Image.Image:
+    """Returns a copy of a card image with a cut border drawn just inside its edge."""
+    out = img.copy()
+    ImageDraw.Draw(out).rectangle((0, 0, out.width - 1, out.height - 1), outline=CUT_BORDER_COLOR, width=border_px)
+    return out
 
 
 def _draw_crop_marks(c: rl_canvas.Canvas, x_mm: float, y_bottom_mm: float, w_mm: float, h_mm: float, mark_len_mm: float) -> None:
@@ -100,18 +108,24 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
     bleed_mm = BLEED_MM if bleed else 0.0
     bleed_px = round((bleed_mm / card_w_mm) * CARD_WIDTH) if bleed_mm > 0 else 0
     mark_len_mm = 3.0 if bleed_mm > 0 else 2.5
+    border_px = round((float(options.get("cutBorder", 0)) / card_w_mm) * CARD_WIDTH)
 
     watermark = options.get("watermark") or {}
     back_mode = options.get("backMode", "none")
     custom_back_data_url = options.get("customBackDataUrl") or ""
 
-    # Render unique cards in parallel
-    def _render_one(item: dict[str, Any]) -> ImageReader:
-        model = item.get("model") or {}
-        img = render_card_image(model, watermark)
+    def _to_print_reader(img: Image.Image) -> ImageReader:
+        """Draws the cut border, adds the bleed and encodes a card or back for the PDF."""
+        if border_px > 0:
+            img = _with_cut_border(img, border_px)
         if bleed_px > 0:
             img = apply_bleed(img, bleed_px)
         return _to_jpeg_reader(img, quality=94)
+
+    # Render unique cards in parallel
+    def _render_one(item: dict[str, Any]) -> ImageReader:
+        model = item.get("model") or {}
+        return _to_print_reader(render_card_image(model, watermark))
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         front_readers = list(pool.map(_render_one, items))
@@ -121,16 +135,12 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
     if back_mode in ("proxyforge", "classic", "og"):
         back_img = get_back_image(back_mode)
         if back_img is not None:
-            if bleed_px > 0:
-                back_img = apply_bleed(back_img, bleed_px)
-            back_reader = _to_jpeg_reader(back_img, quality=94)
+            back_reader = _to_print_reader(back_img)
     elif back_mode == "custom" and custom_back_data_url:
         back_img = decode_data_url_image(custom_back_data_url)
         if back_img is not None:
             back_img = back_img.convert("RGB").resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS)
-            if bleed_px > 0:
-                back_img = apply_bleed(back_img, bleed_px)
-            back_reader = _to_jpeg_reader(back_img, quality=94)
+            back_reader = _to_print_reader(back_img)
 
     # Expand copies into flat list of item indices
     flat_slots: list[int] = []
