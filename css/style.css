@@ -443,6 +443,38 @@ select:focus {
   gap: 18px;
 }
 
+.preview-grid[hidden],
+.print-preview[hidden] {
+  display: none;
+}
+
+/* Print preview: sheets side by side, each at most as tall as the window */
+.print-preview {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 24px;
+}
+
+.print-sheet {
+  margin: 0;
+  max-width: 100%;
+}
+
+.print-sheet canvas {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 80px);
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.print-sheet figcaption {
+  margin-top: 6px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
 .proxy-card-item {
   background: var(--bg-panel);
   border: 1px solid var(--border);

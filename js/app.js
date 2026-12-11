@@ -17,6 +17,7 @@ import { initCardEditDialog, openCardEditDialog, applyCardEdits } from './card_e
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
+import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
 
 const state = {
   lang: 'en',
@@ -159,6 +160,7 @@ function updateTotalBadge() {
       dom.largeDeckWarningText.textContent = t(state.lang, 'largeDeckWarning', { count: totalCopies });
     }
   }
+  refreshPrintPreview();
 }
 
 function syncCardErrataButton(item) {
@@ -201,6 +203,7 @@ async function renderDeckItem(item) {
   if (item.canvas) {
     await renderCard(item.canvas, model, state.watermark);
   }
+  refreshPrintPreview();
 }
 
 function syncCardActionButtons(item) {
@@ -726,6 +729,7 @@ function bindEvents() {
     onChange: rerenderItemsWithId,
   });
   initArtChooser();
+  initPrintPreview(state);
 
   dom.clearDeckBtn.addEventListener('click', () => {
     for (const item of state.deck) {
@@ -785,6 +789,7 @@ function bindEvents() {
     const img = new Image();
     img.onload = () => {
       state.back.customImage = img;
+      refreshPrintPreview();
     };
     img.src = url;
   });

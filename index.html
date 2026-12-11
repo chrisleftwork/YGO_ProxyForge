@@ -283,6 +283,17 @@
           <a href="https://github.com/GregorioCavulla/YGO_ProxyForge/issues/new" target="_blank"
             rel="noopener noreferrer" class="toolbar-link toolbar-link-bug" data-i18n="reportBugBtn">Segnala un Bug</a>
         </div>
+        <span id="view-switch-label" class="sr-only" data-i18n="viewSwitchLabel">Vista</span>
+        <div id="view-switch" class="edit-chip-picker" role="radiogroup" aria-labelledby="view-switch-label">
+          <label class="edit-chip">
+            <input type="radio" name="view" value="cards" checked />
+            <span class="edit-chip-label" data-i18n="viewCards">Carte</span>
+          </label>
+          <label class="edit-chip">
+            <input type="radio" name="view" value="print" />
+            <span class="edit-chip-label" data-i18n="viewPrintPreview">Anteprima di stampa</span>
+          </label>
+        </div>
         <span id="total-cards-badge" class="badge">0 carte</span>
       </div>
 
@@ -301,6 +312,7 @@
       </div>
 
       <div id="preview-grid" class="preview-grid"></div>
+      <div id="print-preview" class="print-preview" hidden></div>
 
       <footer class="app-footer">
         <div class="footer-links">

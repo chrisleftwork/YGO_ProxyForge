@@ -27,7 +27,7 @@ const BLEED_MM = 0.5;
 const SAFETY_MARGIN_MM = 10;
 // Keeps a 0.5 mm bleed 1 mm clear of the registration marks, which reach 6.5 mm into the sheet
 const REGISTRATION_MARGIN_MM = 8;
-const CUT_BORDER_COLOR = '#1a1a1a';
+export const CUT_BORDER_COLOR = '#1a1a1a';
 // Corner radius of the card outlines in the cut file, at 100% scale
 const CUT_CORNER_RADIUS_MM = 1;
 
@@ -167,7 +167,7 @@ function drawCropMarks(doc, x, y, w, h, markLen = 2.5) {
  * Measured from LDS's own PDF output by the MTGProxyPrinter-Siser project (bigntazt), branch siser-dev:
  * https://github.com/bigntazt/MTGProxyPrinter-Siser/blob/siser-dev/doc/architecture/siser-page-marks.md
  */
-function registrationMarkRects(width, height) {
+export function registrationMarkRects(width, height) {
   return [
     [6, 5.5, 13, 1],
     [5.5, 6, 1, 13],
