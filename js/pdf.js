@@ -174,7 +174,7 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
 
   // Prepare back Data URL if needed
   let backDataUrl = null;
-  if (backMode === 'proxyforge' || backMode === 'classic') {
+  if (backMode === 'proxyforge' || backMode === 'classic' || backMode === 'og') {
     const backImg = await getBackImage(backMode);
     if (backImg) {
       backDataUrl = sourceToDataUrl(backImg, { bleedPx, mimeType: 'image/jpeg', quality: 0.95, fillBg: true });

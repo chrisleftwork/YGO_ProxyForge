@@ -101,7 +101,7 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
 
     # Optional back image
     back_reader: ImageReader | None = None
-    if back_mode in ("proxyforge", "classic"):
+    if back_mode in ("proxyforge", "classic", "og"):
         back_img = get_back_image(back_mode)
         if back_img is not None:
             if bleed_px > 0:
