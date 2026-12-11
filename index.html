@@ -161,37 +161,37 @@
 
       <section class="panel">
         <h2 data-i18n="pdfTitle">Impostazioni PDF</h2>
-        <div class="form-grid-2">
-          <div class="form-group">
-            <label for="pdf-format" data-i18n="pdfFormatLabel">Formato foglio</label>
-            <select id="pdf-format">
-              <option value="a5">A5 (148×210 mm)</option>
-              <option value="a4" selected>A4 (210×297 mm)</option>
-              <option value="letter">Letter (215.9×279.4 mm)</option>
-              <option value="legal">Legal (215.9×355.6 mm)</option>
-              <option value="a3">A3 (297×420 mm)</option>
-              <option value="tabloid">Tabloid (279.4×431.8 mm)</option>
-              <option value="a2">A2 (420×594 mm)</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label for="pdf-scale" data-i18n="pdfScaleLabel">Scala (%)</label>
-            <input id="pdf-scale" type="number" min="80" max="115" step="0.5" value="100" />
-          </div>
+        <div class="form-group">
+          <label for="pdf-format" data-i18n="pdfFormatLabel">Formato foglio</label>
+          <select id="pdf-format">
+            <option value="a5">A5 (148×210 mm)</option>
+            <option value="a4" selected>A4 (210×297 mm)</option>
+            <option value="letter">Letter (215.9×279.4 mm)</option>
+            <option value="legal">Legal (215.9×355.6 mm)</option>
+            <option value="a3">A3 (297×420 mm)</option>
+            <option value="tabloid">Tabloid (279.4×431.8 mm)</option>
+            <option value="a2">A2 (420×594 mm)</option>
+          </select>
         </div>
-        <div class="form-grid-2">
-          <div class="form-group">
+        <div class="form-group">
+          <div class="edit-field-head">
+            <label for="pdf-scale" data-i18n="pdfScaleLabel">Scala (%)</label>
+            <output id="pdf-scale-value" for="pdf-scale">100%</output>
+          </div>
+          <input id="pdf-scale" type="range" min="70" max="130" step="1" value="100" />
+        </div>
+        <div class="form-group">
+          <div class="edit-field-head">
             <label for="pdf-gap" data-i18n="pdfGapLabel">Spazio tra carte (mm)</label>
-            <input id="pdf-gap" type="number" min="0" max="10" step="0.5" value="1" />
+            <output id="pdf-gap-value" for="pdf-gap">1 mm</output>
           </div>
-          <div class="form-group checkbox-group">
-            <label for="pdf-crop-marks">
-              <input id="pdf-crop-marks" type="checkbox" checked />
-              <span data-i18n="pdfCropMarksLabel">Crocini di taglio agli angoli</span>
-            </label>
-          </div>
+          <input id="pdf-gap" type="range" min="0" max="10" step="0.5" value="1" />
         </div>
         <div class="form-group checkbox-group">
+          <label for="pdf-crop-marks">
+            <input id="pdf-crop-marks" type="checkbox" checked />
+            <span data-i18n="pdfCropMarksLabel">Crocini di taglio agli angoli</span>
+          </label>
           <label for="pdf-bleed">
             <input id="pdf-bleed" type="checkbox" checked />
             <span data-i18n="pdfBleedLabel">Bleed tipografico (+0,5 mm per lato)</span>

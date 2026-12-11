@@ -91,7 +91,9 @@ function cacheDom() {
 
   dom.pdfFormat = document.getElementById('pdf-format');
   dom.pdfScale = document.getElementById('pdf-scale');
+  dom.pdfScaleValue = document.getElementById('pdf-scale-value');
   dom.pdfGap = document.getElementById('pdf-gap');
+  dom.pdfGapValue = document.getElementById('pdf-gap-value');
   dom.pdfCropMarks = document.getElementById('pdf-crop-marks');
   dom.pdfBleed = document.getElementById('pdf-bleed');
   dom.pdfSafetyMargin = document.getElementById('pdf-safety-margin');
@@ -787,9 +789,11 @@ function bindEvents() {
   });
   dom.pdfScale.addEventListener('input', (e) => {
     state.pdf.scale = Number(e.target.value) || 100;
+    dom.pdfScaleValue.textContent = `${state.pdf.scale}%`;
   });
   dom.pdfGap.addEventListener('input', (e) => {
     state.pdf.gap = Number(e.target.value) || 0;
+    dom.pdfGapValue.textContent = `${state.pdf.gap} mm`;
   });
   dom.pdfCropMarks.addEventListener('change', (e) => {
     state.pdf.cropMarks = e.target.checked;
@@ -799,6 +803,7 @@ function bindEvents() {
     const nextGap = state.pdf.bleed ? 1 : 0;
     state.pdf.gap = nextGap;
     dom.pdfGap.value = String(nextGap);
+    dom.pdfGapValue.textContent = `${nextGap} mm`;
   });
   dom.pdfSafetyMargin.addEventListener('change', (e) => {
     state.pdf.safetyMargin = e.target.checked;

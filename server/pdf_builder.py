@@ -87,7 +87,7 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
     fmt = options.get("format", "a4")
     page_w_mm, page_h_mm = PAPER_SIZES_MM.get(fmt, PAPER_SIZES_MM["a4"])
 
-    scale_pct = max(50.0, min(130.0, float(options.get("scale", 100))))
+    scale_pct = max(70.0, min(130.0, float(options.get("scale", 100))))
     scale_factor = scale_pct / 100.0
     gap_mm = max(0.0, float(options.get("gap", 1)))
     safety_margin = bool(options.get("safetyMargin", False))

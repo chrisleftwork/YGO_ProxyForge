@@ -31,7 +31,7 @@ const SAFETY_MARGIN_MM = 10;
  */
 export function computeLayout({ format, scale, gap, safetyMargin }) {
   const paper = PAPER_SIZES_MM[format] || PAPER_SIZES_MM.a4;
-  const scaleFactor = Math.max(50, Math.min(130, Number(scale) || 100)) / 100;
+  const scaleFactor = Math.max(70, Math.min(130, Number(scale) || 100)) / 100;
   const gapMm = Math.max(0, Number(gap) || 0);
   const cardW = BASE_CARD_W_MM * scaleFactor;
   const cardH = BASE_CARD_H_MM * scaleFactor;

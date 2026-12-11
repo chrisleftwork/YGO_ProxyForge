@@ -202,6 +202,12 @@ select:focus {
   align-items: end;
 }
 
+/* Current value of a slider, right of its label */
+.form-group output {
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
 .checkbox-group label {
   display: flex;
   align-items: center;
