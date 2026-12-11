@@ -37,6 +37,10 @@ const CONTROLS = [
 ];
 
 let onSave = null;
+// The defaults, and the saved copy as applying it leaves the controls (null when there is none)
+let defaults = null;
+let saved = null;
+const buttons = {};
 
 function radios(name) {
   return [...document.querySelectorAll(`input[name="${name}"]`)];
@@ -103,6 +107,28 @@ function applySettings(values) {
   }
 }
 
+function sameValues(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Shows Reset to saved while the settings differ from the saved copy, and Reset to defaults while
+ * they differ from the defaults or a saved copy exists.
+ */
+function syncResetButtons() {
+  const current = readSettings();
+  buttons.resetSaved.hidden = !saved || sameValues(current, saved);
+  buttons.resetDefaults.hidden = !saved && sameValues(current, defaults);
+}
+
+function reset(values, button) {
+  const hadFocus = document.activeElement === button;
+  applySettings(values);
+  syncResetButtons();
+  // A reset button hides once it has done its work (and loses the focus): keep it in the panel
+  if (hadFocus) buttons.save.focus();
+}
+
 /**
  * Saves values (from readSettings) and reports to the callback whether that worked.
  */
@@ -112,27 +138,51 @@ export function saveSettings(values) {
   let ok = true;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(copy));
+    saved = copy;
   } catch {
     ok = false;
   }
+  syncResetButtons();
   onSave(ok);
 }
 
 /**
- * Applies the saved settings over the defaults and binds the Save button. Run after the app's own
- * handlers are bound. onSaveResult(ok) runs after every save.
+ * Applies the saved settings over the defaults and binds the Save and reset buttons. Run after the
+ * app's own handlers are bound. onSaveResult(ok) runs after every save.
  */
 export function initSettings(onSaveResult) {
   onSave = onSaveResult;
+  buttons.save = document.getElementById('save-settings-btn');
+  buttons.resetSaved = document.getElementById('reset-saved-settings-btn');
+  buttons.resetDefaults = document.getElementById('reset-default-settings-btn');
+  defaults = collect(true);
+
   let stored = null;
   try {
     stored = JSON.parse(localStorage.getItem(STORAGE_KEY));
   } catch {
     // Storage blocked or a broken saved copy: the defaults
   }
-  if (stored && typeof stored === 'object') applySettings({ ...collect(true), ...stored });
+  if (stored && typeof stored === 'object') {
+    applySettings({ ...defaults, ...stored });
+    saved = readSettings();
+  }
 
-  document
-    .getElementById('save-settings-btn')
-    .addEventListener('click', () => saveSettings(readSettings()));
+  buttons.save.addEventListener('click', () => saveSettings(readSettings()));
+  buttons.resetSaved.addEventListener('click', () => reset(saved, buttons.resetSaved));
+  buttons.resetDefaults.addEventListener('click', () => {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Storage blocked: there is no saved copy to delete
+    }
+    saved = null;
+    reset(defaults, buttons.resetDefaults);
+  });
+  // Bubbling up from a control, these run after the app's own handlers, which can change other
+  // controls too (the bleed resets the card gap)
+  const sidebar = document.querySelector('.sidebar');
+  sidebar.addEventListener('input', syncResetButtons);
+  sidebar.addEventListener('change', syncResetButtons);
+  syncResetButtons();
 }

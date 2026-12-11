@@ -265,8 +265,15 @@ async function rerenderItemsWithId(cardId) {
   await Promise.all(targets.map((d) => renderDeckItem(d)));
 }
 
-async function rerenderAllCards() {
-  await Promise.all(state.deck.map((item) => renderDeckItem(item)));
+// Redraws asked for in one task are drawn once, after it: a settings reset changes several
+// controls at once, and draws started between them would overlap on each card's canvas
+let pendingRerender = null;
+function rerenderAllCards() {
+  pendingRerender ??= Promise.resolve().then(() => {
+    pendingRerender = null;
+    return Promise.all(state.deck.map((item) => renderDeckItem(item)));
+  });
+  return pendingRerender;
 }
 
 /**
