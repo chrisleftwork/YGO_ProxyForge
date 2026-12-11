@@ -10,6 +10,7 @@
 const API_BASE = 'https://db.ygoprodeck.com/api/v7/cardinfo.php';
 const BATCH_SIZE = 40;
 const BATCH_DELAY_MS = 120;
+const NAME_BATCH_SIZE = 20;
 
 const memoryCache = new Map();
 const nameToIdCache = new Map();
@@ -246,11 +247,12 @@ export async function resolveDeckCards(entries, lang, onProgress) {
     const byId = new Map();
     for (const c of cards) {
       byId.set(String(c.id), c);
-      // Also index card_images IDs in case passcode in .ydk is an alternate art ID
-      if (Array.isArray(c.card_images)) {
-        for (const img of c.card_images) {
-          byId.set(String(img.id), c);
-        }
+    }
+    // Also index card_images IDs in case passcode in .ydk is an alternate art ID. A card's own
+    // passcode wins: cards with every artwork listed contain each other's passcodes.
+    for (const c of cards) {
+      for (const img of c.card_images || []) {
+        if (!byId.has(String(img.id))) byId.set(String(img.id), c);
       }
     }
 
@@ -291,6 +293,47 @@ export async function resolveDeckCards(entries, lang, onProgress) {
   }
 
   return { resolved, notFound };
+}
+
+/**
+ * Gives cards loaded by passcode, and cards with a single image, their full list of artworks,
+ * looked up by name: the loaded passcode's artwork first, then the others by passcode. Cards
+ * loaded by name with several artworks keep the API's order, so "[N]" keeps its meaning.
+ * A failed lookup leaves a card as it was.
+ * @param {Array<{ entry: object, cardJson: object }>} resolved from resolveDeckCards
+ * @param {string} lang
+ * @returns {Promise<object[]>} the card of each resolved entry, in the same order
+ */
+export async function fetchAllArtworks(resolved, lang) {
+  const ownPasscode = ({ entry, cardJson }) => (entry.isId ? Number(entry.query) : cardJson.id);
+  const needsLookUp = ({ entry, cardJson }) => entry.isId || cardJson.card_images?.length === 1;
+  const toLookUp = resolved.filter(needsLookUp);
+  const names = [...new Set(toLookUp.map((r) => r.cardJson.name))];
+  const enriched = new Map();
+
+  for (let i = 0; i < names.length; i += NAME_BATCH_SIZE) {
+    const batch = names.slice(i, i + NAME_BATCH_SIZE);
+    try {
+      const query = encodeURIComponent(batch.join('|'));
+      const json = await fetchJson(`${API_BASE}?name=${query}${buildLangParam(lang)}`);
+      for (const r of toLookUp) {
+        const own = ownPasscode(r);
+        if (!batch.includes(r.cardJson.name) || enriched.has(own)) continue;
+        const match = json.data.find((c) => c.card_images.some((img) => img.id === own));
+        if (!match || match.card_images.length < 2) continue;
+        const others = match.card_images.filter((img) => img.id !== own).sort((a, b) => a.id - b.id);
+        const ownImage = match.card_images.find((img) => img.id === own);
+        enriched.set(own, { ...r.cardJson, card_images: [ownImage, ...others] });
+      }
+    } catch (err) {
+      console.warn('Artwork lookup failed:', err);
+    }
+    if (i + NAME_BATCH_SIZE < names.length) {
+      await sleep(BATCH_DELAY_MS);
+    }
+  }
+
+  return resolved.map((r) => (needsLookUp(r) && enriched.get(ownPasscode(r))) || r.cardJson);
 }
 
 /**

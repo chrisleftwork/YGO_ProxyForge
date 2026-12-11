@@ -5,7 +5,7 @@
 
 import { t, SUPPORTED_LANGS } from './i18n.js';
 import { parseDeckInput } from './parser.js';
-import { resolveDeckCards } from './api.js';
+import { resolveDeckCards, fetchAllArtworks } from './api.js';
 import { mapYgoProToRenderModel } from './model.js';
 import { isBlankToken, createBlankTokenCardJson, mapBlankTokenToRenderModel } from './blank_token.js';
 import { initCatalog } from './catalog.js';
@@ -445,10 +445,11 @@ async function handleLoadDeck() {
 
   try {
     const { resolved, notFound } = await resolveDeckCards(entries, state.lang, setProgress);
+    const cards = await fetchAllArtworks(resolved, state.lang);
 
-    const newItems = resolved.map(({ entry, cardJson }) => ({
+    const newItems = resolved.map(({ entry }, i) => ({
       uid: uidCounter++,
-      cardJson,
+      cardJson: cards[i],
       qty: entry.qty,
       artIndex: entry.artIndex,
       useEdisonErrata: null,
@@ -529,7 +530,9 @@ async function handleLanguageChange(newLang) {
 
     for (const item of state.deck) {
       const updated = byId.get(String(item.cardJson.id));
-      if (updated) item.cardJson = updated;
+      // Keep the artworks the card was loaded with (and their order), so artIndex still points
+      // at the chosen one
+      if (updated) item.cardJson = { ...updated, card_images: item.cardJson.card_images };
     }
     await rerenderAllCards();
     const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
