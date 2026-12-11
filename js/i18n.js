@@ -846,7 +846,7 @@ export const MONSTER_RACES = {
   'Beast-Warrior': {
     it: 'Guerriero-Bestia',
     en: 'Beast-Warrior',
-    fr: 'Bête-Guerrière',
+    fr: 'Bête-Guerrier',
     de: 'Ungeheuer-Krieger',
     pt: 'Besta-Guerreira',
   },
@@ -882,7 +882,7 @@ export const MONSTER_RACES = {
   Cyberse: { it: 'Cyberso', en: 'Cyberse', fr: 'Cyberse', de: 'Cyberse', pt: 'Ciberso' },
   Illusion: { it: 'Illusione', en: 'Illusion', fr: 'Illusion', de: 'Illusion', pt: 'Ilusão' },
   'Divine-Beast': {
-    it: 'Bestia Divina',
+    it: 'Divinità-Bestia',
     en: 'Divine-Beast',
     fr: 'Bête Divine',
     de: 'Göttliches Ungeheuer',
