@@ -12,6 +12,7 @@ import {
 import { buildCorsSafeImageUrls } from './api.js';
 import { assignSetCode } from './catalog.js';
 import { getEdisonErrataOverride } from './errata.js';
+import { withTokenStats } from './tokens.js';
 
 // Egyptian God cards with their own frames, by passcode
 const GOD_FRAMES = {
@@ -183,6 +184,8 @@ export function mapYgoProToRenderModel(
   useEdisonErrata = true,
   useMagicWording = false
 ) {
+  // Tokens come from the API without Attribute/Level/ATK/DEF; fill them from token_stats.json
+  cardJson = withTokenStats(cardJson);
   // "Magic" wording only changes English text; other languages already use their own word for Magic
   const magicWording = useMagicWording && lang === 'en';
   const frameType = resolveFrameType(cardJson);

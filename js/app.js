@@ -9,6 +9,7 @@ import { resolveDeckCards } from './api.js';
 import { mapYgoProToRenderModel } from './model.js';
 import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
+import { initTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
 import { renderCard } from './renderer.js';
 import { exportDeckToPdf } from './pdf.js';
@@ -51,6 +52,7 @@ function cacheDom() {
   dom.ydkFileInput = document.getElementById('ydk-file-input');
   dom.loadDeckBtn = document.getElementById('load-deck-btn');
   dom.clearDeckBtn = document.getElementById('clear-deck-btn');
+  dom.refetchTokenStatsBtn = document.getElementById('refetch-token-stats-btn');
   dom.edisonErrataToggle = document.getElementById('edison-errata-toggle');
   dom.magicWordingToggle = document.getElementById('magic-wording-toggle');
   dom.openErrataModalBtn = document.getElementById('open-errata-modal-btn');
@@ -176,6 +178,24 @@ async function renderDeckItem(item) {
 
 async function rerenderAllCards() {
   await Promise.all(state.deck.map((item) => renderDeckItem(item)));
+}
+
+/**
+ * Re-reads every Token's Attribute/Level/ATK/DEF from YGOPRODeck, then redraws the deck.
+ */
+async function handleRefetchTokenStats() {
+  dom.refetchTokenStatsBtn.disabled = true;
+  setStatus(t(state.lang, 'refetchTokenStatsBtn') + '…', 'info');
+  try {
+    const { tokens, updated } = await refetchTokenStats();
+    await rerenderAllCards();
+    setStatus(t(state.lang, 'tokenStatsRefetched', { tokens, updated }), 'success');
+  } catch (err) {
+    console.error(err);
+    setStatus(t(state.lang, 'tokenStatsRefetchError', { msg: err.message }), 'error');
+  } finally {
+    dom.refetchTokenStatsBtn.disabled = false;
+  }
 }
 
 function createCardElement(item) {
@@ -447,6 +467,7 @@ function handleYdkFile(file) {
 function bindEvents() {
   dom.langSelect.addEventListener('change', (e) => handleLanguageChange(e.target.value));
   dom.loadDeckBtn.addEventListener('click', handleLoadDeck);
+  dom.refetchTokenStatsBtn.addEventListener('click', handleRefetchTokenStats);
   dom.edisonErrataToggle.addEventListener('change', async (e) => {
     state.useEdisonErrata = e.target.checked;
     for (const item of state.deck) {
@@ -700,10 +721,11 @@ async function init() {
   applyTranslations();
   bindEvents();
   initAdaptiveFavicon();
-  const [, , , hasPython] = await Promise.all([
+  const [, , , , hasPython] = await Promise.all([
     preloadCoreAssets(),
     initCatalog(),
     initEdisonErrata(),
+    initTokenStats(),
     detectPythonBackend(),
   ]);
   state.hasPythonBackend = hasPython;
