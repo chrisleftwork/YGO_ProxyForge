@@ -77,6 +77,9 @@ const ICON_FILES = {
 };
 
 export const BACK_FILES = {
+  tcg: 'backs/Back_card_yugioh_TCG.webp',
+  ocg: 'backs/Back_card_yugioh_OCG.webp',
+  kr: 'backs/Back_card_yugioh_KR.webp',
   proxyforge: 'backs/Back_card_yugioh_hd_ProxyForge.webp',
   classic: 'backs/Back_card_yugioh_hd.webp',
   og: 'backs/Back_card_yugioh_OG.webp',
