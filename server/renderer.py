@@ -339,12 +339,14 @@ def _draw_compressed_text(
     strip = Image.new("RGBA", (tw_int, th), (0, 0, 0, 0))
     sdraw = ImageDraw.Draw(strip)
     origin_y = -top + 4
-    _draw_text(sdraw, (2, origin_y), text, font, fill, anchor)
+    # The strip holds the text from its left edge; a right-anchored text is placed when pasted
+    _draw_text(sdraw, (2, origin_y), text, font, fill, "l" + anchor[1])
     compressed = strip.resize((max(1, int(max_width)), th), Image.Resampling.LANCZOS)
 
     paste_x = x - int(max_width) if anchor.startswith("r") else x
     paste_y = y - origin_y
-    canvas.paste(compressed, (paste_x, paste_y), compressed)
+    # Composited rather than pasted, so the text also blends right on a transparent layer
+    canvas.alpha_composite(compressed, (paste_x, paste_y))
 
 
 def _draw_fitted_text(
@@ -592,8 +594,12 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     wm_mode = watermark.get("mode", "none")
     if wm_text and wm_mode == "bottom":
         wm_font = get_font("small_print", 19)
-        wm_color = (20, 20, 20, 224) if passcode_color == "#111111" else (255, 255, 255, 224)
-        _draw_text(draw, (772, 1150), wm_text, wm_font, wm_color, "rs")
+        wm_color = "#141414" if passcode_color == "#111111" else "#ffffff"
+        # Drawn on its own layer and blended in at 88%, as the browser does. Narrowed to 460 px
+        overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        _draw_compressed_text(overlay, wm_text, 772, 1150, 460, wm_font, wm_color, anchor="rs")
+        overlay.putalpha(overlay.getchannel("A").point(lambda a: int(a * 0.88)))
+        canvas = Image.alpha_composite(canvas, overlay)
     elif wm_text and wm_mode == "diagonal":
         wm_font = get_font("type_bold", 34)
         overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
