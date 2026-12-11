@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -110,3 +111,22 @@ FONT_FILES = {
     "pendulum_scale": "fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf",
     "attribute": "fonts/Attribute-text-StoneSerifITCProBold.OTF",
 }
+
+# System fonts for characters the card fonts lack (such as ★ and ☆ in names), tried in order
+# like the browser's own font fallback; files that are not there are skipped. Georgia comes
+# first because the browser's font stacks name it right after the card font (it has ● but no
+# ★); Hiragino Sans is the font Chromium falls back to for ★ on macOS.
+_WINDOWS_FONTS = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+FALLBACK_FONT_FILES = [
+    Path("/System/Library/Fonts/Supplemental/Georgia.ttf"),
+    _WINDOWS_FONTS / "georgia.ttf",
+    Path("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"),
+    Path("/System/Library/Fonts/Apple Symbols.ttf"),
+    _WINDOWS_FONTS / "seguisym.ttf",
+    _WINDOWS_FONTS / "msgothic.ttc",
+    _WINDOWS_FONTS / "arialuni.ttf",
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
+    Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+    Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+]

@@ -19,6 +19,7 @@ from .config import (
     BACK_FILES,
     CARD_HEIGHT,
     CARD_WIDTH,
+    FALLBACK_FONT_FILES,
     FONT_FILES,
     FRAME_FILES,
     ICON_FILES,
@@ -71,6 +72,65 @@ def _asset_path(rel_path: str) -> Path:
 def get_font(key: str, size: int) -> ImageFont.FreeTypeFont:
     rel = FONT_FILES.get(key, FONT_FILES["effect"])
     return ImageFont.truetype(str(_asset_path(rel)), size=max(1, int(size)))
+
+
+@lru_cache(maxsize=32)
+def _fallback_fonts(size: int) -> tuple[ImageFont.FreeTypeFont, ...]:
+    return tuple(ImageFont.truetype(str(path), size=max(1, int(size))) for path in FALLBACK_FONT_FILES if path.is_file())
+
+
+_GLYPH_CACHE: dict[tuple[str, int, str], bool] = {}
+
+
+def _has_glyph(font: ImageFont.FreeTypeFont, ch: str) -> bool:
+    """Whether the font draws ch itself rather than its missing-glyph box."""
+    if ch.isspace():
+        return True
+    key = (font.path, font.index, ch)
+    if key not in _GLYPH_CACHE:
+        missing = font.getmask("\U0010FFFD")
+        mask = font.getmask(ch)
+        _GLYPH_CACHE[key] = (mask.size, bytes(mask)) != (missing.size, bytes(missing))
+    return _GLYPH_CACHE[key]
+
+
+def _font_runs(text: str, font: ImageFont.FreeTypeFont) -> list[tuple[str, ImageFont.FreeTypeFont]]:
+    """Splits text into runs that one font can draw: the given font, or for a character it
+    lacks, the first fallback font that has it (as the browser falls back to system fonts)."""
+    runs: list[tuple[str, ImageFont.FreeTypeFont]] = []
+    for ch in text:
+        use = font
+        if not _has_glyph(font, ch):
+            use = next((fb for fb in _fallback_fonts(font.size) if _has_glyph(fb, ch)), font)
+        if runs and runs[-1][1] is use:
+            runs[-1] = (runs[-1][0] + ch, use)
+        else:
+            runs.append((ch, use))
+    return runs
+
+
+def _text_length(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont) -> float:
+    return sum(draw.textlength(run, font=run_font) for run, run_font in _font_runs(text, font))
+
+
+def _draw_text(draw: ImageDraw.ImageDraw, xy, text: str, font: ImageFont.FreeTypeFont, fill, anchor: str = "la") -> None:
+    """draw.text with fallback fonts for characters the font lacks. Every run sits on the
+    baseline the font alone would use, so the anchor keeps its meaning."""
+    runs = _font_runs(text, font)
+    if not runs or (len(runs) == 1 and runs[0][1] is font):
+        draw.text(xy, text, font=font, fill=fill, anchor=anchor)
+        return
+    x, y = xy
+    ascent, descent = font.getmetrics()
+    baseline = {"a": y + ascent, "m": y + (ascent - descent) / 2, "d": y - descent}.get(anchor[1], y)
+    total = sum(draw.textlength(run, font=run_font) for run, run_font in runs)
+    if anchor[0] == "r":
+        x -= total
+    elif anchor[0] == "m":
+        x -= total / 2
+    for run, run_font in runs:
+        draw.text((x, baseline), run, font=run_font, fill=fill, anchor="ls")
+        x += draw.textlength(run, font=run_font)
 
 
 def _ensure_frame_transparency(img: Image.Image) -> Image.Image:
@@ -234,7 +294,7 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFon
         current = words[0]
         for word in words[1:]:
             candidate = f"{current} {word}"
-            if draw.textlength(candidate, font=font) <= max_width:
+            if _text_length(draw, candidate, font) <= max_width:
                 current = candidate
             else:
                 lines.append(current)
@@ -256,19 +316,20 @@ def _draw_compressed_text(
     if not text:
         return
     probe = ImageDraw.Draw(canvas)
-    tw = probe.textlength(text, font=font)
+    tw = _text_length(probe, text, font)
     if tw <= max_width or tw <= 0:
-        probe.text((x, y), text, font=font, fill=fill, anchor=anchor)
+        _draw_text(probe, (x, y), text, font, fill, anchor)
         return
 
     # Render onto temporary strip using the exact requested anchor baseline/top, then compress X
-    bbox = probe.textbbox((0, 0), text, font=font, anchor=anchor)
-    th = max(1, bbox[3] - bbox[1] + 8)
+    boxes = [probe.textbbox((0, 0), run, font=run_font, anchor=anchor) for run, run_font in _font_runs(text, font)]
+    top, bottom = min(b[1] for b in boxes), max(b[3] for b in boxes)
+    th = max(1, bottom - top + 8)
     tw_int = max(1, int(round(tw)) + 8)
     strip = Image.new("RGBA", (tw_int, th), (0, 0, 0, 0))
     sdraw = ImageDraw.Draw(strip)
-    origin_y = -bbox[1] + 4
-    sdraw.text((2, origin_y), text, font=font, fill=fill, anchor=anchor)
+    origin_y = -top + 4
+    _draw_text(sdraw, (2, origin_y), text, font, fill, anchor)
     compressed = strip.resize((max(1, int(max_width)), th), Image.Resampling.LANCZOS)
 
     paste_x = x - int(max_width) if anchor.startswith("r") else x
@@ -302,7 +363,7 @@ def _draw_fitted_text(
         ly = y + idx * chosen_lh
         if ly + chosen_lh > y + max_h + 6:
             break
-        draw.text((x, ly), line, font=chosen_font, fill="#111111", anchor="la")
+        _draw_text(draw, (x, ly), line, chosen_font, "#111111", "la")
 
 
 # Spell/Trap header "[ Spell Card (icon) ]", matched to reference cards (mirrors
@@ -328,7 +389,7 @@ def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, head
     words = header_text.strip().strip("[]").split()
 
     def word_width(word: str) -> float:
-        return sum(draw.textlength(ch, font=font) for ch in word) + cfg["tracking"] * (len(word) - 1)
+        return sum(_text_length(draw, ch, font) for ch in word) + cfg["tracking"] * (len(word) - 1)
 
     open_w = draw.textlength("[", font=font)
     close_w = draw.textlength("]", font=font)
@@ -345,8 +406,8 @@ def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, head
         for j, ch in enumerate(word):
             if j:
                 x += cfg["tracking"]
-            draw.text((x, y), ch, font=font, fill="#111111", anchor="ls")
-            x += draw.textlength(ch, font=font)
+            _draw_text(draw, (x, y), ch, font, "#111111", "ls")
+            x += _text_length(draw, ch, font)
     if icon_img is not None:
         x += cfg["icon_gap"]
         size = cfg["icon_size"]
@@ -492,7 +553,7 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
         ly = cursor_y + idx * chosen_lh
         if ly + chosen_lh > box_top + max_box_h + 6:
             break
-        draw.text((box_x, ly), line, font=chosen_font, fill="#111111", anchor="la")
+        _draw_text(draw, (box_x, ly), line, chosen_font, "#111111", "la")
 
     if is_monster:
         stats_font = get_font("type_bold", 30)
@@ -522,12 +583,12 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     if wm_text and wm_mode == "bottom":
         wm_font = get_font("edition", 19)
         wm_color = (20, 20, 20, 224) if passcode_color == "#111111" else (255, 255, 255, 224)
-        draw.text((772, 1150), wm_text, font=wm_font, fill=wm_color, anchor="rs")
+        _draw_text(draw, (772, 1150), wm_text, wm_font, wm_color, "rs")
     elif wm_text and wm_mode == "diagonal":
         wm_font = get_font("type_bold", 34)
         overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
         odraw = ImageDraw.Draw(overlay)
-        odraw.text((CARD_WIDTH // 2, 525), wm_text, font=wm_font, fill=(255, 255, 255, 122), anchor="mm")
+        _draw_text(odraw, (CARD_WIDTH // 2, 525), wm_text, wm_font, (255, 255, 255, 122), "mm")
         rotated = overlay.rotate(35, center=(CARD_WIDTH // 2, 525), resample=Image.Resampling.BICUBIC)
         canvas = Image.alpha_composite(canvas, rotated)
 
