@@ -398,12 +398,14 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     if is_monster:
         level = int(model.get("level") or 0)
         is_rank = model.get("levelStyle") == "rank"
-        star_img = get_icon_image("rank" if is_rank else "level")
+        star_img = get_icon_image("dark-synchro" if frame_type == "dark-synchro" else "rank" if is_rank else "level")
+        from_left = is_rank or model.get("levelSide") == "left"
         if star_img is not None and level > 0:
             star_resized = star_img.resize((46, 46), Image.Resampling.LANCZOS)
             for i in range(min(level, 13 if is_rank else 12)):
-                # Rank stars run left to right from the left edge, Level stars right to left
-                sx = 83 + i * (46 + 5) if is_rank else 730 - 46 - i * (46 + 5)
+                # Rank stars, and a Dark Synchro's Level stars on the left, run left to right from the
+                # left edge; other Level stars right to left
+                sx = 83 + i * (46 + 5) if from_left else 730 - 46 - i * (46 + 5)
                 canvas.paste(star_resized, (sx, 148), star_resized)
     elif is_skill or category == "token":
         pass  # no attribute, Level or header (Skill: the type line goes in the text box; non-monster Token: none)

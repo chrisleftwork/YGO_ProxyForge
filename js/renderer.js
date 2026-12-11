@@ -903,8 +903,10 @@ async function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg)
     if (level > 0 && levelImg) {
       const { rightX, y, size, gap } = LAYOUT_CONFIG.level;
       const { leftX } = LAYOUT_CONFIG.rank;
+      // Rank stars run from the left, and so can a Dark Synchro's Level stars
+      const fromLeft = isRank || model.levelSide === 'left';
       for (let i = 0; i < level; i++) {
-        const starX = isRank ? leftX + i * (size + gap) : rightX - (i + 1) * size - i * gap;
+        const starX = fromLeft ? leftX + i * (size + gap) : rightX - (i + 1) * size - i * gap;
         ctx.drawImage(levelImg, starX, y, size, size);
       }
     }
@@ -1271,7 +1273,9 @@ export async function renderCard(canvas, model, watermark = { text: '', mode: 'n
     getFrameImage(model.frameType, model.linkArrows),
     model.attribute ? getAttributeImage(model.attribute) : Promise.resolve(null),
     model.cardCategory === 'monster'
-      ? getIconImage(model.levelStyle === 'rank' ? 'rank' : 'level')
+      ? getIconImage(
+          model.frameType === 'dark-synchro' ? 'dark-synchro' : model.levelStyle === 'rank' ? 'rank' : 'level'
+        )
       : Promise.resolve(null),
     model.spellTrapIcon ? getIconImage(model.spellTrapIcon) : Promise.resolve(null),
     watermark?.effectLogo ? getEffectLogoImage() : Promise.resolve(null),

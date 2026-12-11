@@ -68,6 +68,7 @@ const ATTRIBUTE_FILES = {
 const ICON_FILES = {
   level: 'icons/Level1_Star.png',
   rank: 'icons/Rank1_Star.png',
+  'dark-synchro': 'icons/DarkSynchro1_Star.png',
   'quick-play': 'icons/Quick-Play.webp',
   continuous: 'icons/Continuous.webp',
   equip: 'icons/Equip.webp',
