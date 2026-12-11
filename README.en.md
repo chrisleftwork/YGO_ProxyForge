@@ -51,13 +51,14 @@ Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** 
   - Every artwork of each card is loaded. For cards with more than one, choose **Standard**, **Alternate**, or **Ask**, which opens a chooser with a thumbnail of each artwork.
 - **🎨 5-Layer HTML5 Canvas Engine (`813 × 1185 px`):**
   - Justified effect box layout with progressive auto-scaling so long texts never clip.
-  - Per-card live controls: quantity `−`/`+`, alternate artwork switcher (`‹ 1/N ›`), local custom artwork upload, and ✎ to edit the card.
+  - Per-card live controls: quantity `−`/`+`, alternate artwork switcher (`‹ 1/N ›`), local custom artwork upload, ✎ to edit the card, and ⧉ to duplicate it.
   - Built-in proxy watermark (bottom-right or diagonal across the artwork).
 - **📝 Wording Options:** English Spell cards can say "Magic", like older cards. Normal monsters leave "Normal" off their type line (the yellow frame already shows it) unless you tick the option that puts it back.
 - **✏️ Card Editor & Card Creator:**
   - ✎ opens an edit dialog with a live preview: name, type line, effect and Pendulum text, ATK/DEF, Attribute, Level/Rank, Pendulum Scales, Link Arrows and Rating, and the Spell/Trap icon. Edits apply to every copy and to the PDF, and each field has its own reset.
   - Monster type lines have slots for the Type, Summon, Pendulum, Ability, Tuner and Effect/Normal parts, filled from the language's words. You can still type any line by hand.
   - **+ Custom Card** builds a card from scratch in any frame the app draws, plus Dark Synchro and Legendary, with your own artwork. **+ Monster Token** and **+ Non-monster Token** add blank Tokens.
+  - ⧉ adds a card again with another of its artworks, and duplicates keep to different artworks, so one deck can print several artworks of a card; it can also open the card creator starting from that card, with its text, edits and artwork.
 - **🔖 Custom Set Identifier (`GPRX-IT001`, `GPRX-EN001`, ...):**
   - Assigns an incremental set code per unique card, adapts the 2-letter language tag dynamically, persists locally (`localStorage` / `catalog.json`), and supports optional Google Sheets sync.
 - **🏅 Edition, Set Code & Passcode:** the Proxy Watermark panel sets the edition every card prints under its artwork (*1st Edition* with its raised "st", *LIMITED EDITION*, *SPEED DUEL*, *DUEL TERMINAL* or your own text) and whether its set code and passcode are the original ones, hidden or your own text. In ✎ a card can choose its own, and its own watermark text or none. Pendulum cards print them where real Pendulum cards do.
