@@ -253,6 +253,9 @@ async function renderDeckItem(item) {
 }
 
 function syncCardActionButtons(item) {
+  if (item.artLabel) {
+    item.artLabel.textContent = `${item.artIndex + 1}/${item.cardJson.card_images.length}`;
+  }
   if (item.editBtn) {
     item.editBtn.classList.toggle('is-on', state.textOverrides.has(String(item.cardJson.id)));
   }
@@ -449,7 +452,8 @@ function createCardElement(item) {
 
     const artLabel = document.createElement('span');
     artLabel.className = 'art-label';
-    artLabel.textContent = `${item.artIndex + 1}/${artCount}`;
+    // Written with ✎ and ↺, after every draw (the card creator can change the artwork too)
+    item.artLabel = artLabel;
 
     const nextArtBtn = document.createElement('button');
     nextArtBtn.type = 'button';
@@ -459,7 +463,6 @@ function createCardElement(item) {
     const cycleArt = async (delta) => {
       item.customArtUrl = null;
       item.artIndex = (item.artIndex + delta + artCount) % artCount;
-      artLabel.textContent = `${item.artIndex + 1}/${artCount}`;
       await renderDeckItem(item);
     };
 

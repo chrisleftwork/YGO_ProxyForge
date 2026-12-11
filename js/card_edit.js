@@ -88,7 +88,7 @@ let formArrows = new Set();
 // field's value, hidden ones included), untouched (what the fields would hold had the user not
 // touched them since the dialog opened: their Reset values), art (the artwork Save gives the
 // card: its custom art, a photo picked here, or null for the blank one or the artwork its card
-// data holds) }
+// data holds), artIndex (which of the card data's artworks Save gives the card) }
 let custom = null;
 
 /**
@@ -714,6 +714,45 @@ function syncLegendaryStats() {
   dom.legendaryStatsBox.hidden = dom.cardType.value !== 'legendary';
 }
 
+// Every card type's default model for a custom card, showing its artwork at artIndex
+async function mapCustomBases(cardJson, artIndex) {
+  const bases = {};
+  for (const key of Object.keys(CUSTOM_CARD_TYPES)) {
+    bases[key] = await mapCustomCardToRenderModel(
+      { ...cardJson, customCard: key },
+      host.getLang(),
+      host.getMagicWording(),
+      host.getShowNormal(),
+      artIndex
+    );
+  }
+  return bases;
+}
+
+// The ‹ n/N › switcher shows only while the custom card's data holds several artworks
+function syncArtSwitch() {
+  const count = editingItem.cardJson.card_images?.length ?? 0;
+  dom.artSwitch.hidden = count < 2;
+  dom.artLabel.textContent = `${custom.artIndex + 1}/${count}`;
+}
+
+/**
+ * Steps a custom card to its next or previous artwork: the preview shows it, with its passcode,
+ * and a photo picked here is dropped. Save makes the step the card's own.
+ */
+async function stepCustomArt(delta) {
+  const opened = custom;
+  const count = editingItem.cardJson.card_images.length;
+  const artIndex = (opened.artIndex + delta + count) % count;
+  opened.artIndex = artIndex;
+  syncArtSwitch();
+  const bases = await mapCustomBases(editingItem.cardJson, artIndex);
+  // Too late once the dialog has closed or stepped on
+  if (custom !== opened || opened.artIndex !== artIndex) return;
+  opened.bases = bases;
+  setCustomArt(null);
+}
+
 /**
  * Sets the artwork Save will give a custom card. A photo picked here that is replaced is revoked;
  * the card's own artwork is only replaced on Save.
@@ -837,17 +876,7 @@ export async function openCardEditDialog(item, create = null) {
   let current = item.model || base;
   if (isCustomCard(item.cardJson)) {
     const type = item.cardJson.customCard;
-    const bases = {};
-    for (const key of Object.keys(CUSTOM_CARD_TYPES)) {
-      const cardJson = { ...item.cardJson, customCard: key };
-      bases[key] = await mapCustomCardToRenderModel(
-        cardJson,
-        lang,
-        host.getMagicWording(),
-        host.getShowNormal(),
-        item.artIndex
-      );
-    }
+    const bases = await mapCustomBases(item.cardJson, item.artIndex);
     base = bases[type];
     current = item.model || base;
     // Opened again before the last open showed (a quick double click): drop that one's photo
@@ -862,6 +891,7 @@ export async function openCardEditDialog(item, create = null) {
       values: { ...current },
       untouched: { ...current },
       art: create?.art ?? item.customArtUrl,
+      artIndex: item.artIndex,
     };
     buildCardTypeSelect(lang);
     dom.cardType.value = type === 'legendary-stats' ? 'legendary' : type;
@@ -891,6 +921,7 @@ export async function openCardEditDialog(item, create = null) {
   dom.artResetBtn.title = t(lang, 'cardResetArtTooltip');
   for (const btn of [dom.artUploadBtn, dom.artResetBtn]) btn.setAttribute('aria-label', btn.title);
   dom.artResetBtn.hidden = !custom?.art;
+  if (custom) syncArtSwitch();
   writeForm(base, current);
 
   refreshEditState();
@@ -914,6 +945,7 @@ async function saveEdits() {
   const onCreate = custom?.onCreate;
   if (custom) {
     item.cardJson = { ...item.cardJson, customCard: custom.type };
+    item.artIndex = custom.artIndex;
     if (custom.art !== item.customArtUrl) {
       if (item.customArtUrl) URL.revokeObjectURL(item.customArtUrl);
       item.customArtUrl = custom.art;
@@ -961,6 +993,8 @@ export function initCardEditDialog(options) {
   dom.artUploadBtn = $('card-edit-art-upload');
   dom.artInput = $('card-edit-art-input');
   dom.artResetBtn = $('card-edit-art-reset');
+  dom.artSwitch = $('card-edit-art-switch');
+  dom.artLabel = $('card-edit-art-label');
   dom.name = $('card-edit-name');
   dom.typeLine = $('card-edit-typeline');
   dom.typeSlotsBox = $('card-edit-type-slots');
@@ -1012,6 +1046,8 @@ export function initCardEditDialog(options) {
     e.target.value = '';
   });
   dom.artResetBtn.addEventListener('click', () => setCustomArt(null));
+  $('card-edit-art-prev').addEventListener('click', () => stepCustomArt(-1));
+  $('card-edit-art-next').addEventListener('click', () => stepCustomArt(1));
 
   // The slots and the type line text follow each other; the text is what gets saved
   dom.typeSlotsBox.addEventListener('input', composeTypeLine);

@@ -485,6 +485,12 @@
               <input id="card-edit-art-input" type="file" accept="image/*" hidden />
               <button id="card-edit-art-reset" type="button" class="btn-mini btn-reset-art">↺</button>
             </div>
+            <!-- A card with several artworks (made from a card): ‹ n/N › steps through them -->
+            <div id="card-edit-art-switch" class="art-group" hidden>
+              <button id="card-edit-art-prev" type="button" class="btn-mini">‹</button>
+              <span id="card-edit-art-label" class="art-label"></span>
+              <button id="card-edit-art-next" type="button" class="btn-mini">›</button>
+            </div>
             <div id="card-edit-legendary-stats-box">
               <label class="edit-check" for="card-edit-legendary-stats">
                 <input id="card-edit-legendary-stats" type="checkbox" />
