@@ -193,36 +193,6 @@ export function getFrameStyle(frameType) {
   return FRAME_STYLES[frameType] || DEFAULT_STYLE;
 }
 
-const TITLE_STOPWORDS = new Set([
-  // Italian articles, prepositions & conjunctions
-  'il', 'lo', 'la', 'i', 'gli', 'le',
-  'un', 'uno', 'una',
-  'di', 'a', 'da', 'in', 'con', 'su', 'per', 'tra', 'fra',
-  'del', 'dello', 'della', 'dei', 'degli', 'delle',
-  'al', 'allo', 'alla', 'ai', 'agli', 'alle',
-  'dal', 'dallo', 'dalla', 'dai', 'dagli', 'dalle',
-  'nel', 'nello', 'nella', 'nei', 'negli', 'nelle',
-  'sul', 'sullo', 'sulla', 'sui', 'sugli', 'sulle',
-  'col', 'coi', 'e', 'ed', 'o', 'od',
-  // English
-  'the', 'an', 'of', 'to', 'on', 'at', 'by', 'for', 'from', 'with', 'and', 'or', 'as', 'into', 'onto',
-  // French
-  'les', 'des', 'du', 'de', 'au', 'aux', 'en', 'dans', 'par', 'pour', 'sur', 'avec', 'et', 'ou',
-  // German
-  'der', 'die', 'das', 'den', 'dem', 'ein', 'eine', 'einer', 'eines', 'einem', 'einen',
-  'und', 'oder', 'im', 'am', 'auf', 'aus', 'bei', 'mit', 'nach', 'von', 'vom', 'zu', 'zum', 'zur', 'für',
-  // Portuguese
-  'os', 'as', 'um', 'uma', 'uns', 'umas', 'do', 'dos', 'das', 'em', 'no', 'na', 'nos', 'nas',
-  'pelo', 'pela', 'para', 'com', 'sem',
-]);
-
-const ELIDED_STOPWORDS = new Set([
-  'l', 'gl', 'un', 'd', 'c', 's', 'm', 't', 'v',
-  'dell', 'all', 'dall', 'nell', 'sull', 'coll', 'quest', 'quell',
-]);
-
-const APOSTROPHE_SUFFIXES = new Set(['s', 't', 'm', 'd', 're', 've', 'll']);
-
 /**
  * Accent decomposition table for custom Web Fonts that lack Latin-1 extended glyphs.
  */
@@ -510,87 +480,22 @@ function fillTextWithAccents(ctx, text, x, y, maxWidth = Infinity) {
 }
 
 /**
- * Splits a card title into uppercase Small Caps runs ({ text, isLarge }).
- * All characters are uppercased; initial letters of words use the larger cap size,
- * while articles and prepositions (IL, LO, LA, DI, DEL, DELL', ...) stay small caps.
+ * Splits text into Small Caps segments ({ text, isLarge }) exactly as it is written: capital
+ * letters print full height and everything else as small caps, so names, type lines and headers
+ * keep the capitals the card data or the user gave them ("CXyz", "F.A.", "Elemental HERO",
+ * "Carta de Magia"). Nothing is recased.
  */
-function buildSmallCapsSegments(title) {
+function buildSmallCapsSegments(text) {
   const segments = [];
-  const tokens = String(title || '').split(/(\s+)/);
-  let wordIndex = 0;
-
-  const pushSeg = (text, isLarge) => {
-    if (!text) return;
+  for (const ch of String(text || '')) {
+    const isLarge = /^[\[\]\/]$/.test(ch) || (ch !== ch.toLowerCase() && ch === ch.toUpperCase());
     const prev = segments[segments.length - 1];
     if (prev && prev.isLarge === isLarge) {
-      prev.text += text;
+      prev.text += ch;
     } else {
-      segments.push({ text, isLarge });
-    }
-  };
-
-  for (const token of tokens) {
-    if (!token) continue;
-    if (/^\s+$/.test(token)) {
-      pushSeg(token, false);
-      continue;
-    }
-
-    const parts = token.split(/([-'’./:\[\]])/);
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (!part) continue;
-
-      if (/^[\[\]\/]$/.test(part)) {
-        pushSeg(part, true);
-        continue;
-      }
-
-      if (/^[-'’.:]$/.test(part)) {
-        pushSeg(part, false);
-        continue;
-      }
-
-      const prevDelim = parts[i - 1];
-      const nextDelim = parts[i + 1];
-      const isElided = (nextDelim === "'" || nextDelim === '’');
-      const afterApostrophe = (prevDelim === "'" || prevDelim === '’');
-      const alphaCore = part.replace(/^[^a-zA-ZÀ-ÿ0-9]+|[^a-zA-ZÀ-ÿ0-9]+$/g, '').toLowerCase();
-
-      if (!alphaCore) {
-        pushSeg(part.toUpperCase(), false);
-        continue;
-      }
-
-      const isApostropheSuffix = afterApostrophe && APOSTROPHE_SUFFIXES.has(alphaCore);
-      const isStopword = isApostropheSuffix || (
-        isElided
-          ? ELIDED_STOPWORDS.has(alphaCore)
-          : (wordIndex > 0 && TITLE_STOPWORDS.has(alphaCore))
-      );
-
-      const upperPart = part.toUpperCase();
-      if (isStopword) {
-        pushSeg(upperPart, false);
-      } else {
-        const firstLetterIdx = upperPart.search(/[A-ZÀ-Ÿ]/);
-        if (firstLetterIdx === -1) {
-          pushSeg(upperPart, false);
-        } else {
-          if (firstLetterIdx > 0) {
-            pushSeg(upperPart.slice(0, firstLetterIdx), false);
-          }
-          pushSeg(upperPart[firstLetterIdx], true);
-          if (firstLetterIdx + 1 < upperPart.length) {
-            pushSeg(upperPart.slice(firstLetterIdx + 1), false);
-          }
-        }
-      }
-
-      wordIndex++;
+      segments.push({ text: ch, isLarge });
     }
   }
-
   return segments;
 }
 
@@ -600,7 +505,9 @@ function buildSmallCapsSegments(title) {
  */
 function resolveSmallCapsRuns(segments, nativeSmallCaps) {
   if (!nativeSmallCaps) {
-    return segments.map((seg) => ({ text: seg.text, useSmallFont: !seg.isLarge }));
+    // Small letters print as scaled-down capitals; ß has no single capital and stays as it is
+    const upper = (text) => [...text].map((ch) => (ch.toUpperCase().length === 1 ? ch.toUpperCase() : ch)).join('');
+    return segments.map((seg) => ({ text: seg.isLarge ? seg.text : upper(seg.text), useSmallFont: !seg.isLarge }));
   }
 
   const runs = [];
@@ -929,7 +836,7 @@ function drawSpellTrapHeader(ctx, typeLine, iconImg) {
   const largeFont = `${weightPrefix}${cfg.fontSize}px ${cfg.fontFamily}`;
   const smallFont = `${weightPrefix}${Math.round(cfg.fontSize * cfg.smallCapsRatio * 10) / 10}px ${cfg.fontFamily}`;
 
-  // Each glyph with the font it needs, keeping Small Caps runs resolved per whole word
+  // Each glyph with the font it needs
   const glyphs = (str) =>
     resolveSmallCapsRuns(buildSmallCapsSegments(str), useNative).flatMap((run) =>
       [...run.text].map((ch) => ({ ch, font: run.useSmallFont ? smallFont : largeFont }))
@@ -938,7 +845,7 @@ function drawSpellTrapHeader(ctx, typeLine, iconImg) {
     ctx.font = g.font;
     return measureTextWithAccents(ctx, g.ch);
   };
-  // Cased as one line, so a preposition stays small ("Carta de Magia"), then split into words
+  // The header as written ("Carta de Magia"), split into words
   const words = glyphs(String(typeLine || '').trim().replace(/^\[|\]$/g, ''))
     .reduce((ws, g) => (/\s/.test(g.ch) ? ws.push([]) : ws[ws.length - 1].push(g), ws), [[]])
     .filter((gs) => gs.length);
