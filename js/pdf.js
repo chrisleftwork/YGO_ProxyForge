@@ -1,25 +1,52 @@
 /**
  * PDF Exporter powered by jsPDF (UMD via CDN: window.jspdf.jsPDF)
- * - Supports A4 (210x297 mm) and Letter (215.9x279.4 mm)
- * - Centered 3x3 grid of 59x86 mm cards (scaled by user %)
+ * - Paper sizes from A5 to A2, plus Letter, Legal and Tabloid
+ * - Centered grid of 59x86 mm cards (scaled by user %), as many as fit on the sheet
  * - Configurable gap in mm and corner crop marks
- * - Duplex card backs (horizontally mirrored columns: col 0 <-> col 2)
+ * - Duplex card backs (horizontally mirrored columns: first <-> last)
  */
 
 import { getBackImage } from './assets.js';
 import { CARD_WIDTH, CARD_HEIGHT, renderCard } from './renderer.js';
 
+// Same table as PAPER_SIZES_MM in server/pdf_builder.py
 const PAPER_SIZES_MM = {
+  a5: { width: 148, height: 210 },
   a4: { width: 210, height: 297 },
   letter: { width: 215.9, height: 279.4 },
+  legal: { width: 215.9, height: 355.6 },
+  a3: { width: 297, height: 420 },
+  tabloid: { width: 279.4, height: 431.8 },
+  a2: { width: 420, height: 594 },
 };
 
 const BASE_CARD_W_MM = 59;
 const BASE_CARD_H_MM = 86;
 const BLEED_MM = 0.5;
-const COLS = 3;
-const ROWS = 3;
-const CARDS_PER_PAGE = COLS * ROWS;
+
+/**
+ * Lays out as many cards as fit on the sheet, as a grid centred on it.
+ * compute_layout in server/pdf_builder.py does the same for the server export.
+ */
+export function computeLayout({ format, scale, gap }) {
+  const paper = PAPER_SIZES_MM[format] || PAPER_SIZES_MM.a4;
+  const scaleFactor = Math.max(50, Math.min(130, Number(scale) || 100)) / 100;
+  const gapMm = Math.max(0, Number(gap) || 0);
+  const cardW = BASE_CARD_W_MM * scaleFactor;
+  const cardH = BASE_CARD_H_MM * scaleFactor;
+  const cols = Math.max(1, Math.floor((paper.width + gapMm) / (cardW + gapMm)));
+  const rows = Math.max(1, Math.floor((paper.height + gapMm) / (cardH + gapMm)));
+  return {
+    paper,
+    gapMm,
+    cols,
+    rows,
+    cardW,
+    cardH,
+    startX: (paper.width - (cols * cardW + (cols - 1) * gapMm)) / 2,
+    startY: (paper.height - (rows * cardH + (rows - 1) * gapMm)) / 2,
+  };
+}
 
 /**
  * Converts a card canvas or image into a Data URL, optionally extending outer borders by bleedPx.
@@ -133,19 +160,11 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
     watermark = { text: '', mode: 'none' },
   } = options;
 
-  const paper = PAPER_SIZES_MM[format] || PAPER_SIZES_MM.a4;
-  const scaleFactor = Math.max(50, Math.min(130, Number(scale) || 100)) / 100;
-  const cardW = BASE_CARD_W_MM * scaleFactor;
-  const cardH = BASE_CARD_H_MM * scaleFactor;
-  const gapMm = Math.max(0, Number(gap) || 0);
+  const { paper, gapMm, cols, rows, cardW, cardH, startX, startY } = computeLayout({ format, scale, gap });
+  const cardsPerPage = cols * rows;
   const bleedMm = bleed ? BLEED_MM : 0;
   const bleedPx = bleedMm > 0 ? Math.round((bleedMm / cardW) * CARD_WIDTH) : 0;
   const markLen = bleedMm > 0 ? 3 : 2.5;
-
-  const gridW = COLS * cardW + (COLS - 1) * gapMm;
-  const gridH = ROWS * cardH + (ROWS - 1) * gapMm;
-  const startX = (paper.width - gridW) / 2;
-  const startY = (paper.height - gridH) / 2;
 
   // Prepare unique card Data URLs (front)
   const frontDataUrls = new Map();
@@ -186,25 +205,25 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
   const doc = new JsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: format === 'letter' ? 'letter' : 'a4',
+    format: [paper.width, paper.height],
     compress: true,
   });
 
-  const totalFrontPages = Math.ceil(flatSlots.length / CARDS_PER_PAGE);
+  const totalFrontPages = Math.ceil(flatSlots.length / cardsPerPage);
 
   for (let pageIdx = 0; pageIdx < totalFrontPages; pageIdx++) {
     if (pageIdx > 0) doc.addPage();
     if (onProgress) onProgress(pageIdx + 1, totalFrontPages);
 
     const slice = flatSlots.slice(
-      pageIdx * CARDS_PER_PAGE,
-      (pageIdx + 1) * CARDS_PER_PAGE
+      pageIdx * cardsPerPage,
+      (pageIdx + 1) * cardsPerPage
     );
 
     // Front page
     slice.forEach((itemIdx, slotIdx) => {
-      const col = slotIdx % COLS;
-      const row = Math.floor(slotIdx / COLS);
+      const col = slotIdx % cols;
+      const row = Math.floor(slotIdx / cols);
       const x = startX + col * (cardW + gapMm);
       const y = startY + row * (cardH + gapMm);
 
@@ -223,13 +242,13 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
       }
     });
 
-    // Duplex Back page (mirrored horizontally: col 0 <-> col 2)
+    // Duplex Back page (mirrored horizontally: first column <-> last column)
     if (backDataUrl) {
       doc.addPage();
       slice.forEach((_, slotIdx) => {
-        const col = slotIdx % COLS;
-        const mirroredCol = COLS - 1 - col;
-        const row = Math.floor(slotIdx / COLS);
+        const col = slotIdx % cols;
+        const mirroredCol = cols - 1 - col;
+        const row = Math.floor(slotIdx / cols);
         const x = startX + mirroredCol * (cardW + gapMm);
         const y = startY + row * (cardH + gapMm);
 

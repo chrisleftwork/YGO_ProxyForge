@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import io
+import math
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from PIL import Image
-from reportlab.lib.pagesizes import A4, letter
 from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as rl_canvas
@@ -13,13 +13,16 @@ from reportlab.pdfgen import canvas as rl_canvas
 from .config import BASE_CARD_H_MM, BASE_CARD_W_MM, BLEED_MM, CARD_HEIGHT, CARD_WIDTH
 from .renderer import apply_bleed, decode_data_url_image, get_back_image, render_card_image
 
-PAPER_SIZES = {
-    "a4": A4,
-    "letter": letter,
+# Same table as PAPER_SIZES_MM in js/pdf.js
+PAPER_SIZES_MM = {
+    "a5": (148.0, 210.0),
+    "a4": (210.0, 297.0),
+    "letter": (215.9, 279.4),
+    "legal": (215.9, 355.6),
+    "a3": (297.0, 420.0),
+    "tabloid": (279.4, 431.8),
+    "a2": (420.0, 594.0),
 }
-COLS = 3
-ROWS = 3
-CARDS_PER_PAGE = COLS * ROWS
 
 
 def _to_jpeg_reader(img: Image.Image, quality: int = 92) -> ImageReader:
@@ -57,6 +60,22 @@ def _draw_crop_marks(c: rl_canvas.Canvas, x_mm: float, y_bottom_mm: float, w_mm:
     c.restoreState()
 
 
+def compute_layout(
+    page_w_mm: float, page_h_mm: float, scale_factor: float, gap_mm: float
+) -> tuple[int, int, float, float, float, float]:
+    """Lays out as many cards as fit on the sheet, as a grid centred on it (computeLayout in js/pdf.js).
+
+    Returns (cols, rows, card_w_mm, card_h_mm, start_x_mm, start_top_y_mm).
+    """
+    card_w_mm = BASE_CARD_W_MM * scale_factor
+    card_h_mm = BASE_CARD_H_MM * scale_factor
+    cols = max(1, math.floor((page_w_mm + gap_mm) / (card_w_mm + gap_mm)))
+    rows = max(1, math.floor((page_h_mm + gap_mm) / (card_h_mm + gap_mm)))
+    start_x_mm = (page_w_mm - (cols * card_w_mm + (cols - 1) * gap_mm)) / 2.0
+    start_top_y_mm = (page_h_mm - (rows * card_h_mm + (rows - 1) * gap_mm)) / 2.0
+    return cols, rows, card_w_mm, card_h_mm, start_x_mm, start_top_y_mm
+
+
 def build_deck_pdf(payload: dict[str, Any]) -> bytes:
     items = payload.get("items") or []
     options = payload.get("options") or {}
@@ -64,15 +83,15 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
         raise ValueError("No cards provided for PDF generation.")
 
     fmt = options.get("format", "a4")
-    page_w_pt, page_h_pt = PAPER_SIZES.get(fmt, A4)
-    page_w_mm = page_w_pt / mm
-    page_h_mm = page_h_pt / mm
+    page_w_mm, page_h_mm = PAPER_SIZES_MM.get(fmt, PAPER_SIZES_MM["a4"])
 
     scale_pct = max(50.0, min(130.0, float(options.get("scale", 100))))
     scale_factor = scale_pct / 100.0
-    card_w_mm = BASE_CARD_W_MM * scale_factor
-    card_h_mm = BASE_CARD_H_MM * scale_factor
     gap_mm = max(0.0, float(options.get("gap", 1)))
+    cols, rows, card_w_mm, card_h_mm, start_x_mm, start_top_y_mm = compute_layout(
+        page_w_mm, page_h_mm, scale_factor, gap_mm
+    )
+    cards_per_page = cols * rows
     crop_marks = bool(options.get("cropMarks", True))
     bleed = bool(options.get("bleed", True))
     bleed_mm = BLEED_MM if bleed else 0.0
@@ -82,11 +101,6 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
     watermark = options.get("watermark") or {}
     back_mode = options.get("backMode", "none")
     custom_back_data_url = options.get("customBackDataUrl") or ""
-
-    grid_w_mm = COLS * card_w_mm + (COLS - 1) * gap_mm
-    grid_h_mm = ROWS * card_h_mm + (ROWS - 1) * gap_mm
-    start_x_mm = (page_w_mm - grid_w_mm) / 2.0
-    start_top_y_mm = (page_h_mm - grid_h_mm) / 2.0
 
     # Render unique cards in parallel
     def _render_one(item: dict[str, Any]) -> ImageReader:
@@ -122,17 +136,17 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
         flat_slots.extend([idx] * qty)
 
     pdf_buf = io.BytesIO()
-    c = rl_canvas.Canvas(pdf_buf, pagesize=(page_w_pt, page_h_pt), pageCompression=1)
+    c = rl_canvas.Canvas(pdf_buf, pagesize=(page_w_mm * mm, page_h_mm * mm), pageCompression=1)
 
-    total_pages = (len(flat_slots) + CARDS_PER_PAGE - 1) // CARDS_PER_PAGE
+    total_pages = (len(flat_slots) + cards_per_page - 1) // cards_per_page
     for page_idx in range(total_pages):
         if page_idx > 0:
             c.showPage()
 
-        chunk = flat_slots[page_idx * CARDS_PER_PAGE : (page_idx + 1) * CARDS_PER_PAGE]
+        chunk = flat_slots[page_idx * cards_per_page : (page_idx + 1) * cards_per_page]
         for slot_idx, item_idx in enumerate(chunk):
-            col = slot_idx % COLS
-            row = slot_idx // COLS
+            col = slot_idx % cols
+            row = slot_idx // cols
             x_mm = start_x_mm + col * (card_w_mm + gap_mm)
             top_y_mm = start_top_y_mm + row * (card_h_mm + gap_mm)
             bottom_y_mm = page_h_mm - top_y_mm - card_h_mm
@@ -151,9 +165,9 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
         if back_reader is not None:
             c.showPage()
             for slot_idx in range(len(chunk)):
-                col = slot_idx % COLS
-                mirrored_col = COLS - 1 - col
-                row = slot_idx // COLS
+                col = slot_idx % cols
+                mirrored_col = cols - 1 - col
+                row = slot_idx // cols
                 x_mm = start_x_mm + mirrored_col * (card_w_mm + gap_mm)
                 top_y_mm = start_top_y_mm + row * (card_h_mm + gap_mm)
                 bottom_y_mm = page_h_mm - top_y_mm - card_h_mm

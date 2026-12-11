@@ -15,7 +15,7 @@ import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
 import { renderCard } from './renderer.js';
 import { initCardEditDialog, openCardEditDialog, applyCardEdits } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
-import { exportDeckToPdf } from './pdf.js';
+import { computeLayout, exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 
 const state = {
@@ -817,10 +817,11 @@ function bindEvents() {
     };
     try {
       if (state.hasPythonBackend) {
+        const { cols, rows } = computeLayout(state.pdf);
         setStatus(
           t(state.lang, 'exportingPdf', {
             page: 1,
-            total: Math.max(1, Math.ceil(state.deck.reduce((s, d) => s + d.qty, 0) / 9)),
+            total: Math.max(1, Math.ceil(state.deck.reduce((s, d) => s + d.qty, 0) / (cols * rows))),
           }),
           'info'
         );
