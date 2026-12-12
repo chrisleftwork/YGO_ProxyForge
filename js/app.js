@@ -11,7 +11,7 @@ import { isBlankToken, createBlankTokenCardJson, mapBlankTokenToRenderModel } fr
 import { isCustomCard, createCustomCardJson, mapCustomCardToRenderModel } from './custom_card.js';
 import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
-import { initTokenStats, refetchTokenStats } from './tokens.js';
+import { initTokenStats, needsTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
 import { renderCard } from './renderer.js';
 import { initCardEditDialog, openCardEditDialog, applyCardEdits, applyCardText, editKeyOf } from './card_edit.js';
@@ -308,6 +308,19 @@ function rerenderAllCards() {
     return Promise.all(state.deck.map((item) => renderDeckItem(item)));
   });
   return pendingRerender;
+}
+
+// Tokens loaded before ./token_stats.json arrived were drawn without their stats. Once it has
+// loaded, the ones it fills are drawn again; if it is missing they keep what they have.
+let tokenStatsSettled = null;
+function whenTokenStatsSettled() {
+  tokenStatsSettled ??= initTokenStats()
+    .then(() => {
+      const missing = state.deck.filter((item) => needsTokenStats(item.cardJson));
+      return Promise.all(missing.map((item) => renderDeckItem(item)));
+    })
+    .catch((err) => console.warn('[Tokens] Unable to redraw Tokens:', err));
+  return tokenStatsSettled;
 }
 
 /**
@@ -1258,6 +1271,8 @@ function bindEvents() {
       watermark: state.watermark,
     };
     try {
+      // A PDF started before the Token stats arrived waits for them
+      await whenTokenStatsSettled();
       if (state.hasPythonBackend) {
         const { cols, rows } = computeLayout(state.pdf);
         setStatus(
@@ -1302,7 +1317,7 @@ async function init() {
     preloadCoreAssets(),
     initCatalog(),
     initEdisonErrata(),
-    initTokenStats(),
+    whenTokenStatsSettled(),
     detectPythonBackend(),
   ]);
   state.hasPythonBackend = hasPython;
