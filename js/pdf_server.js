@@ -47,6 +47,12 @@ function imageElementToDataUrl(img) {
   return canvas.toDataURL('image/png');
 }
 
+/**
+ * The server revision this app needs (see health in server/main.py): 2 answers /api/measure-text
+ * with omitted counts. A server without "api" in its health answer is revision 1.
+ */
+export const SERVER_API = 2;
+
 /** How long Export PDF waits for the server's text fit check (see measureTextViaPythonServer). */
 export const TEXT_MEASURE_WAIT_MS = 30000;
 
@@ -59,6 +65,33 @@ export class TextFitCheckError extends Error {
   constructor(message, options) {
     super(message, options);
     this.name = 'TextFitCheckError';
+  }
+}
+
+/**
+ * The text fit check failed because the local server is older than this app (SERVER_API): it was
+ * started before the app's files were updated, and only a restart of the server mends it.
+ */
+export class ServerOutdatedError extends TextFitCheckError {
+  constructor(message, options) {
+    super(message, options);
+    this.name = 'ServerOutdatedError';
+  }
+}
+
+/** The server's revision as its health answer gives it (1 if it has none), or null if it does not answer. */
+async function serverApi() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
+  try {
+    const resp = await fetch('/api/health', { signal: controller.signal, cache: 'no-store' });
+    if (!resp.ok) return null;
+    const api = (await resp.json())?.api;
+    return Number.isInteger(api) ? api : 1;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -112,9 +145,24 @@ function checkedMeasureResults(data, expected) {
  * @returns {Promise<Map<string, { key: string, size: number, tight: boolean, lines: number,
  *   lost: number, omitted: number }>[]>} each model's boxes by key
  * @throws {TextFitCheckError} if the server fails, does not answer in time or answers with
- *   results that are not complete (see checkedMeasureResults)
+ *   results that are not complete (see checkedMeasureResults): a ServerOutdatedError if the
+ *   server is older than SERVER_API, whatever the failure
  */
 export async function measureTextViaPythonServer(models, expected) {
+  try {
+    return await measureText(models, expected);
+  } catch (err) {
+    const api = await serverApi();
+    if (api !== null && api < SERVER_API) {
+      throw new ServerOutdatedError(`Local server is revision ${api}, the app needs ${SERVER_API}: ${err.message}`, {
+        cause: err,
+      });
+    }
+    throw err;
+  }
+}
+
+async function measureText(models, expected) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TEXT_MEASURE_WAIT_MS);
   try {

@@ -29,6 +29,7 @@ import {
   detectPythonBackend,
   exportDeckViaPythonServer,
   measureTextViaPythonServer,
+  ServerOutdatedError,
   TextFitCheckError,
 } from './pdf_server.js';
 import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
@@ -2201,7 +2202,9 @@ function bindEvents() {
       console.error(err);
       // Nothing is changed or saved: Export PDF, enabled again, checks again
       const message =
-        err instanceof TextFitCheckError
+        err instanceof ServerOutdatedError
+          ? t(state.lang, 'serverOutdated')
+          : err instanceof TextFitCheckError
           ? t(state.lang, 'fitCheckFailed')
           : t(state.lang, 'errorGeneric', { msg: err.message });
       // No PDF was made: said even if newer work has the status line now (CL-Q09)

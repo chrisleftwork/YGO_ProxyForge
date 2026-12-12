@@ -24,8 +24,11 @@ app.add_middleware(
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "engine": "python-pillow-reportlab"}
+def health() -> dict[str, Any]:
+    """api counts the server's revisions that the app depends on (SERVER_API in
+    js/pdf_server.js): raise both together when the app needs a route or a field of an answer that
+    an older server lacks, so that a server started before an update is told apart."""
+    return {"status": "ok", "engine": "python-pillow-reportlab", "api": 2}
 
 
 @app.post("/api/render-card")
