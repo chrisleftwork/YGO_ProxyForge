@@ -66,7 +66,8 @@ const isCount = (n) => Number.isInteger(n) && n >= 0;
 
 /**
  * The results of /api/measure-text, if they hold one row for each box `expected` names, card by
- * card, each with whole numbers of lines and of lost lines (no more lost than there are lines).
+ * card, each with whole numbers of lines, of lost lines (no more lost than there are lines) and of
+ * characters on those (omitted, none when no line is lost).
  * @throws {TextFitCheckError} for anything else: a missing, extra, repeated or unknown box, a
  *   missing or extra card, or a row that is not a count
  */
@@ -85,8 +86,15 @@ function checkedMeasureResults(data, expected) {
       const key = row?.key;
       if (typeof key !== 'string' || !want.has(key)) fail(`card ${i} has an unknown box ${JSON.stringify(key)}`);
       if (byKey.has(key)) fail(`card ${i} has box ${key} twice`);
-      if (!isCount(row.lines) || !isCount(row.lost) || row.lost > row.lines) {
-        fail(`card ${i} box ${key} has lines ${JSON.stringify(row.lines)}, lost ${JSON.stringify(row.lost)}`);
+      if (
+        !isCount(row.lines) ||
+        !isCount(row.lost) ||
+        row.lost > row.lines ||
+        !isCount(row.omitted) ||
+        (row.lost === 0 && row.omitted > 0)
+      ) {
+        const counts = { lines: row.lines, lost: row.lost, omitted: row.omitted };
+        fail(`card ${i} box ${key} has ${JSON.stringify(counts)}`);
       }
       byKey.set(key, row);
     }
@@ -102,7 +110,7 @@ function checkedMeasureResults(data, expected) {
  * @param {object[]} models CardRenderModels
  * @param {string[][]} expected the keys of the boxes of each model (see measureCardText)
  * @returns {Promise<Map<string, { key: string, size: number, tight: boolean, lines: number,
- *   lost: number }>[]>} each model's boxes by key
+ *   lost: number, omitted: number }>[]>} each model's boxes by key
  * @throws {TextFitCheckError} if the server fails, does not answer in time or answers with
  *   results that are not complete (see checkedMeasureResults)
  */

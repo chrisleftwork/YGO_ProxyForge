@@ -1443,9 +1443,9 @@ export async function prepareCard(model, watermark = { text: '', mode: 'none', e
 let measureCtx = null;
 
 /**
- * What a card's choice to print a box without its last lines was made for: the box's text,
- * geometry, fonts and Shrink choice, hashed (FNV-1a). Any change to them makes it a new layout,
- * which asks again.
+ * The layout a card's choice to print a box without its last lines was made for (see
+ * fitApproval): the box's text, geometry, fonts and Shrink choice, hashed (FNV-1a). Any change to
+ * them makes it a new layout, which asks again.
  */
 function fitSignature(box) {
   const { key: boxKey, text, width, maxHeight, fontFamily, maxSize, minSize, shrink } = box;
@@ -1459,18 +1459,60 @@ function fitSignature(box) {
 }
 
 /**
+ * The layout of each box of a card whose text is fitted by size (see fittedTextBoxes), by its
+ * signature (see fitSignature), without measuring it.
+ * @param {object} model CardRenderModel
+ * @returns {{ key: 'desc' | 'pendDesc', signature: string }[]}
+ */
+export function textFitLayouts(model) {
+  return fittedTextBoxes(model).map((box) => ({ key: box.key, signature: fitSignature(box) }));
+}
+
+/**
+ * A card's choice to print a box without the lines it loses, as kept in its <box>Accepted (which
+ * lists one for each layout and measure it was made for, space-separated): the box's layout (see
+ * fitSignature) and what it loses there, as measured by the fonts that print it: its lines, the
+ * lines left off and the characters on them, spaces aside (omitted). With the text, these say
+ * which text is left off; the choice stands for no other.
+ */
+export function fitApproval(signature, { lines, lost, omitted }) {
+  return `${signature}/${lines}/${lost}/${omitted}`;
+}
+
+// The layout a choice made by fitApproval was made for
+export function fitApprovalLayout(approval) {
+  return approval.split('/')[0];
+}
+
+// The choices a card holds to print a box ('desc' or 'pendDesc') without its last lines
+export function fitApprovals(model, boxKey) {
+  return String(model?.[`${boxKey}Accepted`] ?? '').split(' ').filter(Boolean);
+}
+
+// The characters, spaces aside, on the lines of a layout that do not print: lines from `shown`
+// up to the last one with text (as omitted in measure_card_text in server/renderer.py)
+function omittedCharacters(lines, shown, count) {
+  let omitted = 0;
+  for (const line of lines.slice(shown, count)) {
+    for (const ch of line.text) if (!/\s/u.test(ch)) omitted++;
+  }
+  return omitted;
+}
+
+/**
  * How the text of each box fitted by size (see fittedTextBoxes) prints on a card, measured with
  * the card fonts exactly as the card is drawn: the size it prints at and whether with tighter lines
- * (tight, see layoutFittedBox), the lines it wraps to (up to the last one with text) and how many
- * of those are left off, how many lines the box holds at its largest size and at its smallest,
- * and the card's choices for it: shrink, and accepted when it is to print without the lines it
- * loses (its <key>Accepted lists the signature of this very layout: copies of a card with another
- * errata choice have their own). The browser's fonts measure
- * close to, not exactly as, the server's (see measure_card_text in server/renderer.py).
+ * (tight, see layoutFittedBox), the lines it wraps to (up to the last one with text), how many of
+ * those are left off and the characters on them (omitted), how many lines the box holds at its
+ * largest size and at its smallest, and the card's choices for it: shrink, and accepted when it
+ * is to print without the lines it loses, these very lines of this very layout (approval, see
+ * fitApproval: copies of a card with another errata choice have their own). The browser's fonts
+ * measure close to, not exactly as, the server's (see measure_card_text in server/renderer.py).
  * @param {object} model CardRenderModel
  * @returns {Promise<{ key: 'desc' | 'pendDesc', size: number, tight: boolean, maxSize: number,
- *   minSize: number, lines: number, lost: number, capacityFull: number, capacityMin: number,
- *   shrink: boolean, signature: string, accepted: boolean }[]>}
+ *   minSize: number, lines: number, lost: number, omitted: number, capacityFull: number,
+ *   capacityMin: number, shrink: boolean, signature: string, approval: string,
+ *   accepted: boolean }[]>}
  */
 export async function measureCardText(model) {
   await ensureFontsLoaded();
@@ -1488,6 +1530,9 @@ export async function measureCardText(model) {
     let capacityMin = 0;
     while (!(y + capacityMin * (minSize * lineHeightRatio) + minSize > y + maxHeight + 4)) capacityMin++;
     const signature = fitSignature(box);
+    const lost = Math.max(0, lines - layout.shown);
+    const omitted = omittedCharacters(layout.lines, layout.shown, lines);
+    const approval = fitApproval(signature, { lines, lost, omitted });
     return {
       key: box.key,
       size: layout.size,
@@ -1495,12 +1540,14 @@ export async function measureCardText(model) {
       maxSize,
       minSize,
       lines,
-      lost: Math.max(0, lines - layout.shown),
+      lost,
+      omitted,
       capacityFull,
       capacityMin,
       shrink: box.shrink,
       signature,
-      accepted: String(model[`${box.key}Accepted`] ?? '').split(' ').includes(signature),
+      approval,
+      accepted: fitApprovals(model, box.key).includes(approval),
     };
   });
 }

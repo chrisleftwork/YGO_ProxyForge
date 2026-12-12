@@ -17,7 +17,7 @@
  */
 
 import { t, translateAttribute, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
-import { renderCard, measureCardText } from './renderer.js';
+import { renderCard, measureCardText, fitApprovalLayout, fitApprovals } from './renderer.js';
 import { LINK_ARROW_ORDER, getAttributeAssetUrl, getIconAssetUrl, releaseObjectUrl } from './assets.js';
 import { CUSTOM_CARD_TYPES, isCustomCard, mapCustomCardToRenderModel } from './custom_card.js';
 
@@ -94,7 +94,8 @@ let custom = null;
 // creator and while the dialog is closed
 let formBase = null;
 // The card's choices for text that does not fit its box, as the buttons under the box set them
-// (see fitField): <box>Shrink (true or null) and <box>Accepted (a layout's signature or null)
+// (see fitField): <box>Shrink (true or null) and <box>Accepted (the choices to print it without
+// its last lines, see fitApproval in js/renderer.js, or null)
 const fitChoices = {};
 // The latest measurement of the preview's boxes (see showTextFit), by box key
 let lastFit = {};
@@ -168,8 +169,9 @@ function cardTextField(key, applies) {
 /**
  * The choices for text that loses lines in a box ('desc' or 'pendDesc', see measureCardText in
  * js/renderer.js), stored with the card's edits: <box>Shrink tightens the box's lines, and
- * <box>Accepted prints it without the lines it loses, for as long as the text and its layout stay
- * the ones it was chosen for. They have no form control: the buttons under the box set them.
+ * <box>Accepted prints it without the very lines it loses, for as long as the text and its layout
+ * stay the ones it was chosen for: once a Save changes them, even back, it asks again (see
+ * keepFitApprovals in js/app.js). They have no form control: the buttons under the box set them.
  */
 function fitField(box, applies) {
   const keys = [`${box}Shrink`, `${box}Accepted`];
@@ -818,18 +820,22 @@ function showTextFit(boxes, lang) {
 }
 
 /**
- * A button under a box: Shrink to fit, Print without these lines (for the layout the preview
- * shows; copies of the card with another layout keep theirs, see measureCardText), or Undo.
+ * A button under a box: Shrink to fit, Print without these lines (the lines the preview leaves
+ * off, in the layout it shows; copies of the card with another layout keep theirs, see
+ * measureCardText), or Undo, which takes back Print without these lines for this layout, as the
+ * browser and the local server measure it.
  */
 function chooseTextFit(box, action, undo) {
-  const signature = lastFit[box]?.signature;
-  if (!editingItem || !signature) return;
-  const accepted = new Set(String(fitChoices[`${box}Accepted`] ?? '').split(' ').filter(Boolean));
+  const fit = lastFit[box];
+  if (!editingItem || !fit) return;
+  let accepted = fitApprovals(fitChoices, box);
   if (action === 'shrink') fitChoices[`${box}Shrink`] = true;
-  if (action === 'accept') accepted.add(signature);
+  if (action === 'accept') accepted.push(fit.approval);
   if (action === 'undo' && undo === 'shrink') fitChoices[`${box}Shrink`] = null;
-  if (action === 'undo' && undo === 'accept') accepted.delete(signature);
-  if (action !== 'shrink') fitChoices[`${box}Accepted`] = [...accepted].join(' ') || null;
+  if (action === 'undo' && undo === 'accept') {
+    accepted = accepted.filter((approval) => fitApprovalLayout(approval) !== fit.signature);
+  }
+  if (action !== 'shrink') fitChoices[`${box}Accepted`] = [...new Set(accepted)].join(' ') || null;
   refreshEditState();
 }
 
@@ -1104,8 +1110,11 @@ async function saveEdits() {
   if (!item) return;
   rebaseForm();
   const base = dialogBase();
-  const edits = collectEdits(base, readForm(base));
   const cardId = editKeyOf(item);
+  // A choice to print a box without its last lines that the card held stays only while its layout
+  // stays as it was: a change asks again, even one back to the layout it was made for
+  const saved = host.overrides.get(cardId);
+  const edits = host.keepFitApprovals(cardId, saved, collectEdits(base, readForm(base)), { item, base });
   const onCreate = custom?.onCreate;
   if (custom) {
     item.cardJson = { ...item.cardJson, customCard: custom.type };
@@ -1137,8 +1146,11 @@ async function resetAllEdits() {
  * Wires the dialog up once at startup.
  * @param {{ overrides: Map<string, object>, getLang: () => string, getWatermark: () => object,
  *   getCardText: () => object, getMagicWording: () => boolean, getShowNormal: () => boolean,
- *   onChange: (cardId: string) => Promise<void> }} options overrides and onChange take the key
- *   of editKeyOf
+ *   keepFitApprovals: (cardId: string, before: object, after: object,
+ *   editing: { item: object, base: object }) => object,
+ *   onChange: (cardId: string) => Promise<void> }} options overrides, keepFitApprovals (what
+ *   Save keeps of the card's choices to print a box without its last lines) and onChange take the
+ *   key of editKeyOf
  */
 export function initCardEditDialog(options) {
   host = options;

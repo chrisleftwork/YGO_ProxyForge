@@ -573,9 +573,10 @@ def _fitted_text_boxes(model: dict[str, Any]) -> list[dict[str, Any]]:
 def measure_card_text(model: dict[str, Any]) -> list[dict[str, Any]]:
     """How the text of each box fitted by size prints on a card, measured with the card fonts as
     the card is drawn: the size it prints at and whether with tighter lines, the lines it wraps to
-    (up to the last one with text) and how many of those are left off, and how many lines the box
-    holds at its largest size and at its smallest (mirrors measureCardText in js/renderer.js, which
-    the app checks before it exports: Pillow's metrics are close to the browser's, not the same)."""
+    (up to the last one with text), how many of those are left off and the characters on them,
+    spaces aside (omitted), and how many lines the box holds at its largest size and at its
+    smallest (mirrors measureCardText in js/renderer.js, which the app checks before it exports:
+    Pillow's metrics are close to the browser's, not the same)."""
     draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     result = []
     for box in _fitted_text_boxes(model):
@@ -589,10 +590,11 @@ def measure_card_text(model: dict[str, Any]) -> list[dict[str, Any]]:
         capacity_min = 0
         while not y + capacity_min * min_lh + min_lh > y + max_h + 6:
             capacity_min += 1
+        omitted = sum(1 for line in lines[shown:count] for ch in line if not ch.isspace())
         result.append(
             dict(key=box["key"], size=font.size, tight=tight, maxSize=max_size, minSize=min_size, lines=count,
-                 lost=max(0, count - shown), capacityFull=capacity_full, capacityMin=capacity_min,
-                 shrink=box["shrink"])
+                 lost=max(0, count - shown), omitted=omitted, capacityFull=capacity_full,
+                 capacityMin=capacity_min, shrink=box["shrink"])
         )
     return result
 

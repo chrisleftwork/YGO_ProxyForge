@@ -13,7 +13,14 @@ import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, needsTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon, releaseObjectUrl } from './assets.js';
-import { prepareCard, measureCardText } from './renderer.js';
+import {
+  prepareCard,
+  measureCardText,
+  textFitLayouts,
+  fitApproval,
+  fitApprovalLayout,
+  fitApprovals,
+} from './renderer.js';
 import { initCardEditDialog, openCardEditDialog, refreshCardEditDialog, applyCardEdits, applyCardText, editKeyOf } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
@@ -634,12 +641,14 @@ function exportItems(snapshot, urls) {
 
 /**
  * The boxes of a snapshot's cards (see takeExportSnapshot) whose text loses lines with no choice
- * for it (see measureCardText), once for each edit key, box and layout: copies of a card share
- * their edits, so their choices. `extra` holds edits by key, laid over the cards' own, that are
- * not kept yet. A PDF made by the local server (viaServer) loses the lines the server's fonts lose:
- * they wrap slightly differently from the browser's, so only the server's count stands for it.
+ * for it (see measureCardText), once for each edit key, box, layout and loss: copies of a card
+ * share their edits, so their choices. `extra` holds edits by key, laid over the cards' own, that
+ * are not kept yet. A PDF made by the local server (viaServer) loses the lines the server's fonts
+ * lose: they wrap slightly differently from the browser's, so only the server's measure stands for
+ * it, and a choice stands only for the very lines it was made for (see fitApproval): one made for
+ * the browser's count, or for other lines, asks again.
  * @returns {Promise<{ key: string, tile: object, box: 'desc' | 'pendDesc', name: string,
- *   lost: number, lines: number, signature: string }[]>}
+ *   lost: number, lines: number, approval: string }[]>}
  * @throws {TextFitCheckError} for a PDF made by the server, if the server or the browser cannot
  *   measure every box (see measureTextViaPythonServer): the PDF is not made
  */
@@ -667,21 +676,71 @@ async function unsettledTextFit(snapshot, viaServer, extra = new Map()) {
     );
     cards.forEach((card, i) => {
       card.boxes = card.boxes.map((b) => {
-        const { lost, lines } = measured[i].get(b.key);
-        return { ...b, lost, lines };
+        const { lost, lines, omitted } = measured[i].get(b.key);
+        const approval = fitApproval(b.signature, { lines, lost, omitted });
+        const accepted = fitApprovals(card.model, b.key).includes(approval);
+        return { ...b, lost, lines, omitted, approval, accepted };
       });
     });
   }
   const found = new Map();
   for (const { key, tile, model, boxes } of cards) {
     for (const box of boxes) {
-      const id = JSON.stringify([key, box.key, box.signature]);
+      const id = JSON.stringify([key, box.key, box.approval]);
       if (box.lost === 0 || box.accepted || found.has(id)) continue;
-      const { lost, lines, signature } = box;
-      found.set(id, { key, tile, box: box.key, name: model.name, lost, lines, signature });
+      const { lost, lines, approval } = box;
+      found.set(id, { key, tile, box: box.key, name: model.name, lost, lines, approval });
     }
   }
   return [...found.values()];
+}
+
+// The layout of each box (see textFitLayouts) of a card drawn from `base`, a generated model (see
+// buildModel), with `edits`, by box key
+function fitLayoutsWith(base, edits) {
+  const model = applyCardText(applyCardEdits({ ...base }, edits, state.lang), state.cardText, edits);
+  return new Map(textFitLayouts(model).map(({ key, signature }) => [key, signature]));
+}
+
+/**
+ * A card's edits (by key, see editKeyOf) as they are kept when they change from `before` to
+ * `after`. A choice to print a box without its last lines (see fitApproval) that the card held
+ * before stays only for a copy whose layout of that box the change leaves as it was: any other
+ * change asks again, even one back to a text or layout chosen for earlier (A, then B, then A
+ * again), and so does a choice for a layout no copy showed. A choice made with the change (the
+ * edit dialog's or Export PDF's) stays for a layout a copy takes. Copies with another layout
+ * (another errata choice) keep theirs. Each copy's layout comes from the generated model it is
+ * drawn from; `editing` ({ item, base }) is the copy the edit dialog saves and the generated model
+ * it saves it with (a custom card can change its type there), in the list or not yet.
+ */
+function keepFitApprovals(key, before, after, editing = null) {
+  const copies = state.deck.filter((item) => editKeyOf(item) === key && item !== editing?.item);
+  const layouts = copies.map((item) => [item.baseModel, item.baseModel]);
+  if (editing) layouts.push([editing.item.baseModel, editing.base]);
+  const changes = layouts.map(([was, base]) => ({
+    before: was ? fitLayoutsWith(was, before) : new Map(),
+    after: base ? fitLayoutsWith(base, after) : new Map(),
+  }));
+  const kept = { ...after };
+  for (const box of ['desc', 'pendDesc']) {
+    const field = `${box}Accepted`;
+    const held = new Set(fitApprovals(before, box));
+    const taken = new Set(changes.map((c) => c.after.get(box)));
+    const same = changes.filter((c) => c.before.get(box) === c.after.get(box));
+    const unchanged = new Set(same.map((c) => c.after.get(box)));
+    const approvals = [...new Set(fitApprovals(after, box))].filter((approval) =>
+      (held.has(approval) ? unchanged : taken).has(fitApprovalLayout(approval))
+    );
+    if (approvals.length > 0) kept[field] = approvals.join(' ');
+    else delete kept[field];
+  }
+  return kept;
+}
+
+// Keeps a card's edits (by key, see editKeyOf), none when nothing is left of them
+function keepCardEdits(key, edits) {
+  if (Object.keys(edits).length > 0) state.textOverrides.set(key, edits);
+  else state.textOverrides.delete(key);
 }
 
 // Settles the open text fit question (see askTextFit)
@@ -731,7 +790,8 @@ function askTextFit(pending, again) {
  * choices made for it. The choices are also kept with the card's edits, but only if the card is
  * still in the list as it was at the click (see isTileUnchanged): a card cleared, removed or
  * loaded again, or edits saved or reset meanwhile, keep what was done to them, and are asked
- * about again next time.
+ * about again next time. A Shrink to fit kept changes the layout of the card's copies, so their
+ * earlier Print without these lines is dropped (see keepFitApprovals).
  * viaServer: the PDF is made by the local server (see unsettledTextFit).
  * @returns {Promise<boolean>} whether the PDF goes ahead
  * @throws {TextFitCheckError} if the text fit cannot be checked (see unsettledTextFit): no card
@@ -749,12 +809,13 @@ async function settleTextFit(snapshot, viaServer) {
     if (pending.length > 0) answer = await askTextFit(pending, true);
   }
   if (answer === 'accept') {
-    for (const { key, tile, box, signature } of pending) {
-      // Copies of a card with another layout (another errata choice) each keep their own
+    for (const { key, tile, box, approval } of pending) {
+      // For these very lines of this layout: copies of a card with another layout (another
+      // errata choice) each keep their own, and so does the browser's measure of the same layout
       const field = `${box}Accepted`;
       const kept = choices.get(key)?.[field] ?? tile.input.edits?.[field];
-      const signatures = new Set(String(kept ?? '').split(' ').filter(Boolean)).add(signature);
-      choose(key, { [field]: [...signatures].join(' ') });
+      const approvals = new Set(fitApprovals({ [field]: kept }, box)).add(approval);
+      choose(key, { [field]: [...approvals].join(' ') });
     }
   } else if (answer !== 'shrink') {
     const uid = answer.startsWith('edit:') ? answer.slice(5) : null;
@@ -768,7 +829,8 @@ async function settleTextFit(snapshot, viaServer) {
     const keep = tiles.some((tile) => isTileUnchanged(snapshot, tile));
     for (const tile of tiles) tile.input = { ...tile.input, edits: { ...tile.input.edits, ...chosen } };
     if (keep) {
-      state.textOverrides.set(key, { ...state.textOverrides.get(key), ...chosen });
+      const kept = state.textOverrides.get(key);
+      keepCardEdits(key, keepFitApprovals(key, kept, { ...kept, ...chosen }));
       rerenderItemsWithId(key);
     }
   }
@@ -1662,6 +1724,7 @@ function bindEvents() {
     getCardText: () => state.cardText,
     getMagicWording: () => state.useMagicWording,
     getShowNormal: () => state.showNormal,
+    keepFitApprovals,
     onChange: rerenderItemsWithId,
   });
   // Photos let go of while the dialog was open, which can show one (see releasePhoto)
