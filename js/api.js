@@ -13,7 +13,9 @@ const BATCH_DELAY_MS = 120;
 const NAME_BATCH_SIZE = 20;
 
 const memoryCache = new Map();
-const nameToIdCache = new Map();
+// The card each name lookup gave, by language and name, so a name looked up again gives the same
+// card with its artworks in the same order (the card cache by ID can hold another order since)
+const nameCache = new Map();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -153,15 +155,17 @@ async function fetchByIds(ids, lang, failures) {
  * 1. Try exact name in active language
  * 2. If 400/404 and lang !== 'en', try exact name in English to get ID, then fetch ID in active language
  * 3. If still not found, try fuzzy name (fname) in active lang then English
+ * A name looked up again in the same language gives the card it gave the first time.
  */
 async function fetchByName(name, lang) {
   const cacheKey = `${lang}:${name.toLowerCase()}`;
-  if (nameToIdCache.has(cacheKey)) {
-    const cachedId = nameToIdCache.get(cacheKey);
-    const cachedCard = readLocalCache(lang, cachedId);
-    if (cachedCard) return cachedCard;
-  }
+  if (nameCache.has(cacheKey)) return nameCache.get(cacheKey);
+  const card = await lookUpName(name, lang);
+  if (card) nameCache.set(cacheKey, card);
+  return card;
+}
 
+async function lookUpName(name, lang) {
   const encoded = encodeURIComponent(name);
 
   // 1. Direct query in target language
@@ -170,7 +174,6 @@ async function fetchByName(name, lang) {
     if (Array.isArray(json.data) && json.data[0]) {
       const card = json.data[0];
       writeLocalCache(lang, card);
-      nameToIdCache.set(cacheKey, card.id);
       return card;
     }
   } catch (err) {
@@ -185,7 +188,6 @@ async function fetchByName(name, lang) {
       const enJson = await fetchJson(`${API_BASE}?name=${encoded}`);
       if (Array.isArray(enJson.data) && enJson.data[0]) {
         const cardId = enJson.data[0].id;
-        nameToIdCache.set(cacheKey, cardId);
         const localized = await fetchByIds([cardId], lang);
         if (localized[0]) return localized[0];
         // If localized unavailable, return English fallback
@@ -203,7 +205,6 @@ async function fetchByName(name, lang) {
     if (Array.isArray(fnameJson.data) && fnameJson.data[0]) {
       const card = fnameJson.data[0];
       writeLocalCache(lang, card);
-      nameToIdCache.set(cacheKey, card.id);
       return card;
     }
   } catch {
@@ -212,7 +213,6 @@ async function fetchByName(name, lang) {
         const enFname = await fetchJson(`${API_BASE}?fname=${encoded}`);
         if (Array.isArray(enFname.data) && enFname.data[0]) {
           const cardId = enFname.data[0].id;
-          nameToIdCache.set(cacheKey, cardId);
           const localized = await fetchByIds([cardId], lang);
           if (localized[0]) return localized[0];
           return enFname.data[0];
@@ -227,7 +227,21 @@ async function fetchByName(name, lang) {
 }
 
 /**
- * Resolves parsed deck entries into YGOPRODeck card objects.
+ * The card with the artwork of `passcode` first and its other artworks after it by passcode: a
+ * copy, so the cached card keeps the API's order. A card without that artwork, or with one
+ * artwork, is given as it is.
+ */
+function withArtworkFirst(card, passcode) {
+  const images = card.card_images || [];
+  const own = images.find((img) => img.id === passcode);
+  if (!own || images.length < 2) return card;
+  const others = images.filter((img) => img !== own).sort((a, b) => a.id - b.id);
+  return { ...card, card_images: [own, ...others] };
+}
+
+/**
+ * Resolves parsed deck entries into YGOPRODeck card objects. A card loaded by passcode shows that
+ * passcode's artwork first, even when the API answers one card for several requested passcodes.
  * @param {{ query: string, isId: boolean, qty: number, artIndex: number }[]} entries
  * @param {string} lang
  * @param {(done: number, total: number) => void} [onProgress]
@@ -270,7 +284,7 @@ export async function resolveDeckCards(entries, lang, onProgress) {
     for (const entry of idEntries) {
       const card = byId.get(String(parseInt(entry.query, 10))) || byId.get(entry.query);
       if (card) {
-        resolvedMap.set(entry, card);
+        resolvedMap.set(entry, withArtworkFirst(card, Number(entry.query)));
       } else {
         notFound.push(entry.query);
         const error = failures.get(entry.query);
@@ -310,15 +324,18 @@ export async function resolveDeckCards(entries, lang, onProgress) {
 
 /**
  * Gives cards loaded by passcode, and cards with a single image, their full list of artworks,
- * looked up by name: the loaded passcode's artwork first, then the others by passcode. Cards
- * loaded by name with several artworks keep the API's order, so "[N]" keeps its meaning.
- * A failed lookup leaves a card as it was.
+ * looked up by name. A card loaded by passcode shows that passcode's artwork first, then the others
+ * by passcode. A card loaded by name keeps the API's order, the same as a lookup by name that
+ * answers every artwork, so "[N]" means the same artwork however the card was found. A failed
+ * lookup leaves a card as it was.
  * @param {Array<{ entry: object, cardJson: object }>} resolved from resolveDeckCards
  * @param {string} lang
  * @returns {Promise<object[]>} the card of each resolved entry, in the same order
  */
 export async function fetchAllArtworks(resolved, lang) {
   const ownPasscode = ({ entry, cardJson }) => (entry.isId ? Number(entry.query) : cardJson.id);
+  // Cards loaded by passcode and by name order their artworks differently
+  const keyOf = (r) => `${r.entry.isId ? 'id' : 'name'}:${ownPasscode(r)}`;
   const needsLookUp = ({ entry, cardJson }) => entry.isId || cardJson.card_images?.length === 1;
   const toLookUp = resolved.filter(needsLookUp);
   const names = [...new Set(toLookUp.map((r) => r.cardJson.name))];
@@ -331,12 +348,11 @@ export async function fetchAllArtworks(resolved, lang) {
       const json = await fetchJson(`${API_BASE}?name=${query}${buildLangParam(lang)}`);
       for (const r of toLookUp) {
         const own = ownPasscode(r);
-        if (!batch.includes(r.cardJson.name) || enriched.has(own)) continue;
+        if (!batch.includes(r.cardJson.name) || enriched.has(keyOf(r))) continue;
         const match = json.data.find((c) => c.card_images.some((img) => img.id === own));
         if (!match || match.card_images.length < 2) continue;
-        const others = match.card_images.filter((img) => img.id !== own).sort((a, b) => a.id - b.id);
-        const ownImage = match.card_images.find((img) => img.id === own);
-        enriched.set(own, { ...r.cardJson, card_images: [ownImage, ...others] });
+        const images = r.entry.isId ? withArtworkFirst(match, own).card_images : match.card_images;
+        enriched.set(keyOf(r), { ...r.cardJson, card_images: images });
       }
     } catch (err) {
       console.warn('Artwork lookup failed:', err);
@@ -346,7 +362,7 @@ export async function fetchAllArtworks(resolved, lang) {
     }
   }
 
-  return resolved.map((r) => (needsLookUp(r) && enriched.get(ownPasscode(r))) || r.cardJson);
+  return resolved.map((r) => (needsLookUp(r) && enriched.get(keyOf(r))) || r.cardJson);
 }
 
 /**
