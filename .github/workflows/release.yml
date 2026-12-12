@@ -119,6 +119,15 @@ jobs:
         run: |
           set -euo pipefail
           fail() { echo "$*" >&2; exit 1; }
+          # Install into a new, empty virtual environment, not the runner's Python, which comes with packages
+          # of its own (argcomplete, click, packaging) that would otherwise end up in the build and fail the check below.
+          # Later steps find this environment's python and pyinstaller first on PATH.
+          venv="$RUNNER_TEMP/build-venv"
+          python -m venv "$venv"
+          venv_bin="$(cygpath -u "$venv")/Scripts"
+          cygpath -w "$venv_bin" >> "$GITHUB_PATH"
+          export PATH="$venv_bin:$PATH"
+          python -c 'import sys; sys.exit(sys.prefix == sys.base_prefix)' || fail "The build environment is not active"
           printf '%s\n' "$BUILD_CONSTRAINTS" | tr -d '\r' | sed '/^$/d' > build-constraints.txt
           # Wheels only, each at its pinned version. Nothing is built from source.
           python -m pip install --disable-pip-version-check --only-binary=:all: -c build-constraints.txt --upgrade pip
@@ -225,6 +234,14 @@ jobs:
         run: |
           set -euo pipefail
           fail() { echo "$*" >&2; exit 1; }
+          # Install into a new, empty virtual environment, not the runner's Python, which comes with packages
+          # of its own that would otherwise end up in the build and fail the check below.
+          # Later steps find this environment's python and pyinstaller first on PATH.
+          venv="$RUNNER_TEMP/build-venv"
+          python -m venv "$venv"
+          echo "$venv/bin" >> "$GITHUB_PATH"
+          export PATH="$venv/bin:$PATH"
+          python -c 'import sys; sys.exit(sys.prefix == sys.base_prefix)' || fail "The build environment is not active"
           printf '%s\n' "$BUILD_CONSTRAINTS" | tr -d '\r' | sed '/^$/d' > build-constraints.txt
           # Wheels only, each at its pinned version. Nothing is built from source.
           python -m pip install --disable-pip-version-check --only-binary=:all: -c build-constraints.txt --upgrade pip
