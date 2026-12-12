@@ -194,6 +194,7 @@ function cacheDom() {
   dom.previewEmpty = document.getElementById('preview-empty');
   dom.previewContent = document.getElementById('preview-content');
   dom.previewBusy = document.getElementById('preview-busy');
+  dom.printPreview = document.getElementById('print-preview');
   dom.previewBusyText = document.getElementById('preview-busy-text');
   dom.totalCardsBadge = document.getElementById('total-cards-badge');
   dom.largeDeckWarning = document.getElementById('large-deck-warning');
@@ -358,6 +359,35 @@ function syncBusyLabels() {
   dom.previewBusy.hidden = work === null;
   dom.previewBusyText.textContent = work ? t(state.lang, work) : '';
   dom.previewContent.setAttribute('aria-busy', String(work !== null));
+  syncCoveredCards(work !== null);
+}
+
+// The control among the cards that had the focus when the overlay covered them
+let coveredFocus = null;
+
+/**
+ * While the overlay covers the cards (or the print preview), none of their buttons can be used,
+ * by click, tap or key: they are inert, out of the tab order. The overlay's words, the sidebar and
+ * the dialogs stay usable. When the overlay goes, a control that had the focus gets it back.
+ */
+function syncCoveredCards(covered) {
+  const areas = [dom.previewGrid, dom.printPreview].filter(Boolean);
+  if (areas.every((area) => Boolean(area.inert) === covered)) return;
+  if (covered) {
+    const active = document.activeElement;
+    coveredFocus = active && areas.some((area) => area.contains?.(active)) ? active : null;
+    // At once: the browser moves the focus off an inert control only at its next rendering, and a
+    // key pressed before that would still press the covered button
+    coveredFocus?.blur();
+  }
+  for (const area of areas) area.inert = covered;
+  if (!covered) {
+    const back = coveredFocus;
+    coveredFocus = null;
+    // Covering the cards moved the focus to the page; nothing else has taken it since
+    const unfocused = !document.activeElement || document.activeElement === document.body;
+    if (back?.isConnected && !back.disabled && unfocused) back.focus();
+  }
 }
 
 function updateTotalBadge() {
@@ -487,13 +517,17 @@ async function drawDeckItem(item) {
   item.model = model;
   // An open edit dialog for this card catches up with the new base (late Token stats, language)
   refreshCardEditDialog(item);
-  syncCardActionButtons(item);
+  syncCardEditButtons(item);
   const fitChecked = syncTextFitWarning(item, model);
   if (item.canvas) {
     const paint = await prepareCard(model, view.watermark);
     if (!isLatest() || !state.deck.includes(item)) return;
     paint(item.canvas);
     item.painted = paintKey(model, view.watermark);
+    // The count says which artwork the tile shows now
+    syncArtLabel(item, model.artIndex ?? item.artIndex);
+  } else {
+    syncArtLabel(item, model.artIndex ?? item.artIndex);
   }
   await fitChecked;
   refreshPrintPreview();
@@ -542,10 +576,25 @@ function shownArtIndex(item) {
   return Math.max(0, Math.min(item.artIndex, count - 1));
 }
 
+/**
+ * Writes a tile's artwork count for the artwork at `index` (counted from 0, clamped to its
+ * card's artworks): the one its canvas shows once drawn (see drawDeckItem), so the count changes
+ * with the picture, not when a step is asked for.
+ */
+function syncArtLabel(item, index) {
+  if (!item.artLabel) return;
+  const count = item.cardJson.card_images?.length ?? 1;
+  const shown = Math.max(0, Math.min(index, count - 1));
+  item.artLabel.textContent = `${shown + 1}/${count}`;
+}
+
+// A new tile's buttons; the artwork count is the one it asks for until it is drawn
 function syncCardActionButtons(item) {
-  if (item.artLabel) {
-    item.artLabel.textContent = `${shownArtIndex(item) + 1}/${item.cardJson.card_images.length}`;
-  }
+  syncArtLabel(item, item.artIndex);
+  syncCardEditButtons(item);
+}
+
+function syncCardEditButtons(item) {
   if (item.editBtn) {
     item.editBtn.classList.toggle('is-on', state.textOverrides.has(editKeyOf(item)));
   }
