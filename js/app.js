@@ -656,7 +656,16 @@ async function handleLoadDeck() {
   dom.exportPdfBtn.disabled = true;
 
   try {
-    const { resolved, notFound } = await resolveDeckCards(entries, state.lang, setProgress);
+    const { resolved, notFound, failed } = await resolveDeckCards(entries, state.lang, setProgress);
+    if (resolved.length === 0 && (failed.length > 0 || replaceList)) {
+      // Nothing loaded: the list, its edits and its photos stay as they are. A failed service
+      // is an error in either mode; unknown cards would otherwise replace the list with nothing.
+      const message = failed.length > 0
+        ? t(state.lang, 'errorGeneric', { msg: failed[0].error.message })
+        : t(state.lang, 'errorNotFound', { cards: notFound.join(', ') });
+      setStatus(message, 'error');
+      return;
+    }
     const cards = await fetchAllArtworks(resolved, state.lang);
 
     const newItems = resolved.map(({ entry }, i) => ({

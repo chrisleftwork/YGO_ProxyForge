@@ -84,10 +84,15 @@ async function fetchJson(url) {
   return res.json();
 }
 
+// The API answers 400 (or 404) when no card matches; anything else is the service failing
+const isNoMatch = (err) => err?.status === 400 || err?.status === 404;
+
 /**
  * Fetches a batch of cards by numeric IDs (max 40).
+ * @param {Map<string, Error>} [failures] filled with the IDs whose lookup failed because the
+ *   service did (offline, 429, 5xx), not because no card has that ID
  */
-async function fetchByIds(ids, lang) {
+async function fetchByIds(ids, lang, failures) {
   if (ids.length === 0) return [];
   const results = [];
   const missing = [];
@@ -123,13 +128,15 @@ async function fetchByIds(ids, lang) {
               writeLocalCache(lang, singleJson.data[0]);
               results.push(singleJson.data[0]);
             }
-          } catch {
-            // Card ID not found; handled by caller
+          } catch (singleErr) {
+            // Card ID not found (handled by caller), or the service failed
+            if (failures && !isNoMatch(singleErr)) failures.set(String(singleId), singleErr);
           }
           await sleep(60);
         }
       } else {
         console.warn(`Card ID not found: ${batch[0]}`, err);
+        if (failures && !isNoMatch(err)) failures.set(String(batch[0]), err);
       }
     }
 
@@ -224,7 +231,9 @@ async function fetchByName(name, lang) {
  * @param {{ query: string, isId: boolean, qty: number, artIndex: number }[]} entries
  * @param {string} lang
  * @param {(done: number, total: number) => void} [onProgress]
- * @returns {Promise<{ resolved: Array<{ entry: object, cardJson: object }>, notFound: string[] }>}
+ * @returns {Promise<{ resolved: Array<{ entry: object, cardJson: object }>, notFound: string[],
+ *   failed: Array<{ query: string, error: Error }> }>} failed: the entries of notFound whose
+ *   lookup failed because the service did, which says nothing about whether the card exists
  */
 export async function resolveDeckCards(entries, lang, onProgress) {
   const idEntries = entries.filter((e) => e.isId);
@@ -239,11 +248,13 @@ export async function resolveDeckCards(entries, lang, onProgress) {
 
   const resolvedMap = new Map();
   const notFound = [];
+  const failed = [];
+  const failures = new Map();
 
   // Batch fetch all ID entries
   if (idEntries.length > 0) {
     const uniqueIds = [...new Set(idEntries.map((e) => e.query))];
-    const cards = await fetchByIds(uniqueIds, lang);
+    const cards = await fetchByIds(uniqueIds, lang, failures);
     const byId = new Map();
     for (const c of cards) {
       byId.set(String(c.id), c);
@@ -262,6 +273,8 @@ export async function resolveDeckCards(entries, lang, onProgress) {
         resolvedMap.set(entry, card);
       } else {
         notFound.push(entry.query);
+        const error = failures.get(entry.query);
+        if (error) failed.push({ query: entry.query, error });
       }
       done++;
       report();
@@ -292,7 +305,7 @@ export async function resolveDeckCards(entries, lang, onProgress) {
     }
   }
 
-  return { resolved, notFound };
+  return { resolved, notFound, failed };
 }
 
 /**
