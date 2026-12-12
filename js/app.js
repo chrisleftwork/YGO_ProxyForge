@@ -491,12 +491,10 @@ function paintKey(model, watermark) {
 
 /**
  * Rebuilds CardRenderModel for an item (preserving customArtUrl if set) and re-renders its canvas.
- * item.drawing settles when this draw has ended, however it ended (see drawsInProgress).
+ * item.paintPlan says what this draw paints, once it knows (see drawDeckItem).
  */
 function renderDeckItem(item) {
-  const drawing = drawDeckItem(item);
-  item.drawing = drawing.catch(() => {});
-  return drawing;
+  return drawDeckItem(item);
 }
 
 /**
@@ -508,6 +506,20 @@ async function drawDeckItem(item) {
   const draw = (item.draws ?? 0) + 1;
   item.draws = draw;
   const isLatest = () => draw === item.draws;
+  // What this draw paints, once its model is built: { key, done }, done settling once the tile
+  // shows it or the draw has ended without it; null when it paints nothing (see matchingPaints)
+  let plan;
+  item.paintPlan = new Promise((resolve) => {
+    plan = resolve;
+  });
+  try {
+    await paintTile(item, isLatest, plan);
+  } finally {
+    plan(null);
+  }
+}
+
+async function paintTile(item, isLatest, plan) {
   syncCardErrataButton(item);
   const view = cardView();
   const { base, model } = await buildModel(tileInput(item), view);
@@ -520,12 +532,19 @@ async function drawDeckItem(item) {
   syncCardEditButtons(item);
   const fitChecked = syncTextFitWarning(item, model);
   if (item.canvas) {
-    const paint = await prepareCard(model, view.watermark);
-    if (!isLatest() || !state.deck.includes(item)) return;
-    paint(item.canvas);
-    item.painted = paintKey(model, view.watermark);
-    // The count says which artwork the tile shows now
-    syncArtLabel(item, model.artIndex ?? item.artIndex);
+    const key = paintKey(model, view.watermark);
+    let painted;
+    plan({ key, done: new Promise((resolve) => (painted = resolve)) });
+    try {
+      const paint = await prepareCard(model, view.watermark);
+      if (!isLatest() || !state.deck.includes(item)) return;
+      paint(item.canvas);
+      item.painted = key;
+      // The count says which artwork the tile shows now
+      syncArtLabel(item, model.artIndex ?? item.artIndex);
+    } finally {
+      painted();
+    }
   } else {
     syncArtLabel(item, model.artIndex ?? item.artIndex);
   }
@@ -734,24 +753,35 @@ function isTileUnchanged(snapshot, tile) {
 /**
  * The cards of a snapshot (see takeExportSnapshot) as the exporters take them: each card's model
  * and quantity, and tileCanvas, which gives the tile while it shows that very card drawn in full
- * (else null: the card is drawn on its own). A photo is printed from its copy, through an object
- * URL added to urls, which the caller releases.
+ * (else null: the card is drawn on its own); tile and shown are its tile and what that tile shows
+ * then (see matchingPaints). A photo is printed from its copy, through an object URL added to
+ * urls, which the caller releases; the URLs are made once every card is ready, so a card that
+ * fails leaves none behind.
  */
-function exportItems(snapshot, urls) {
-  return Promise.all(
+async function exportItems(snapshot, urls) {
+  const cards = await Promise.all(
     snapshot.tiles.map(async ({ item, qty, input, photo }) => {
       const { model } = await buildModel(input, snapshot.view);
-      const shown = paintKey(model, snapshot.view.watermark);
-      const copy = await photo;
-      let printed = model;
-      if (copy) {
-        const url = URL.createObjectURL(copy);
-        urls.push(url);
-        printed = { ...model, artworkUrl: url };
-      }
-      return { model: printed, qty, tileCanvas: () => (item.painted === shown ? item.canvas : null) };
+      return { item, qty, model, copy: await photo };
     })
   );
+  // The photos' URLs are made only once every card is ready: a card that fails leaves none
+  return cards.map(({ item, qty, model, copy }) => {
+    const shown = paintKey(model, snapshot.view.watermark);
+    let printed = model;
+    if (copy) {
+      const url = URL.createObjectURL(copy);
+      urls.push(url);
+      printed = { ...model, artworkUrl: url };
+    }
+    return {
+      model: printed,
+      qty,
+      tile: item,
+      shown,
+      tileCanvas: () => (item.painted === shown ? item.canvas : null),
+    };
+  });
 }
 
 /**
@@ -953,12 +983,19 @@ async function settleTextFit(snapshot, viaServer) {
 }
 
 /**
- * Settles once the tile draws running now have ended, a redraw asked for in this task included,
- * so a tile that shows the card a PDF prints can be printed as it is.
+ * Settles once the tiles about to show the cards a PDF prints show them, so the PDF can print
+ * those tiles as they are. A tile that shows its card already, or whose draw paints something
+ * else (a change made since, which can wait on an image the PDF does not need), is not waited
+ * for: the PDF prints that card from its own drawing (see exportItems' tileCanvas).
  */
-async function drawsInProgress(tiles) {
-  await pendingRerender?.catch(() => {});
-  await Promise.all(tiles.map(({ item }) => item.drawing));
+async function matchingPaints(items) {
+  await Promise.all(
+    items.map(async ({ tile, shown }) => {
+      if (tile.painted === shown) return;
+      const plan = await tile.paintPlan;
+      if (plan?.key === shown) await plan.done;
+    })
+  );
 }
 
 /**
@@ -2077,7 +2114,7 @@ function bindEvents() {
     const viaServer = state.hasPythonBackend;
     // Tiles still waiting for the typing to pause are drawn now, with what the PDF prints
     flushTypedRedraw();
-    const { view, pdf, back, tiles } = snapshot;
+    const { view, pdf, back } = snapshot;
     const pdfOptions = {
       ...pdf,
       backMode: back.mode,
@@ -2112,7 +2149,7 @@ function bindEvents() {
         );
         await exportDeckViaPythonServer(items, pdfOptions);
       } else {
-        await drawsInProgress(tiles);
+        await matchingPaints(items);
         await exportDeckToPdf(items, pdfOptions, (page, total) => {
           writeStatus(owner, t(state.lang, 'exportingPdf', { page, total }), 'info');
         });
