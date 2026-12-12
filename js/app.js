@@ -121,9 +121,9 @@ const isBusy = () => importing || refreshingRevision !== 0;
 // PDFs being made (Export PDF is disabled meanwhile, so normally one): while there is one, Export
 // PDF and the card area say so
 let pdfExports = 0;
-// The error of a language refresh that failed for some cards while an import ran: the import
-// reports it when it ends (see reportLanguageError)
-let refreshError = null;
+// How a language refresh that ended while an import ran went ({ error, untranslated }, see
+// lookUpTranslations): the import reports it when it ends, whichever way (see runImport)
+let refreshOutcome = null;
 
 // Blank Tokens and custom cards are made in the app: they have no online data, and only Clear
 // removes them
@@ -234,9 +234,41 @@ function applyTranslations() {
   updateTotalBadge();
 }
 
+// The kind of message on the status line ('info', 'success', 'warn' or 'error')
+let statusType = 'info';
+
+/** Writes the status line now (an action's own message, such as an unreadable back image) */
 function setStatus(message, type = 'info') {
   dom.statusMessage.textContent = message;
   dom.statusMessage.className = `status-message status-${type}`;
+  statusType = type;
+}
+
+// The status line and the progress bar belong to the work that took them last: an import, a
+// language refresh, a PDF or a Token stats refetch takes them when it starts (takeStatus), and an
+// older one still running then writes nothing more there, whether it ends in success, an error or
+// a cancellation. A language refresh during an import leaves them to the import, which reports
+// how the refresh went when it ends.
+let statusOwner = 0;
+let statusOwners = 0;
+
+/** Takes the status line and the progress bar for new work, hiding an older one's progress */
+function takeStatus() {
+  statusOwner = ++statusOwners;
+  dom.progressContainer.hidden = true;
+  return statusOwner;
+}
+
+/** Writes the status line for the work that took it as `owner`, if that work still has it */
+function writeStatus(owner, message, type = 'info') {
+  if (owner !== statusOwner) return false;
+  setStatus(message, type);
+  return true;
+}
+
+/** Hides the progress bar of the work that took it as `owner`, if that work still has it */
+function endProgress(owner) {
+  if (owner === statusOwner) dom.progressContainer.hidden = true;
 }
 
 // The bottom toast: shown for a few seconds, then it fades
@@ -248,15 +280,45 @@ function showToast(message, type) {
   toastTimer = setTimeout(() => dom.toast.classList.remove('is-shown'), 3000);
 }
 
-function setProgress(done, total) {
-  if (total <= 0) {
-    dom.progressContainer.hidden = true;
-    return;
-  }
-  dom.progressContainer.hidden = false;
-  const pct = Math.round((done / total) * 100);
-  dom.progressBar.style.width = `${pct}%`;
-  setStatus(t(state.lang, 'loadingStatus', { done, total }), 'info');
+/**
+ * The progress of the lookups of the work that took the status line as `owner`: a callback for
+ * resolveDeckCards that writes nothing once newer work has taken the status line, or once
+ * `isCurrent` says this work is out of date.
+ */
+function progressOf(owner, isCurrent = () => true) {
+  return (done, total) => {
+    if (owner !== statusOwner || !isCurrent()) return;
+    if (total <= 0) {
+      dom.progressContainer.hidden = true;
+      return;
+    }
+    dom.progressContainer.hidden = false;
+    const pct = Math.round((done / total) * 100);
+    dom.progressBar.style.width = `${pct}%`;
+    setStatus(t(state.lang, 'loadingStatus', { done, total }), 'info');
+  };
+}
+
+/**
+ * What a language lookup left to say ({ error, untranslated }, see lookUpTranslations), for the
+ * cards still in the deck: the loading error, and the cards that have no text in the language
+ * and keep the text they had. Null when there is nothing to say.
+ */
+function languageOutcomeText(outcome) {
+  if (!outcome) return null;
+  const names = [
+    ...new Set(
+      outcome.untranslated
+        .filter((item) => state.deck.includes(item))
+        .map((item) => item.cardJson.name)
+    ),
+  ];
+  const parts = [
+    outcome.error ? t(state.lang, 'errorGeneric', { msg: outcome.error.message }) : '',
+    names.length > 0 ? t(state.lang, 'errorNotTranslated', { cards: names.join(', ') }) : '',
+  ].filter(Boolean);
+  if (parts.length === 0) return null;
+  return { text: parts.join(' '), type: outcome.error ? 'error' : 'warn' };
 }
 
 /**
@@ -554,12 +616,12 @@ const TOKEN_STATS_WAIT_MS = 30000;
  * later still draw the Tokens on screen again. While it waits the status line says so, and then
  * shows what it showed before, unless something else has been written there meanwhile.
  */
-async function tokenStatsForExport() {
+async function tokenStatsForExport(owner) {
   const settled = whenTokenStatsSettled();
   if (tokenStatsDone) return;
   const { textContent: before, className } = dom.statusMessage;
   const waiting = t(state.lang, 'exportWaitingTokenStats');
-  setStatus(waiting, 'info');
+  writeStatus(owner, waiting, 'info');
   let timer = null;
   const limit = new Promise((resolve) => {
     timer = setTimeout(resolve, TOKEN_STATS_WAIT_MS);
@@ -851,14 +913,15 @@ async function drawsInProgress(tiles) {
  */
 async function handleRefetchTokenStats() {
   dom.refetchTokenStatsBtn.disabled = true;
-  setStatus(t(state.lang, 'refetchTokenStatsBtn') + '…', 'info');
+  const owner = takeStatus();
+  writeStatus(owner, t(state.lang, 'refetchTokenStatsBtn') + '…', 'info');
   try {
     const { tokens, updated } = await refetchTokenStats();
     await rerenderAllCards();
-    setStatus(t(state.lang, 'tokenStatsRefetched', { tokens, updated }), 'success');
+    writeStatus(owner, t(state.lang, 'tokenStatsRefetched', { tokens, updated }), 'success');
   } catch (err) {
     console.error(err);
-    setStatus(t(state.lang, 'tokenStatsRefetchError', { msg: err.message }), 'error');
+    writeStatus(owner, t(state.lang, 'tokenStatsRefetchError', { msg: err.message }), 'error');
   } finally {
     dom.refetchTokenStatsBtn.disabled = false;
   }
@@ -1297,16 +1360,25 @@ async function handleLoadDeck() {
  */
 async function runImport(work) {
   importing = true;
-  refreshError = null;
+  refreshOutcome = null;
+  const owner = takeStatus();
   syncBusyControls();
   try {
-    await work();
+    await work(owner);
   } catch (err) {
     console.error(err);
-    setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
+    writeStatus(owner, t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
   } finally {
     importing = false;
-    dom.progressContainer.hidden = true;
+    // A language refresh that ended during the import and was not reported yet (the import was
+    // cancelled or stopped early): said after the import's own message
+    const language = languageOutcomeText(refreshOutcome);
+    refreshOutcome = null;
+    if (language) {
+      const type = statusType === 'error' ? 'error' : language.type;
+      writeStatus(owner, `${dom.statusMessage.textContent} ${language.text}`.trim(), type);
+    }
+    endProgress(owner);
     syncBusyControls();
     updateTotalBadge();
   }
@@ -1315,10 +1387,10 @@ async function runImport(work) {
 /**
  * Loads the list in the deck input, replacing the list or adding to it. Run by runImport.
  */
-async function loadDeck() {
+async function loadDeck(owner) {
   const raw = dom.deckTextarea.value.trim();
   if (!raw) {
-    setStatus(t(state.lang, 'errorEmptyInput'), 'error');
+    writeStatus(owner, t(state.lang, 'errorEmptyInput'), 'error');
     return;
   }
 
@@ -1332,25 +1404,29 @@ async function loadDeck() {
     const message = raw.startsWith('ydke://')
       ? t(state.lang, 'errorBadYdke')
       : t(state.lang, 'errorGeneric', { msg: err.message });
-    setStatus(message, 'error');
+    writeStatus(owner, message, 'error');
     return;
   }
   if (entries.length === 0) {
-    setStatus(t(state.lang, 'errorEmptyInput'), 'error');
+    writeStatus(owner, t(state.lang, 'errorEmptyInput'), 'error');
     return;
   }
   const replaceList = dom.replaceListToggle.checked;
   const artPref = dom.artPrefPicker.querySelector('input:checked').value;
   let lang = state.lang;
 
-  const { resolved, notFound, failed } = await resolveDeckCards(entries, lang, setProgress);
+  const { resolved, notFound, failed, untranslated } = await resolveDeckCards(
+    entries,
+    lang,
+    progressOf(owner)
+  );
   if (resolved.length === 0 && (failed.length > 0 || replaceList)) {
     // Nothing loaded: the list, its edits and its photos stay as they are. A failed service
     // is an error in either mode; unknown cards would otherwise replace the list with nothing.
     const message = failed.length > 0
       ? t(state.lang, 'errorGeneric', { msg: failed[0].error.message })
       : t(state.lang, 'errorNotFound', { cards: notFound.join(', ') });
-    setStatus(message, 'error');
+    writeStatus(owner, message, 'error');
     return;
   }
   // Some cards loaded and the card service failed for others: the list is replaced only when the
@@ -1358,7 +1434,7 @@ async function loadDeck() {
   if (replaceList && failed.length > 0) {
     const confirmed = await confirmPartialReplace(resolved.length, failed.length);
     if (!confirmed) {
-      setStatus(t(state.lang, 'importCancelled'), 'info');
+      writeStatus(owner, t(state.lang, 'importCancelled'), 'info');
       return;
     }
   }
@@ -1389,15 +1465,21 @@ async function loadDeck() {
     await openArtChooser(multiArt);
   }
 
+  // Cards found by their English name that have no text in the language: they are in English
+  let untranslatedItems = newItems.filter((item, i) =>
+    untranslated.includes(resolved[i].entry.query)
+  );
   // The language changed while the cards were loading: they take the one chosen last (the
   // cards already in the list are looked up again by that language change itself). If the card
-  // service fails for some, those keep the language they have and the import ends in an error.
+  // service fails for some, those keep the language they have and the import ends in an error;
+  // cards with no text in that language keep the text they have and are named.
   let translationError = null;
   while (lang !== state.lang) {
     lang = state.lang;
-    const { found, error } = await lookUpTranslations(newItems, lang, setProgress);
-    swapInTranslations(newItems, found);
-    translationError = error;
+    const outcome = await lookUpTranslations(newItems, lang, progressOf(owner));
+    swapInTranslations(newItems, outcome.found);
+    translationError = outcome.error;
+    untranslatedItems = outcome.untranslated;
   }
 
   if (replaceList) {
@@ -1418,9 +1500,15 @@ async function loadDeck() {
     await Promise.all(newItems.map((item) => renderDeckItem(item)));
   }
 
-  const languageError = translationError ?? refreshError;
-  if (languageError) {
-    setStatus(t(state.lang, 'errorGeneric', { msg: languageError.message }), 'error');
+  // How the language lookups went: these cards', and the list's if its language changed during
+  // the import. A failure shows the loading error instead of "ready".
+  const language = languageOutcomeText({
+    error: translationError ?? refreshOutcome?.error ?? null,
+    untranslated: [...untranslatedItems, ...(refreshOutcome?.untranslated ?? [])],
+  });
+  refreshOutcome = null;
+  if (language?.type === 'error') {
+    writeStatus(owner, language.text, 'error');
     return;
   }
   const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
@@ -1435,19 +1523,21 @@ async function loadDeck() {
   const misses = [
     unknown.length > 0 ? t(state.lang, 'errorNotFound', { cards: unknown.join(', ') }) : '',
     notLoaded.length > 0 ? t(state.lang, 'errorNotLoaded', { cards: notLoaded.join(', ') }) : '',
+    language?.text ?? '',
   ].filter(Boolean);
   if (misses.length > 0) {
-    setStatus(`${summary} ${misses.join(' ')}`, 'warn');
+    writeStatus(owner, `${summary} ${misses.join(' ')}`, 'warn');
   } else {
-    setStatus(summary, 'success');
+    writeStatus(owner, summary, 'success');
   }
 }
 
 /**
  * Looks up the online data of items' cards (not Blank Tokens or custom cards) in lang.
- * @returns {Promise<{ found: Map<object, object>, error: Error|null }>} found: the card found for
- *   each item, by item (the API can answer one card for the cards of several items); error: why
- *   the card service failed for some of them, or null
+ * @returns {Promise<{ found: Map<object, object>, error: Error|null, untranslated: object[] }>}
+ *   found: the card found for each item, by item (the API can answer one card for the cards of
+ *   several items); error: why the card service failed for some of them, or null; untranslated:
+ *   the items whose card the service answered has no text in lang
  */
 async function lookUpTranslations(items, lang, onProgress) {
   const online = items.filter((item) => !isMadeHere(item.cardJson));
@@ -1459,19 +1549,15 @@ async function lookUpTranslations(items, lang, onProgress) {
   }));
   const { resolved, failed } = await resolveDeckCards(idEntries, lang, onProgress);
   const itemOf = new Map(idEntries.map((entry, i) => [entry, online[i]]));
+  const found = new Map(resolved.map((r) => [itemOf.get(r.entry), r.cardJson]));
+  const failedIds = new Set(failed.map((f) => f.query));
   return {
-    found: new Map(resolved.map((r) => [itemOf.get(r.entry), r.cardJson])),
+    found,
     error: failed[0]?.error ?? null,
+    untranslated: online.filter(
+      (item) => !found.has(item) && !failedIds.has(String(item.cardJson.id))
+    ),
   };
-}
-
-/**
- * A language refresh that failed for some cards shows the loading error, or leaves it for the
- * import running now to show when it ends.
- */
-function reportLanguageError(err) {
-  if (importing) refreshError = err;
-  else setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
 }
 
 /**
@@ -1500,13 +1586,14 @@ async function handleLanguageChange(newLang) {
 
 /**
  * Looks the deck's cards up again in the language chosen now and redraws the deck. A later
- * language change takes over: this refresh then changes nothing. A refresh started during an
- * import leaves the progress bar and the status line to the import.
+ * language change takes over: this refresh then changes nothing and writes nothing. A refresh
+ * started during an import leaves the progress bar and the status line to the import, which
+ * reports how the refresh went (see runImport); one that outlives the import reports it itself.
  */
 async function refreshDeckLanguage() {
   const revision = ++langRevision;
   // A newer language change decides whether there is an error to report
-  refreshError = null;
+  refreshOutcome = null;
   // Started during an import: the import's status line and progress bar stay its own
   const quiet = importing;
   const lang = state.lang;
@@ -1518,37 +1605,29 @@ async function refreshDeckLanguage() {
   }
 
   refreshingRevision = revision;
+  const owner = quiet ? 0 : takeStatus();
   syncBusyControls();
   const isCurrent = () => revision === langRevision;
+  let outcome;
   try {
     // Blank Tokens and custom cards have no online data; they re-render in the new language below
-    const { found, error } = await lookUpTranslations(
+    outcome = await lookUpTranslations(
       state.deck,
       lang,
-      quiet ? undefined : setProgress
+      quiet ? undefined : progressOf(owner, isCurrent)
     );
     if (!isCurrent()) return;
-    // Cards the service failed for keep the language they have
-    swapInTranslations(state.deck, found);
+    // Cards the service failed for, and cards with no text in this language, keep their text
+    swapInTranslations(state.deck, outcome.found);
     await rerenderAllCards();
-    if (!isCurrent()) return;
-    if (error) {
-      reportLanguageError(error);
-      return;
-    }
-    if (quiet) return;
-    const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
-    setStatus(
-      t(state.lang, 'loadedSummary', { unique: state.deck.length, copies: totalCopies }),
-      'success'
-    );
   } catch (err) {
     console.error(err);
-    if (isCurrent()) reportLanguageError(err);
+    outcome = { error: err, untranslated: [] };
   } finally {
     if (isCurrent()) {
       refreshingRevision = 0;
-      if (!quiet) dom.progressContainer.hidden = true;
+      if (outcome) reportRefresh(outcome, quiet ? null : owner);
+      endProgress(owner);
       syncBusyControls();
       updateTotalBadge();
     }
@@ -1556,13 +1635,42 @@ async function refreshDeckLanguage() {
 }
 
 /**
+ * Says how the latest language refresh went: the deck's summary, the cards with no text in the
+ * language, or the loading error instead of "ready". During an import, the import says it when it
+ * ends. A refresh that started during an import that has ended since says it on its own.
+ */
+function reportRefresh(outcome, owner) {
+  if (importing) {
+    refreshOutcome = outcome;
+    return;
+  }
+  const language = languageOutcomeText(outcome);
+  if (owner === null) {
+    // The import it started in has reported already; nothing to add when all went well
+    if (language) writeStatus(takeStatus(), language.text, language.type);
+    return;
+  }
+  if (language?.type === 'error') {
+    writeStatus(owner, language.text, 'error');
+    return;
+  }
+  const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
+  const summary = t(state.lang, 'loadedSummary', {
+    unique: state.deck.length,
+    copies: totalCopies,
+  });
+  if (language) writeStatus(owner, `${summary} ${language.text}`, 'warn');
+  else writeStatus(owner, summary, 'success');
+}
+
+/**
  * Reads a dropped or picked .ydk (or text) file into the deck input and loads it, as one import.
  */
 async function handleYdkFile(file) {
   if (!file || isBusy()) return;
-  await runImport(async () => {
+  await runImport(async (owner) => {
     dom.deckTextarea.value = await readFileText(file);
-    await loadDeck();
+    await loadDeck(owner);
   });
 }
 
@@ -1925,20 +2033,23 @@ function bindEvents() {
     };
     const photoUrls = [];
     pdfExports++;
+    // Its progress and how it ends go on the status line unless newer work has taken it since
+    const owner = takeStatus();
     syncBusyControls();
     try {
       // A PDF started before the Token stats arrived waits for them, for 30 seconds at most
-      const tokenStats = tokenStatsForExport();
+      const tokenStats = tokenStatsForExport(owner);
       // Meanwhile, cards whose text loses lines with no choice for it are asked about
       if (!(await settleTextFit(snapshot, viaServer))) {
-        setStatus(t(state.lang, 'fitExportCancelled'), 'info');
+        writeStatus(owner, t(state.lang, 'fitExportCancelled'), 'info');
         return;
       }
       await tokenStats;
       const items = await exportItems(snapshot, photoUrls);
       if (viaServer) {
         const { cols, rows } = computeLayout(pdf);
-        setStatus(
+        writeStatus(
+          owner,
           t(state.lang, 'exportingPdf', {
             page: 1,
             total: Math.max(1, Math.ceil(items.reduce((s, d) => s + d.qty, 0) / (cols * rows))),
@@ -1949,16 +2060,19 @@ function bindEvents() {
       } else {
         await drawsInProgress(tiles);
         await exportDeckToPdf(items, pdfOptions, (page, total) => {
-          setStatus(t(state.lang, 'exportingPdf', { page, total }), 'info');
+          writeStatus(owner, t(state.lang, 'exportingPdf', { page, total }), 'info');
         });
       }
-      setStatus(t(state.lang, 'exportPdfDone'), 'success');
+      writeStatus(owner, t(state.lang, 'exportPdfDone'), 'success');
       saveSettings(snapshot.settings, order);
     } catch (err) {
       console.error(err);
       // Nothing is changed or saved: Export PDF, enabled again, checks again
-      if (err instanceof TextFitCheckError) setStatus(t(state.lang, 'fitCheckFailed'), 'error');
-      else setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
+      const message =
+        err instanceof TextFitCheckError
+          ? t(state.lang, 'fitCheckFailed')
+          : t(state.lang, 'errorGeneric', { msg: err.message });
+      writeStatus(owner, message, 'error');
     } finally {
       // The PDF's own copies of the photos (see exportItems)
       for (const url of photoUrls) releaseObjectUrl(url);
