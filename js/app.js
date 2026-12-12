@@ -391,9 +391,18 @@ function syncTileLabels(item) {
   }
 }
 
+/**
+ * The artwork a tile shows, counted from 0: the one it asks for, or its card's last when it asks
+ * for a number beyond them (a "[5]" on a card with three), as the card's model does.
+ */
+function shownArtIndex(item) {
+  const count = item.cardJson.card_images?.length ?? 1;
+  return Math.max(0, Math.min(item.artIndex, count - 1));
+}
+
 function syncCardActionButtons(item) {
   if (item.artLabel) {
-    item.artLabel.textContent = `${item.artIndex + 1}/${item.cardJson.card_images.length}`;
+    item.artLabel.textContent = `${shownArtIndex(item) + 1}/${item.cardJson.card_images.length}`;
   }
   if (item.editBtn) {
     item.editBtn.classList.toggle('is-on', state.textOverrides.has(editKeyOf(item)));
@@ -940,7 +949,7 @@ function createCardElement(item) {
         } while (held.has(next) && next !== shown);
         if (next === shown) return;
       } else {
-        next = (item.artIndex + delta + artCount) % artCount;
+        next = (shownArtIndex(item) + delta + artCount) % artCount;
       }
       item.customArtUrl = null;
       item.artIndex = next;
