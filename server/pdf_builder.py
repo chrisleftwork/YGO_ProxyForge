@@ -96,6 +96,19 @@ def _registration_mark_rects(page_w_mm: float, page_h_mm: float) -> list[tuple[f
     ]
 
 
+def _fit_count(space_mm: float, card_mm: float, gap_mm: float) -> int:
+    """How many cards of size card_mm, gap_mm apart, fit in space_mm (fitCount in js/pdf.js).
+
+    Counted in whole micrometres so an exact fit such as 5 × 54.28 + 4 × 2 = 279.4 mm is not lost to
+    floating-point rounding: the space is rounded down and the card and gap up, so a grid never comes out
+    larger than the space.
+    """
+    space = math.floor(space_mm * 1000 + 1e-6)
+    card = math.ceil(card_mm * 1000 - 1e-6)
+    gap = math.ceil(gap_mm * 1000 - 1e-6)
+    return max(1, (space + gap) // (card + gap))
+
+
 def compute_layout(
     page_w_mm: float,
     page_h_mm: float,
@@ -112,8 +125,8 @@ def compute_layout(
     card_h_mm = BASE_CARD_H_MM * scale_factor
     # The margins only shrink the area cards must fit in; the grid stays centred on the sheet
     margin_mm = max(SAFETY_MARGIN_MM if safety_margin else 0.0, REGISTRATION_MARGIN_MM if registration_marks else 0.0)
-    cols = max(1, math.floor((page_w_mm - 2 * margin_mm + gap_mm) / (card_w_mm + gap_mm)))
-    rows = max(1, math.floor((page_h_mm - 2 * margin_mm + gap_mm) / (card_h_mm + gap_mm)))
+    cols = _fit_count(page_w_mm - 2 * margin_mm, card_w_mm, gap_mm)
+    rows = _fit_count(page_h_mm - 2 * margin_mm, card_h_mm, gap_mm)
     start_x_mm = (page_w_mm - (cols * card_w_mm + (cols - 1) * gap_mm)) / 2.0
     start_top_y_mm = (page_h_mm - (rows * card_h_mm + (rows - 1) * gap_mm)) / 2.0
     return cols, rows, card_w_mm, card_h_mm, start_x_mm, start_top_y_mm

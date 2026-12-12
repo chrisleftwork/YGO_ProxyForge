@@ -32,6 +32,19 @@ export const CUT_BORDER_COLOR = '#1a1a1a';
 const CUT_CORNER_RADIUS_MM = 1;
 
 /**
+ * How many cards of size cardMm, gapMm apart, fit in spaceMm. Counted in whole micrometres so an
+ * exact fit such as 5 × 54.28 + 4 × 2 = 279.4 mm is not lost to floating-point rounding: the space
+ * is rounded down and the card and gap up, so a grid never comes out larger than the space.
+ * _fit_count in server/pdf_builder.py does the same.
+ */
+function fitCount(spaceMm, cardMm, gapMm) {
+  const space = Math.floor(spaceMm * 1000 + 1e-6);
+  const card = Math.ceil(cardMm * 1000 - 1e-6);
+  const gap = Math.ceil(gapMm * 1000 - 1e-6);
+  return Math.max(1, Math.floor((space + gap) / (card + gap)));
+}
+
+/**
  * Lays out as many cards as fit on the sheet, as a grid centred on it.
  * compute_layout in server/pdf_builder.py does the same for the server export.
  */
@@ -43,8 +56,8 @@ export function computeLayout({ format, scale, gap, safetyMargin, registrationMa
   const cardH = BASE_CARD_H_MM * scaleFactor;
   // The margins only shrink the area cards must fit in; the grid stays centred on the sheet
   const marginMm = Math.max(safetyMargin ? SAFETY_MARGIN_MM : 0, registrationMarks ? REGISTRATION_MARGIN_MM : 0);
-  const cols = Math.max(1, Math.floor((paper.width - 2 * marginMm + gapMm) / (cardW + gapMm)));
-  const rows = Math.max(1, Math.floor((paper.height - 2 * marginMm + gapMm) / (cardH + gapMm)));
+  const cols = fitCount(paper.width - 2 * marginMm, cardW, gapMm);
+  const rows = fitCount(paper.height - 2 * marginMm, cardH, gapMm);
   return {
     paper,
     gapMm,
