@@ -1410,15 +1410,17 @@ function createCardElement(item) {
     updateTotalBadge();
   });
 
-  // Their tooltips and names, written again when the language changes (see syncTileLabels)
+  // Their tooltips and names, written again when the language changes (see syncTileLabels): a
+  // button that shows a symbol (−, +, ×, ⧉, ✎…) is named by its tooltip, so it is announced by
+  // its purpose
   item.tileLabels = [
-    [minusBtn, 'cardQtyMinusTooltip', false],
-    [plusBtn, 'cardQtyPlusTooltip', false],
+    [minusBtn, 'cardQtyMinusTooltip', true],
+    [plusBtn, 'cardQtyPlusTooltip', true],
     [uploadBtn, 'cardUploadArtTooltip', true],
     [resetArtBtn, 'cardResetArtTooltip', true],
     [editBtn, 'cardEditTooltip', true],
     [duplicateBtn, 'cardDuplicateTooltip', true],
-    [removeBtn, 'cardRemoveTooltip', false],
+    [removeBtn, 'cardRemoveTooltip', true],
   ];
   syncTileLabels(item);
 
