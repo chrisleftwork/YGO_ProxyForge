@@ -660,30 +660,34 @@ function whenTokenStatsSettled() {
 const TOKEN_STATS_WAIT_MS = 30000;
 
 /**
- * Settles once the Token stats have arrived and the Tokens they fill are drawn again (see
- * whenTokenStatsSettled), or after TOKEN_STATS_WAIT_MS, whichever is first. Stats that arrive
- * later still draw the Tokens on screen again. While it waits the status line says so, and then
- * shows what it showed before, unless something else has been written there meanwhile.
+ * The wait of the PDF that took the status line as `owner` for the Token stats: `done` settles
+ * once they have arrived and the Tokens they fill are drawn again (see whenTokenStatsSettled), or
+ * after TOKEN_STATS_WAIT_MS, whichever is first. Stats that arrive later still draw the Tokens on
+ * screen again. While it waits the status line says so, and then shows what it showed before,
+ * if that PDF still has the status line. `end` ends the wait with its PDF, however that ends: its
+ * timer stops and it writes nothing more (the stats keep loading for the next PDF).
  */
-async function tokenStatsForExport(owner) {
+function tokenStatsForExport(owner) {
   const settled = whenTokenStatsSettled();
-  if (tokenStatsDone) return;
-  const { textContent: before, className } = dom.statusMessage;
-  const waiting = t(state.lang, 'exportWaitingTokenStats');
-  writeStatus(owner, waiting, 'info');
+  if (tokenStatsDone) return { done: Promise.resolve(), end() {} };
+  const before = dom.statusMessage.textContent;
+  const beforeType = statusType;
+  const wrote = writeStatus(owner, t(state.lang, 'exportWaitingTokenStats'), 'info');
   let timer = null;
+  let ended = false;
   const limit = new Promise((resolve) => {
     timer = setTimeout(resolve, TOKEN_STATS_WAIT_MS);
   });
-  try {
-    await Promise.race([settled, limit]);
-  } finally {
+  const end = () => {
+    ended = true;
     clearTimeout(timer);
-    if (dom.statusMessage.textContent === waiting) {
-      dom.statusMessage.textContent = before;
-      dom.statusMessage.className = className;
-    }
-  }
+  };
+  const done = Promise.race([settled, limit]).then(() => {
+    if (ended) return;
+    end();
+    if (wrote) writeStatus(owner, before, beforeType);
+  });
+  return { done, end };
 }
 
 /**
@@ -2084,16 +2088,17 @@ function bindEvents() {
     pdfExports++;
     // Its progress and how it ends go on the status line unless newer work has taken it since
     const owner = takeStatus();
+    let tokenStats = null;
     syncBusyControls();
     try {
       // A PDF started before the Token stats arrived waits for them, for 30 seconds at most
-      const tokenStats = tokenStatsForExport(owner);
+      tokenStats = tokenStatsForExport(owner);
       // Meanwhile, cards whose text loses lines with no choice for it are asked about
       if (!(await settleTextFit(snapshot, viaServer))) {
         writeStatus(owner, t(state.lang, 'fitExportCancelled'), 'info');
         return;
       }
-      await tokenStats;
+      await tokenStats.done;
       const items = await exportItems(snapshot, photoUrls);
       if (viaServer) {
         const { cols, rows } = computeLayout(pdf);
@@ -2123,6 +2128,8 @@ function bindEvents() {
           : t(state.lang, 'errorGeneric', { msg: err.message });
       writeStatus(owner, message, 'error');
     } finally {
+      // A wait for the Token stats ends with its PDF, cancelled or not
+      tokenStats?.end();
       // The PDF's own copies of the photos (see exportItems)
       for (const url of photoUrls) releaseObjectUrl(url);
       pdfExports--;
@@ -2145,17 +2152,22 @@ async function init() {
   initSettings((ok) =>
     showToast(t(state.lang, ok ? 'settingsSaved' : 'settingsSaveError'), ok ? 'success' : 'error')
   );
-  const [, , , , hasPython] = await Promise.all([
+  // The local PDF server is used from the moment it answers, however long the rest takes: an
+  // Export PDF clicked after that goes through it, one clicked before goes through the browser
+  const backend = detectPythonBackend().then((hasPython) => {
+    state.hasPythonBackend = hasPython;
+    if (hasPython && dom.downloadLocalLink) {
+      dom.downloadLocalLink.hidden = true;
+    }
+    updateTotalBadge();
+  });
+  await Promise.all([
     preloadCoreAssets(),
     initCatalog(),
     initEdisonErrata(),
     whenTokenStatsSettled(),
-    detectPythonBackend(),
+    backend,
   ]);
-  state.hasPythonBackend = hasPython;
-  if (hasPython && dom.downloadLocalLink) {
-    dom.downloadLocalLink.hidden = true;
-  }
   updateTotalBadge();
 }
 
