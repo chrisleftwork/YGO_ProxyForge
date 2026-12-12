@@ -50,7 +50,8 @@ Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** 
   - Import options: include or leave out the side deck, and replace the current list or add the new cards after it.
   - Every artwork of each card is loaded. For cards with more than one, choose **Standard**, **Alternate**, or **Ask**, which opens a chooser with a thumbnail of each artwork.
 - **🎨 5-Layer HTML5 Canvas Engine (`813 × 1185 px`):**
-  - Justified effect box layout with progressive auto-scaling so long texts never clip.
+  - Justified effect box layout: long texts shrink step by step, down to 13 px (11 px in the Pendulum effect box).
+  - **Text that does not fit:** under the Effect text and Pendulum effect boxes, ✎ and the card creator say how many lines fit. Text still too long at the smallest size turns that line amber and offers **Shrink to fit** (tighter line spacing, letters at the same size) or **Print without these lines** (asked again when the text or layout changes); **Undo** takes the choice back. A card that loses lines with no choice shows ⚠ on its tile, and **Generate & Download PDF** first lists those cards: edit one, shrink them, print them without those lines, or cancel.
   - Per-card live controls: quantity `−`/`+`, alternate artwork switcher (`‹ 1/N ›`), local custom artwork upload, ✎ to edit the card, and ⧉ to duplicate it.
   - Built-in proxy watermark (bottom-right or diagonal across the artwork).
 - **📝 Wording Options:** English Spell cards can say "Magic", like older cards. Normal monsters leave "Normal" off their type line (the yellow frame already shows it) unless you tick the option that puts it back.
@@ -68,7 +69,7 @@ Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** 
   - **Print Preview:** the **Cards / Print preview** switch shows the sheets the PDF will print, each front followed by its mirrored back when a back is chosen.
 - **✂️ Siser Print & Cut (Experimental):** optional Siser registration marks in the PDF and an SVG cut file of the card outlines, to cut the printed sheet with Leonardo Design Studio (see below).
 - **🌗 Colour Themes:** the toolbar's theme menu switches the interface between Proxy Forge (default), Duel Disk, Millennium, Duel Table, Binder and Original. Cards and PDFs look the same under every theme.
-- **💾 Saved Settings:** **Save settings** at the end of the sidebar keeps the sidebar's settings for your next visit, and downloading a PDF or cut file saves them too. They are kept in your browser, for the address you opened the app at, and never leave it. **Reset to saved** and **Reset to defaults** undo your changes. An uploaded card back is not kept.
+- **💾 Saved Settings:** **Save settings** at the end of the sidebar keeps the sidebar's settings for your next visit, and downloading a PDF or cut file saves them too. They are kept in your browser, for the address you opened the app at, and never leave it. With the local version (see below), **Generate & Download PDF** sends the cards (their text, edits and any uploaded artwork), the card back and the PDF options to the Python backend running on your own computer, which builds the PDF; the online app builds it in your browser. **Reset to saved** and **Reset to defaults** undo your changes. An uploaded card back is not kept.
 
 ---
 
