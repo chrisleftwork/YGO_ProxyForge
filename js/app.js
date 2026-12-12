@@ -14,7 +14,7 @@ import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, needsTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon, releaseObjectUrl } from './assets.js';
 import { prepareCard, measureCardText } from './renderer.js';
-import { initCardEditDialog, openCardEditDialog, applyCardEdits, applyCardText, editKeyOf } from './card_edit.js';
+import { initCardEditDialog, openCardEditDialog, refreshCardEditDialog, applyCardEdits, applyCardText, editKeyOf } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
@@ -381,6 +381,8 @@ async function drawDeckItem(item) {
   // Keep the generated model so the edit dialog can diff against it and restore it
   item.baseModel = base;
   item.model = model;
+  // An open edit dialog for this card catches up with the new base (late Token stats, language)
+  refreshCardEditDialog(item);
   syncCardActionButtons(item);
   const fitChecked = syncTextFitWarning(item, model);
   if (item.canvas) {
@@ -1197,7 +1199,8 @@ async function loadDeck() {
   try {
     entries = parseDeckInput(raw, { includeSide: dom.includeSideToggle.checked });
   } catch (err) {
-    // A ydke:// link that is not valid Base64: nothing has changed yet, so say so and stop
+    // A ydke:// link that cannot be read (not Base64, a section that ends partway through a
+    // passcode, or more than three sections): nothing has changed yet, so say so and stop
     console.error(err);
     const message = raw.startsWith('ydke://')
       ? t(state.lang, 'errorBadYdke')
