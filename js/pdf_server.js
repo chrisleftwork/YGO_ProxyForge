@@ -47,6 +47,22 @@ function imageElementToDataUrl(img) {
   return canvas.toDataURL('image/png');
 }
 
+/**
+ * How the local server prints the text boxes of each model (see measure_card_text in
+ * server/renderer.py): its fonts wrap slightly differently from the browser's.
+ * @param {object[]} models CardRenderModels
+ * @returns {Promise<{ key: string, size: number, tight: boolean, lines: number, lost: number }[][]>}
+ */
+export async function measureTextViaPythonServer(models) {
+  const resp = await fetch('/api/measure-text', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ models }),
+  });
+  if (!resp.ok) throw new Error(`Server text measure error (${resp.status})`);
+  return (await resp.json()).results;
+}
+
 export async function exportDeckViaPythonServer(deckItems, options) {
   const itemsPayload = await Promise.all(
     deckItems.map(async (item) => {

@@ -17,7 +17,7 @@
  */
 
 import { t, translateAttribute, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
-import { renderCard } from './renderer.js';
+import { renderCard, measureCardText } from './renderer.js';
 import { LINK_ARROW_ORDER, getAttributeAssetUrl, getIconAssetUrl } from './assets.js';
 import { CUSTOM_CARD_TYPES, isCustomCard, mapCustomCardToRenderModel } from './custom_card.js';
 
@@ -90,6 +90,11 @@ let formArrows = new Set();
 // card: its custom art, a photo picked here, or null for the blank one or the artwork its card
 // data holds), artIndex (which of the card data's artworks Save gives the card) }
 let custom = null;
+// The card's choices for text that does not fit its box, as the buttons under the box set them
+// (see fitField): <box>Shrink (true or null) and <box>Accepted (a layout's signature or null)
+const fitChoices = {};
+// The latest measurement of the preview's boxes (see showTextFit), by box key
+let lastFit = {};
 
 /**
  * Value of a model field as the dialog sees it. Models made before the Pendulum Scale could
@@ -153,6 +158,25 @@ function cardTextField(key, applies) {
       dom[choiceKey].value = v[choiceKey] ?? '';
       dom[customKey].value = v[customKey] ?? '';
       syncCardTextCustom(key);
+    },
+  };
+}
+
+/**
+ * The choices for text that loses lines in a box ('desc' or 'pendDesc', see measureCardText in
+ * js/renderer.js), stored with the card's edits: <box>Shrink tightens the box's lines, and
+ * <box>Accepted prints it without the lines it loses, for as long as the text and its layout stay
+ * the ones it was chosen for. They have no form control: the buttons under the box set them.
+ */
+function fitField(box, applies) {
+  const keys = [`${box}Shrink`, `${box}Accepted`];
+  return {
+    id: `${box}Fit`,
+    keys,
+    applies,
+    read: () => Object.fromEntries(keys.map((k) => [k, fitChoices[k] ?? null])),
+    write: (v) => {
+      for (const k of keys) fitChoices[k] = v[k] ?? null;
     },
   };
 }
@@ -273,6 +297,8 @@ const FIELDS = [
       dom.desc.value = v.desc ?? '';
     },
   },
+  fitField('pendDesc', isPendulum),
+  fitField('desc', () => true),
   {
     id: 'atk',
     keys: ['atk'],
@@ -318,7 +344,9 @@ const CARD_TEXT_KEYS = ['edition', 'setCode', 'passcode', 'watermarkText'];
  * them: the sidebar's, with the card's own (in its edits) laid over them. Original keeps the
  * model's own, None and Hidden print nothing, Custom prints its text, and any other choice (a
  * standard edition) prints itself. Without a choice (the sidebar has none for the watermark) the
- * model keeps its own; a model without watermarkText prints the global watermark text.
+ * model keeps its own; a model without watermarkText prints the global watermark text. An edition
+ * chosen as Custom text is marked editionIsCustom, so it prints as typed even when it reads like a
+ * standard one.
  */
 export function applyCardText(model, sidebar, edits = {}) {
   for (const key of CARD_TEXT_KEYS) {
@@ -327,6 +355,8 @@ export function applyCardText(model, sidebar, edits = {}) {
     if (!choice || choice === 'original') continue;
     model[key] =
       choice === 'custom' ? (choices[`${key}Custom`] ?? '') : choice === 'none' || choice === 'hidden' ? '' : choice;
+    if (key === 'edition' && choice === 'custom') model.editionIsCustom = true;
+    else if (key === 'edition') delete model.editionIsCustom;
   }
   return model;
 }
@@ -666,7 +696,9 @@ async function drawPreview() {
       }
       previewCanvas ||= document.createElement('canvas');
       await renderCard(previewCanvas, model, host.getWatermark());
+      const fit = await measureCardText(model);
       if (editingItem !== item) continue;
+      showTextFit(fit, lang);
       if (dom.preview.width !== previewCanvas.width) dom.preview.width = previewCanvas.width;
       if (dom.preview.height !== previewCanvas.height) dom.preview.height = previewCanvas.height;
       const pctx = dom.preview.getContext('2d');
@@ -678,6 +710,65 @@ async function drawPreview() {
   } finally {
     previewBusy = false;
   }
+}
+
+/**
+ * Writes under the Effect and Pendulum boxes what fits in them (see measureCardText): the size the
+ * text prints at and how many lines the box holds, or, when the text loses lines, how many and
+ * the choices for them (Shrink to fit, Print without these lines), then the choice made, which
+ * Undo takes back.
+ */
+function showTextFit(boxes, lang) {
+  lastFit = Object.fromEntries(boxes.map((b) => [b.key, b]));
+  for (const el of [dom.pendDescFit, dom.descFit]) {
+    const box = lastFit[el.dataset.fitBox];
+    el.hidden = !box;
+    if (!box) continue;
+    const counts = { count: box.lost, total: box.lines, size: box.size, minSize: box.minSize };
+    const capacity = t(lang, 'fitCapacity', { full: box.capacityFull, min: box.capacityMin, minSize: box.minSize });
+    let text;
+    let actions = [];
+    let undo = '';
+    if (box.lost === 0) {
+      if (box.tight) text = t(lang, 'fitShrunkOk', counts);
+      else text = box.lines ? `${t(lang, 'fitOk', counts)} ${capacity}` : capacity;
+      if (box.tight) undo = 'shrink';
+    } else if (box.accepted) {
+      text = t(lang, 'fitAccepted', counts);
+      undo = 'accept';
+    } else if (box.tight) {
+      text = `⚠ ${t(lang, 'fitShrunkOver', counts)}`;
+      actions = ['accept'];
+      undo = 'shrink';
+    } else {
+      text = `⚠ ${t(lang, 'fitOver', counts)}`;
+      actions = ['shrink', 'accept'];
+    }
+    const hint = el.querySelector('.edit-hint');
+    hint.textContent = text;
+    hint.classList.toggle('is-warning', box.lost > 0 && !box.accepted);
+    for (const btn of el.querySelectorAll('[data-fit-action]')) {
+      const action = btn.dataset.fitAction;
+      btn.hidden = action === 'undo' ? !undo : !actions.includes(action);
+      if (action === 'undo') btn.dataset.undo = undo;
+    }
+  }
+}
+
+/**
+ * A button under a box: Shrink to fit, Print without these lines (for the layout the preview
+ * shows; copies of the card with another layout keep theirs, see measureCardText), or Undo.
+ */
+function chooseTextFit(box, action, undo) {
+  const signature = lastFit[box]?.signature;
+  if (!editingItem || !signature) return;
+  const accepted = new Set(String(fitChoices[`${box}Accepted`] ?? '').split(' ').filter(Boolean));
+  if (action === 'shrink') fitChoices[`${box}Shrink`] = true;
+  if (action === 'accept') accepted.add(signature);
+  if (action === 'undo' && undo === 'shrink') fitChoices[`${box}Shrink`] = null;
+  if (action === 'undo' && undo === 'accept') accepted.delete(signature);
+  if (action !== 'shrink') fitChoices[`${box}Accepted`] = [...accepted].join(' ') || null;
+  refreshEditState();
 }
 
 function resetField(id) {
@@ -1025,6 +1116,8 @@ export function initCardEditDialog(options) {
   dom.linkRating = $('card-edit-link-rating');
   dom.pendDesc = $('card-edit-pend');
   dom.desc = $('card-edit-desc');
+  dom.descFit = $('card-edit-desc-fit');
+  dom.pendDescFit = $('card-edit-pend-fit');
   dom.atk = $('card-edit-atk');
   dom.def = $('card-edit-def');
   dom.editionChoice = $('card-edit-edition');
@@ -1091,6 +1184,12 @@ export function initCardEditDialog(options) {
 
   for (const btn of dom.form.querySelectorAll('[data-reset-field]')) {
     btn.addEventListener('click', () => resetField(btn.dataset.resetField));
+  }
+  for (const el of [dom.descFit, dom.pendDescFit]) {
+    el.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-fit-action]');
+      if (btn) chooseTextFit(el.dataset.fitBox, btn.dataset.fitAction, btn.dataset.undo);
+    });
   }
 
   dom.closeBtn.addEventListener('click', closeDialog);

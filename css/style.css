@@ -675,6 +675,7 @@ select:focus {
 }
 
 .proxy-canvas-wrap {
+  position: relative;
   width: 100%;
   aspect-ratio: 813 / 1185;
   background: #0b0d12;
@@ -682,6 +683,27 @@ select:focus {
   overflow: hidden;
   /* A click opens the card's edit dialog, like ✎ */
   cursor: pointer;
+}
+
+/* On a card whose text loses lines with no choice for it (js/app.js) */
+.card-fit-warning {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fbbf24;
+  font-size: 0.8rem;
+  line-height: 1;
+}
+
+.card-fit-warning[hidden] {
+  display: none;
 }
 
 .proxy-canvas {
@@ -1145,6 +1167,65 @@ select:focus {
 
 .edit-hint.is-warning {
   color: var(--warn);
+}
+
+/* What fits in the Effect and Pendulum boxes, with the choices when text loses lines (js/card_edit.js) */
+.edit-fit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.edit-fit .edit-hint {
+  flex: 1 1 100%;
+}
+
+.edit-fit-btn {
+  background: var(--bg-mini);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-main);
+  padding: 1px 9px;
+  font-family: inherit;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.edit-fit-btn:hover {
+  background: var(--bg-button-hover);
+}
+
+.edit-fit-btn[hidden] {
+  display: none;
+}
+
+/* Export PDF's list of cards whose text loses lines (js/app.js) */
+.text-fit-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  overflow-y: auto;
+  font-size: 0.86rem;
+}
+
+.text-fit-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.text-fit-list .btn-mini {
+  width: auto;
+  padding: 0 8px;
+  font-size: 0.75rem;
+  flex: none;
 }
 
 @media (max-width: 720px) {

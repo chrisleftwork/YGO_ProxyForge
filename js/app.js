@@ -13,12 +13,12 @@ import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, needsTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
-import { prepareCard } from './renderer.js';
+import { prepareCard, measureCardText } from './renderer.js';
 import { initCardEditDialog, openCardEditDialog, applyCardEdits, applyCardText, editKeyOf } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
-import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
+import { detectPythonBackend, exportDeckViaPythonServer, measureTextViaPythonServer } from './pdf_server.js';
 import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
 import { initTheme } from './theme.js';
 import { initSettings, nextSettingsOrder, readSettings, saveSettings } from './settings.js';
@@ -152,6 +152,11 @@ function cacheDom() {
 
   dom.replaceConfirmModal = document.getElementById('replace-confirm-modal');
   dom.replaceConfirmCounts = document.getElementById('replace-confirm-counts');
+  dom.textFitModal = document.getElementById('text-fit-modal');
+  dom.textFitTitle = document.getElementById('text-fit-title');
+  dom.textFitHint = document.getElementById('text-fit-hint');
+  dom.textFitList = document.getElementById('text-fit-list');
+  dom.textFitShrinkBtn = document.getElementById('text-fit-shrink-btn');
 }
 
 function applyTranslations() {
@@ -337,13 +342,35 @@ async function drawDeckItem(item) {
   item.baseModel = base;
   item.model = model;
   syncCardActionButtons(item);
+  const fitChecked = syncTextFitWarning(item, model);
   if (item.canvas) {
     const paint = await prepareCard(model, view.watermark);
     if (!isLatest() || !state.deck.includes(item)) return;
     paint(item.canvas);
     item.painted = paintKey(model, view.watermark);
   }
+  await fitChecked;
   refreshPrintPreview();
+}
+
+/**
+ * Shows ⚠ on a tile while its card's text loses lines in a box and the card has no choice for it
+ * (see measureCardText). The edit dialog shows the choices, and Export PDF asks for them.
+ */
+async function syncTextFitWarning(item, model) {
+  if (!item.fitWarning) return;
+  let unsettled = false;
+  try {
+    unsettled = (await measureCardText(model)).some((box) => box.lost > 0 && !box.accepted);
+  } catch (err) {
+    console.warn('[Fit] Unable to measure the card text:', err);
+  }
+  // A later draw of the tile shows its own card
+  if (item.model !== model) return;
+  const tip = t(state.lang, 'fitTileWarning');
+  item.fitWarning.hidden = !unsettled;
+  item.fitWarning.title = tip;
+  item.fitWarning.setAttribute('aria-label', tip);
 }
 
 function syncCardActionButtons(item) {
@@ -483,6 +510,137 @@ function exportItems(snapshot, urls) {
       return { model: printed, qty, tileCanvas: () => (item.painted === shown ? item.canvas : null) };
     })
   );
+}
+
+/**
+ * The boxes of a snapshot's cards (see takeExportSnapshot) whose text loses lines with no choice
+ * for it (see measureCardText), once for each edit key, box and layout: copies of a card share
+ * their edits, so their choices. `extra` holds edits by key, laid over the cards' own, that are
+ * not kept yet. A PDF made by the local server (viaServer) loses the lines the server's fonts lose:
+ * they wrap slightly differently from the browser's. If the server cannot measure, the browser's
+ * count stands.
+ * @returns {Promise<{ key: string, tile: object, box: 'desc' | 'pendDesc', name: string,
+ *   lost: number, lines: number, signature: string }[]>}
+ */
+async function unsettledTextFit(snapshot, viaServer, extra = new Map()) {
+  const cards = await Promise.all(
+    snapshot.tiles.map(async (tile) => {
+      const key = editKeyOf(tile.item);
+      const input = extra.has(key) ? { ...tile.input, edits: { ...tile.input.edits, ...extra.get(key) } } : tile.input;
+      const { model } = await buildModel(input, snapshot.view);
+      // A card whose text cannot be measured is printed as it is rather than holding up the PDF
+      const boxes = await measureCardText(model).catch((err) => {
+        console.warn('[Fit] Unable to measure the card text:', err);
+        return [];
+      });
+      return { key, tile, model, boxes };
+    })
+  );
+  if (viaServer) {
+    try {
+      const measured = await measureTextViaPythonServer(cards.map((c) => c.model));
+      cards.forEach((card, i) => {
+        const server = Object.fromEntries(measured[i].map((b) => [b.key, b]));
+        card.boxes = card.boxes.map((b) => {
+          const { lost = b.lost, lines = b.lines } = server[b.key] ?? {};
+          return { ...b, lost, lines };
+        });
+      });
+    } catch (err) {
+      console.warn('[Fit] The server could not measure the card text; using the browser\'s measure:', err);
+    }
+  }
+  const found = new Map();
+  for (const { key, tile, model, boxes } of cards) {
+    for (const box of boxes) {
+      const id = JSON.stringify([key, box.key, box.signature]);
+      if (box.lost === 0 || box.accepted || found.has(id)) continue;
+      const { lost, lines, signature } = box;
+      found.set(id, { key, tile, box: box.key, name: model.name, lost, lines, signature });
+    }
+  }
+  return [...found.values()];
+}
+
+// Settles the open text fit question (see askTextFit)
+let onTextFitClosed = null;
+
+/**
+ * Asks what Export PDF prints for cards whose text loses lines (see unsettledTextFit). `again`
+ * asks after Shrink to fit, for the cards that still lose lines: it offers no Shrink.
+ * @returns {Promise<string>} 'shrink', 'accept' (Print without these lines), 'edit:<uid>' (the
+ *   card's Edit) or '' (Cancel, ×, Escape and a click outside the dialog)
+ */
+function askTextFit(pending, again) {
+  const lang = state.lang;
+  dom.textFitTitle.textContent = t(lang, again ? 'fitExportAgainTitle' : 'fitExportTitle');
+  dom.textFitHint.textContent = t(lang, again ? 'fitExportAgainBody' : 'fitExportBody');
+  dom.textFitShrinkBtn.hidden = again;
+  dom.textFitList.replaceChildren(
+    ...pending.map(({ tile, box, name, lost, lines }) => {
+      const row = document.createElement('li');
+      const text = document.createElement('span');
+      const label = t(lang, box === 'pendDesc' ? 'editPendDescLabel' : 'editDescLabel');
+      text.textContent = t(lang, 'fitExportRow', { name, box: label, count: lost, total: lines });
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'btn-mini';
+      edit.textContent = t(lang, 'fitEditBtn');
+      edit.addEventListener('click', () => dom.textFitModal.close(`edit:${tile.item.uid}`));
+      row.append(text, edit);
+      return row;
+    })
+  );
+  dom.textFitModal.returnValue = '';
+  dom.textFitModal.showModal();
+  return new Promise((resolve) => {
+    onTextFitClosed = resolve;
+  });
+}
+
+/**
+ * Before a PDF is made from a snapshot, asks about the cards whose text loses lines with no choice
+ * for it (see askTextFit). Shrink to fit tightens their lines, and asks again about the ones that
+ * still lose lines; Print without these lines prints them as they are, for as long as their text
+ * and layout stay the same. The choices are kept with the cards' edits, and the snapshot prints
+ * them, only once the PDF goes ahead: Cancel changes no card. A card's Edit cancels and opens it.
+ * viaServer: the PDF is made by the local server (see unsettledTextFit).
+ * @returns {Promise<boolean>} whether the PDF goes ahead
+ */
+async function settleTextFit(snapshot, viaServer) {
+  let pending = await unsettledTextFit(snapshot, viaServer);
+  if (pending.length === 0) return true;
+  const choices = new Map();
+  const choose = (key, edits) => choices.set(key, { ...choices.get(key), ...edits });
+  let answer = await askTextFit(pending, false);
+  if (answer === 'shrink') {
+    for (const { key, box } of pending) choose(key, { [`${box}Shrink`]: true });
+    pending = await unsettledTextFit(snapshot, viaServer, choices);
+    if (pending.length > 0) answer = await askTextFit(pending, true);
+  }
+  if (answer === 'accept') {
+    for (const { key, box, signature } of pending) {
+      // Copies of a card with another layout (another errata choice) each keep their own
+      const field = `${box}Accepted`;
+      const kept = choices.get(key)?.[field] ?? state.textOverrides.get(key)?.[field];
+      const signatures = new Set(String(kept ?? '').split(' ').filter(Boolean)).add(signature);
+      choose(key, { [field]: [...signatures].join(' ') });
+    }
+  } else if (answer !== 'shrink') {
+    const uid = answer.startsWith('edit:') ? answer.slice(5) : null;
+    const item = uid && state.deck.find((d) => String(d.uid) === uid);
+    if (item) openCardEditDialog(item);
+    return false;
+  }
+  for (const [key, edits] of choices) {
+    const kept = { ...state.textOverrides.get(key), ...edits };
+    state.textOverrides.set(key, kept);
+    for (const tile of snapshot.tiles) {
+      if (editKeyOf(tile.item) === key) tile.input = { ...tile.input, edits: kept };
+    }
+    rerenderItemsWithId(key);
+  }
+  return true;
 }
 
 /**
@@ -684,6 +842,14 @@ function createCardElement(item) {
   // A new tile shows nothing yet (a replaced list draws the cards it keeps again)
   item.painted = null;
   canvasWrap.appendChild(canvas);
+
+  // ⚠ while the card's text loses lines with no choice for it (see syncTextFitWarning)
+  const fitWarning = document.createElement('span');
+  fitWarning.className = 'card-fit-warning';
+  fitWarning.textContent = '⚠';
+  fitWarning.hidden = true;
+  item.fitWarning = fitWarning;
+  canvasWrap.appendChild(fitWarning);
 
   const controls = document.createElement('div');
   controls.className = 'proxy-card-controls';
@@ -1311,6 +1477,24 @@ function bindEvents() {
     onReplaceConfirmClosed?.(dom.replaceConfirmModal.returnValue === 'replace');
     onReplaceConfirmClosed = null;
   });
+
+  // What Export PDF prints for cards whose text loses lines (askTextFit)
+  const closeTextFit = (value) => dom.textFitModal.close(value);
+  for (const id of ['text-fit-close-btn', 'text-fit-cancel-btn']) {
+    document.getElementById(id).addEventListener('click', () => closeTextFit(''));
+  }
+  document.getElementById('text-fit-accept-btn').addEventListener('click', () => closeTextFit('accept'));
+  dom.textFitModal.addEventListener('click', (e) => {
+    if (e.target === dom.textFitModal) closeTextFit('');
+  });
+  document.getElementById('text-fit-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    closeTextFit('shrink');
+  });
+  dom.textFitModal.addEventListener('close', () => {
+    onTextFitClosed?.(dom.textFitModal.returnValue);
+    onTextFitClosed = null;
+  });
   initPrintPreview(state);
 
   dom.clearDeckBtn.addEventListener('click', () => {
@@ -1474,7 +1658,13 @@ function bindEvents() {
     const photoUrls = [];
     try {
       // A PDF started before the Token stats arrived waits for them, for 30 seconds at most
-      await tokenStatsForExport();
+      const tokenStats = tokenStatsForExport();
+      // Meanwhile, cards whose text loses lines with no choice for it are asked about
+      if (!(await settleTextFit(snapshot, viaServer))) {
+        setStatus(t(state.lang, 'fitExportCancelled'), 'info');
+        return;
+      }
+      await tokenStats;
       const items = await exportItems(snapshot, photoUrls);
       if (viaServer) {
         const { cols, rows } = computeLayout(pdf);

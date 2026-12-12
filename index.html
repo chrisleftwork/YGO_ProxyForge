@@ -509,6 +509,32 @@
     </form>
   </dialog>
 
+  <!-- Asked at Export PDF while cards have text that loses lines with no choice for it (js/app.js) -->
+  <dialog id="text-fit-modal" class="modal" aria-labelledby="text-fit-title" aria-describedby="text-fit-hint">
+    <form id="text-fit-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 id="text-fit-title" data-i18n="fitExportTitle">Some card text does not fit</h2>
+        <button id="text-fit-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+      </div>
+      <p id="text-fit-hint" class="modal-hint" data-i18n="fitExportBody">
+        These cards have more text than their box holds, even at the smallest size. Choose what the PDF prints.
+      </p>
+      <!-- One row per card and box, written by js/app.js when the dialog opens -->
+      <ul id="text-fit-list" class="text-fit-list"></ul>
+      <div class="btn-row">
+        <button id="text-fit-cancel-btn" type="button" class="btn btn-secondary" data-i18n="errataCancelBtn" autofocus>
+          Cancel
+        </button>
+        <button id="text-fit-accept-btn" type="button" class="btn btn-secondary" data-i18n="fitAcceptBtn">
+          Print without these lines
+        </button>
+        <button id="text-fit-shrink-btn" type="submit" class="btn btn-primary" data-i18n="fitShrinkBtn">
+          Shrink to fit
+        </button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="card-edit-modal" class="modal">
     <form id="card-edit-form" class="modal-card" method="dialog">
       <div class="modal-header">
@@ -694,6 +720,15 @@
                 data-i18n="editFieldReset">Reset</button>
             </div>
             <textarea id="card-edit-pend" rows="3"></textarea>
+            <!-- What fits in the box, and the choices when it does not (js/card_edit.js) -->
+            <div id="card-edit-pend-fit" class="edit-fit" data-fit-box="pendDesc" hidden>
+              <p class="edit-hint" aria-live="polite"></p>
+              <button type="button" class="edit-fit-btn" data-fit-action="shrink"
+                data-i18n="fitShrinkBtn">Shrink to fit</button>
+              <button type="button" class="edit-fit-btn" data-fit-action="accept"
+                data-i18n="fitAcceptBtn">Print without these lines</button>
+              <button type="button" class="edit-fit-btn" data-fit-action="undo" data-i18n="fitUndoBtn">Undo</button>
+            </div>
           </div>
 
           <div class="form-group edit-field" data-edit-field="desc">
@@ -703,6 +738,15 @@
                 data-i18n="editFieldReset">Reset</button>
             </div>
             <textarea id="card-edit-desc" rows="7"></textarea>
+            <!-- What fits in the box, and the choices when it does not (js/card_edit.js) -->
+            <div id="card-edit-desc-fit" class="edit-fit" data-fit-box="desc" hidden>
+              <p class="edit-hint" aria-live="polite"></p>
+              <button type="button" class="edit-fit-btn" data-fit-action="shrink"
+                data-i18n="fitShrinkBtn">Shrink to fit</button>
+              <button type="button" class="edit-fit-btn" data-fit-action="accept"
+                data-i18n="fitAcceptBtn">Print without these lines</button>
+              <button type="button" class="edit-fit-btn" data-fit-action="undo" data-i18n="fitUndoBtn">Undo</button>
+            </div>
           </div>
 
           <div class="edit-row" data-edit-row>
