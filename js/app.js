@@ -267,6 +267,23 @@ function writeStatus(owner, message, type = 'info') {
   return true;
 }
 
+// A PDF that fails says so even when newer work has the status line (CL-Q09): exportFailure is
+// the line it took for its error, so a language refresh that ends later adds its result after it;
+// exportFailureDuringImport is the error an import running then says after its own message
+let exportFailure = 0;
+let exportFailureDuringImport = null;
+
+/** Shows the error of a PDF that failed, whoever has the status line now (see exportFailure) */
+function reportExportFailure(owner, message) {
+  if (writeStatus(owner, message, 'error')) return;
+  if (importing) {
+    exportFailureDuringImport = message;
+    return;
+  }
+  exportFailure = takeStatus();
+  writeStatus(exportFailure, message, 'error');
+}
+
 /** Hides the progress bar of the work that took it as `owner`, if that work still has it */
 function endProgress(owner) {
   if (owner === statusOwner) dom.progressContainer.hidden = true;
@@ -307,15 +324,15 @@ function progressOf(owner, isCurrent = () => true) {
  */
 function languageOutcomeText(outcome) {
   if (!outcome) return null;
-  const names = [
-    ...new Set(
-      outcome.untranslated
-        .filter((item) => state.deck.includes(item))
-        .map((item) => item.cardJson.name)
-    ),
+  const namesOf = (items = []) => [
+    ...new Set(items.filter((item) => state.deck.includes(item)).map((item) => item.cardJson.name)),
   ];
+  const names = namesOf(outcome.untranslated);
+  // Cards loaded in English because the card service did not answer (CL-Q07)
+  const english = namesOf(outcome.inEnglish);
   const parts = [
     outcome.error ? t(state.lang, 'errorGeneric', { msg: outcome.error.message }) : '',
+    english.length > 0 ? t(state.lang, 'errorLoadedInEnglish', { cards: english.join(', ') }) : '',
     names.length > 0 ? t(state.lang, 'errorNotTranslated', { cards: names.join(', ') }) : '',
   ].filter(Boolean);
   if (parts.length === 0) return null;
@@ -1451,6 +1468,7 @@ async function handleLoadDeck() {
 async function runImport(work) {
   importing = true;
   refreshOutcome = null;
+  exportFailureDuringImport = null;
   const owner = takeStatus();
   syncBusyControls();
   try {
@@ -1467,6 +1485,12 @@ async function runImport(work) {
     if (language) {
       const type = statusType === 'error' ? 'error' : language.type;
       writeStatus(owner, `${dom.statusMessage.textContent} ${language.text}`.trim(), type);
+    }
+    // A PDF that failed meanwhile (CL-Q09)
+    if (exportFailureDuringImport) {
+      const text = `${dom.statusMessage.textContent} ${exportFailureDuringImport}`.trim();
+      writeStatus(owner, text, 'error');
+      exportFailureDuringImport = null;
     }
     endProgress(owner);
     syncBusyControls();
@@ -1505,7 +1529,7 @@ async function loadDeck(owner) {
   const artPref = dom.artPrefPicker.querySelector('input:checked').value;
   let lang = state.lang;
 
-  const { resolved, notFound, failed, untranslated } = await resolveDeckCards(
+  const { resolved, notFound, failed, untranslated, inEnglish } = await resolveDeckCards(
     entries,
     lang,
     progressOf(owner)
@@ -1559,6 +1583,12 @@ async function loadDeck(owner) {
   let untranslatedItems = newItems.filter((item, i) =>
     untranslated.includes(resolved[i].entry.query)
   );
+  // Cards found by their English name that are in English because the card service did not
+  // answer for the language (CL-Q07)
+  const inEnglishQueries = inEnglish.map((f) => f.query);
+  let inEnglishItems = newItems.filter((item, i) =>
+    inEnglishQueries.includes(resolved[i].entry.query)
+  );
   // The language changed while the cards were loading: they take the one chosen last (the
   // cards already in the list are looked up again by that language change itself). If the card
   // service fails for some, those keep the language they have and the import ends in an error;
@@ -1570,6 +1600,7 @@ async function loadDeck(owner) {
     swapInTranslations(newItems, outcome.found);
     translationError = outcome.error;
     untranslatedItems = outcome.untranslated;
+    inEnglishItems = inEnglishItems.filter((item) => !outcome.found.has(item));
   }
 
   if (replaceList) {
@@ -1595,6 +1626,7 @@ async function loadDeck(owner) {
   const language = languageOutcomeText({
     error: translationError ?? refreshOutcome?.error ?? null,
     untranslated: [...untranslatedItems, ...(refreshOutcome?.untranslated ?? [])],
+    inEnglish: inEnglishItems,
   });
   refreshOutcome = null;
   if (language?.type === 'error') {
@@ -1735,6 +1767,13 @@ function reportRefresh(outcome, owner) {
     return;
   }
   const language = languageOutcomeText(outcome);
+  if (owner !== null && owner !== statusOwner) {
+    // A PDF's error took the line meanwhile (CL-Q09): what this refresh has to say follows it
+    if (language && statusOwner === exportFailure) {
+      writeStatus(exportFailure, `${dom.statusMessage.textContent} ${language.text}`, 'error');
+    }
+    return;
+  }
   if (owner === null) {
     // The import it started in has reported already; nothing to add when all went well
     if (language) writeStatus(takeStatus(), language.text, language.type);
@@ -2163,7 +2202,8 @@ function bindEvents() {
         err instanceof TextFitCheckError
           ? t(state.lang, 'fitCheckFailed')
           : t(state.lang, 'errorGeneric', { msg: err.message });
-      writeStatus(owner, message, 'error');
+      // No PDF was made: said even if newer work has the status line now (CL-Q09)
+      reportExportFailure(owner, message);
     } finally {
       // A wait for the Token stats ends with its PDF, cancelled or not
       tokenStats?.end();

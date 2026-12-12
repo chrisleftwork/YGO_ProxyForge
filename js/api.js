@@ -13,13 +13,36 @@ const BATCH_DELAY_MS = 120;
 const NAME_BATCH_SIZE = 20;
 
 const memoryCache = new Map();
-// What each name lookup gave ({ card, untranslated }), by language and name, so a name looked up
-// again gives the same card with its artworks in the same order (the card cache by ID can hold
-// another order since). A lookup the card service failed for is not kept, so it is tried again.
+// What each name lookup gave ({ card, untranslated, inEnglish }), by language and name, so a name
+// looked up again gives the same card with its artworks in the same order (the card cache by ID
+// can hold another order since). A lookup the card service failed for, even in part (inEnglish),
+// is not kept, so it is tried again.
 const nameCache = new Map();
 // The cards a lookup of one name answered, by language and name: the artworks of a card loaded by
 // name, in that answer's order (see fetchAllArtworks)
 const artworkCache = new Map();
+
+// Card records stored by earlier versions can hold a card's English text under another language
+// (CL-Q08): they are all discarded once, on the first start of this version, and fetched again as
+// needed. The mark is not a ygopro_ key, so making room in the storage never removes it.
+const CARD_CACHE_MARK = 'gprx_card_cache';
+const CARD_CACHE_VERSION = '2';
+
+function discardOldCardCache() {
+  try {
+    if (localStorage.getItem(CARD_CACHE_MARK) === CARD_CACHE_VERSION) return;
+    const old = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('ygopro_')) old.push(key);
+    }
+    for (const key of old) localStorage.removeItem(key);
+    localStorage.setItem(CARD_CACHE_MARK, CARD_CACHE_VERSION);
+  } catch {
+    // Storage unavailable: nothing was kept from before either
+  }
+}
+discardOldCardCache();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -160,38 +183,38 @@ async function fetchByIds(ids, lang, failures) {
  * 2. If 400/404 and lang !== 'en', try exact name in English to get ID, then fetch ID in active language
  * 3. If still not found, try fuzzy name (fname) in active lang then English
  * A name looked up again in the same language gives the card it gave the first time.
- * @returns {Promise<{ card: object, untranslated: boolean }|null>} the card, or null when every
- *   lookup answered that no card matches. untranslated: the card was found by its English name and
- *   has no text in lang, so it is the English card (never stored as the card in lang).
- * @throws the error of the first lookup the service failed (offline, 429, 5xx): whether the card
- *   exists, or has text in lang, is then unknown, so a later fallback cannot call it missing and
- *   the English card does not stand in for it
+ * @returns {Promise<{ card: object, untranslated: boolean, inEnglish: Error|null }|null>} the
+ *   card, or null when every lookup answered that no card matches. A card found by its English
+ *   name can be the English card (never stored as the card in lang): untranslated when it has no
+ *   text in lang; inEnglish, the service's error, when the lookup in lang failed (CL-Q07).
+ * @throws the error of the first lookup the service failed (offline, 429, 5xx) before any card was
+ *   found: whether the card exists is then unknown, so a later fallback cannot call it missing
  */
 async function fetchByName(name, lang) {
   const cacheKey = `${lang}:${name.toLowerCase()}`;
   if (nameCache.has(cacheKey)) return nameCache.get(cacheKey);
   const found = await lookUpName(name, lang);
-  if (found) nameCache.set(cacheKey, found);
+  if (found && !found.inEnglish) nameCache.set(cacheKey, found);
   return found;
 }
 
 /**
  * The card in lang of a card found by its English name: looked up by its passcode. With no text
- * in lang, the English card, marked untranslated. The service failing for the lookup in lang is
- * thrown: the English card is not a translation, and nothing is kept, so a later lookup retries.
+ * in lang, the English card, marked untranslated. When the service fails for the lookup in lang,
+ * the English card too, marked inEnglish with that error (CL-Q07): it is not a translation, and
+ * nothing is kept, so a later lookup asks again.
  */
 async function inLanguage(englishCard, lang) {
   const failures = new Map();
   const [localized] = await fetchByIds([englishCard.id], lang, failures);
-  if (localized) return { card: localized, untranslated: false };
-  const error = failures.get(String(englishCard.id));
-  if (error) throw error;
-  return { card: englishCard, untranslated: true };
+  if (localized) return { card: localized, untranslated: false, inEnglish: null };
+  const error = failures.get(String(englishCard.id)) ?? null;
+  return { card: englishCard, untranslated: !error, inEnglish: error };
 }
 
 async function lookUpName(name, lang) {
   const encoded = encodeURIComponent(name);
-  const found = (card) => ({ card, untranslated: false });
+  const found = (card) => ({ card, untranslated: false, inEnglish: null });
 
   // 1. Direct query in target language
   try {
@@ -263,10 +286,12 @@ function withArtworkFirst(card, passcode) {
  * @param {string} lang
  * @param {(done: number, total: number) => void} [onProgress]
  * @returns {Promise<{ resolved: Array<{ entry: object, cardJson: object }>, notFound: string[],
- *   failed: Array<{ query: string, error: Error }>, untranslated: string[] }>} failed: the entries
- *   of notFound whose lookup failed because the service did, which says nothing about whether the
- *   card exists; untranslated: the names in resolved found only by their English name, whose card
- *   has no text in lang and is the English card
+ *   failed: Array<{ query: string, error: Error }>, untranslated: string[],
+ *   inEnglish: Array<{ query: string, error: Error }> }>} failed: the entries of notFound whose
+ *   lookup failed because the service did, which says nothing about whether the card exists;
+ *   untranslated: the names in resolved found only by their English name, whose card has no text
+ *   in lang and is the English card; inEnglish: the names in resolved found by their English name
+ *   that are the English card because the service failed for lang
  */
 export async function resolveDeckCards(entries, lang, onProgress) {
   const idEntries = entries.filter((e) => e.isId);
@@ -283,6 +308,7 @@ export async function resolveDeckCards(entries, lang, onProgress) {
   const notFound = [];
   const failed = [];
   const untranslated = [];
+  const inEnglish = [];
   const failures = new Map();
 
   // Batch fetch all ID entries
@@ -328,6 +354,7 @@ export async function resolveDeckCards(entries, lang, onProgress) {
     if (found) {
       resolvedMap.set(entry, found.card);
       if (found.untranslated) untranslated.push(entry.query);
+      if (found.inEnglish) inEnglish.push({ query: entry.query, error: found.inEnglish });
     } else {
       notFound.push(entry.query);
     }
@@ -346,7 +373,7 @@ export async function resolveDeckCards(entries, lang, onProgress) {
     }
   }
 
-  return { resolved, notFound, failed, untranslated };
+  return { resolved, notFound, failed, untranslated, inEnglish };
 }
 
 /**
