@@ -451,6 +451,12 @@ select:focus {
   background: var(--accent-hover);
 }
 
+/* Duel Disk: the enabled Export PDF button sits a shade under the theme's accent, so its white text
+   keeps a 4.5:1 contrast. Hover is darker still, and the disabled button keeps the accent */
+:root[data-theme='duel-disk'] #export-pdf-btn:not(:disabled):not(:hover) {
+  background: color-mix(in srgb, var(--accent) 97%, #000);
+}
+
 .btn-full {
   width: 100%;
   margin-top: 4px;
