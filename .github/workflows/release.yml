@@ -16,8 +16,9 @@ on:
         required: false
         default: false
 
+# Read-only by default. Only publish-release can write, and only to repository contents.
 permissions:
-  contents: write
+  contents: read
 
 env:
   # Source-only assets: generator inputs and a frame template. They stay in the repository but not in any download.
@@ -25,16 +26,56 @@ env:
     assets/fonts/Link-Scale-rog2_sans_serif_std_b_by_hammerbro101_dd8d7hb.otf
     assets/fonts/card-title-alt.ttf
     assets/frames/Card-Full-Transparent_Background.webp
+  # Every package the native builds install, at one tested version, for Python 3.12 on Windows x64 and macOS arm64.
+  # The app versions are the ones in the tested local environment; the build tools were resolved for both platforms.
+  # A package outside this list, or at another version, fails the install step. To update, change a version here,
+  # resolve again for both platforms and rerun the build.
+  BUILD_CONSTRAINTS: |
+    altgraph==0.17.5
+    annotated-doc==0.0.7
+    annotated-types==0.8.0
+    anyio==4.16.0
+    certifi==2026.11.20
+    charset-normalizer==3.5.3
+    click==8.5.1
+    fastapi==0.167.0
+    h11==0.16.0
+    httptools==0.9.0
+    idna==3.21
+    macholib==1.16.4
+    opentelemetry-api==1.46.1
+    packaging==26.4
+    pefile==2024.8.26
+    pillow==13.0.0
+    pip==26.3.1
+    pydantic==2.14.4
+    pydantic-core==2.50.5
+    pyinstaller==6.22.3
+    pyinstaller-hooks-contrib==2026.11
+    python-dotenv==1.2.4
+    pywin32-ctypes==0.2.3
+    pyyaml==6.0.4
+    reportlab==5.1.3
+    requests==2.34.2
+    setuptools==84.2.1
+    starlette==1.10.0
+    typing-extensions==4.16.0
+    typing-inspection==0.4.5
+    urllib3==2.8.0
+    uvicorn==0.56.0
+    uvloop==0.24.0
+    watchfiles==1.3.0
+    websockets==17.4
 
 jobs:
   resolve-release:
     # Every later job builds and publishes this one commit, under a version tag that already points to it.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       tag: ${{ steps.bind.outputs.tag }}
       sha: ${{ steps.bind.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Check the release tag names the selected commit
         id: bind
         shell: bash
@@ -64,18 +105,34 @@ jobs:
 
   build-windows:
     needs: resolve-release
-    runs-on: windows-latest
+    runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.resolve-release.outputs.sha }}
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: '3.12'
-      - name: Install dependencies & PyInstaller
+          # The last 3.12 release with Windows and macOS builds for setup-python.
+          python-version: '3.12.10'
+      - name: Install pinned dependencies & PyInstaller
+        shell: bash
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          set -euo pipefail
+          fail() { echo "$*" >&2; exit 1; }
+          printf '%s\n' "$BUILD_CONSTRAINTS" | tr -d '\r' | sed '/^$/d' > build-constraints.txt
+          # Wheels only, each at its pinned version. Nothing is built from source.
+          python -m pip install --disable-pip-version-check --only-binary=:all: -c build-constraints.txt --upgrade pip
+          python -m pip install --disable-pip-version-check --only-binary=:all: -c build-constraints.txt -r requirements.txt pyinstaller
+          python -m pip check
+          # Every installed package must be on the pinned list at its pinned version, so a new or moved dependency fails here.
+          # Compare normalized names. A line that is not name==version (a URL or a local path) is kept as is and so fails.
+          normalize() { tr -d '\r' | awk -F'==' 'NF == 2 { n = tolower($1); gsub(/[-_.]+/, "-", n); print n "==" $2; next } { print }' | LC_ALL=C sort; }
+          normalize < build-constraints.txt > pinned.txt
+          python -m pip freeze --all | normalize > installed.txt
+          echo "Installed build inputs:"; cat installed.txt
+          unpinned="$(grep -vxF -f pinned.txt installed.txt || true)"
+          [ -z "$unpinned" ] || fail "Installed packages not on the pinned list: $unpinned"
       - name: Stage runtime assets
         shell: bash
         # The lossless masters stay in the repository and ship only in the optional masters ZIP.
@@ -147,25 +204,41 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
           Compress-Archive -Path dist/YGO-ProxyForge/* -DestinationPath release-artifacts/YGO-ProxyForge-Windows.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-zip
           path: release-artifacts/YGO-ProxyForge-Windows.zip
 
   build-macos:
     needs: resolve-release
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.resolve-release.outputs.sha }}
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: '3.12'
-      - name: Install dependencies & PyInstaller
+          # The last 3.12 release with Windows and macOS builds for setup-python.
+          python-version: '3.12.10'
+      - name: Install pinned dependencies & PyInstaller
+        shell: bash
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          set -euo pipefail
+          fail() { echo "$*" >&2; exit 1; }
+          printf '%s\n' "$BUILD_CONSTRAINTS" | tr -d '\r' | sed '/^$/d' > build-constraints.txt
+          # Wheels only, each at its pinned version. Nothing is built from source.
+          python -m pip install --disable-pip-version-check --only-binary=:all: -c build-constraints.txt --upgrade pip
+          python -m pip install --disable-pip-version-check --only-binary=:all: -c build-constraints.txt -r requirements.txt pyinstaller
+          python -m pip check
+          # Every installed package must be on the pinned list at its pinned version, so a new or moved dependency fails here.
+          # Compare normalized names. A line that is not name==version (a URL or a local path) is kept as is and so fails.
+          normalize() { tr -d '\r' | awk -F'==' 'NF == 2 { n = tolower($1); gsub(/[-_.]+/, "-", n); print n "==" $2; next } { print }' | LC_ALL=C sort; }
+          normalize < build-constraints.txt > pinned.txt
+          python -m pip freeze --all | normalize > installed.txt
+          echo "Installed build inputs:"; cat installed.txt
+          unpinned="$(grep -vxF -f pinned.txt installed.txt || true)"
+          [ -z "$unpinned" ] || fail "Installed packages not on the pinned list: $unpinned"
       - name: Stage runtime assets
         shell: bash
         # The lossless masters stay in the repository and ship only in the optional masters ZIP.
@@ -236,18 +309,19 @@ jobs:
           mkdir -p release-artifacts
           cd dist/YGO-ProxyForge
           zip -r ../../release-artifacts/YGO-ProxyForge-macOS.zip .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-zip
           path: release-artifacts/YGO-ProxyForge-macOS.zip
 
   build-portable:
     needs: resolve-release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.resolve-release.outputs.sha }}
+          persist-credentials: false
       - name: Package Portable Python Source ZIP
         shell: bash
         run: |
@@ -284,7 +358,7 @@ jobs:
           chmod +x "$root/start-local.sh"
           cd stage
           zip -r ../release-artifacts/YGO-ProxyForge-Portable.zip YGO-ProxyForge-Portable
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: portable-zip
           path: release-artifacts/YGO-ProxyForge-Portable.zip
@@ -293,11 +367,12 @@ jobs:
     # Built only on request: a manual run with include_masters ticked. Tag pushes never build it.
     needs: resolve-release
     if: github.event_name == 'workflow_dispatch' && inputs.include_masters
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.resolve-release.outputs.sha }}
+          persist-credentials: false
       - name: Package optional lossless masters ZIP
         # Tracked files only, keeping their assets/lossless */ paths so the ZIP unpacks over a checkout.
         run: |
@@ -306,7 +381,7 @@ jobs:
           test -s masters.txt
           zip -X release-artifacts/YGO-ProxyForge-Masters.zip -@ < masters.txt
           test "$(zipinfo -1 release-artifacts/YGO-ProxyForge-Masters.zip | wc -l)" -eq "$(wc -l < masters.txt)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: masters-zip
           path: release-artifacts/YGO-ProxyForge-Masters.zip
@@ -321,12 +396,15 @@ jobs:
       needs.build-macos.result == 'success' &&
       needs.build-portable.result == 'success' &&
       (needs.build-masters.result == 'success' || needs.build-masters.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    # The only job that can write: it creates the release and uploads its files.
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.resolve-release.outputs.sha }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
           merge-multiple: true
@@ -344,7 +422,7 @@ jobs:
           tagged="$(git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG^{commit}")" || fail "Tag $RELEASE_TAG does not point to a commit"
           [ "$tagged" = "$BUILT_SHA" ] || fail "Tag $RELEASE_TAG now points to $tagged, but the files were built from $BUILT_SHA"
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.resolve-release.outputs.tag }}
           name: "YGO Edison Proxy Forge ${{ needs.resolve-release.outputs.tag }}"
