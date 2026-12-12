@@ -1298,9 +1298,9 @@ async function loadDeck() {
     unique: state.deck.length,
     copies: totalCopies,
   });
-  // A replacement confirmed with cards missing tells the ones the service failed for apart from
-  // the ones it does not know
-  const notLoaded = replaceList ? failed.map((f) => f.query) : [];
+  // Cards missing after a confirmed replacement or an append: the ones the service failed for are
+  // told apart from the ones it does not know
+  const notLoaded = failed.map((f) => f.query);
   const unknown = notFound.filter((query) => !notLoaded.includes(query));
   const misses = [
     unknown.length > 0 ? t(state.lang, 'errorNotFound', { cards: unknown.join(', ') }) : '',

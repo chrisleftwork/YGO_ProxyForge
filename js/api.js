@@ -156,6 +156,9 @@ async function fetchByIds(ids, lang, failures) {
  * 2. If 400/404 and lang !== 'en', try exact name in English to get ID, then fetch ID in active language
  * 3. If still not found, try fuzzy name (fname) in active lang then English
  * A name looked up again in the same language gives the card it gave the first time.
+ * @returns {Promise<object|null>} the card, or null when every lookup answered that no card matches
+ * @throws the error of the first lookup the service failed (offline, 429, 5xx): whether the card
+ *   exists is then unknown, so a later fallback cannot call it missing
  */
 async function fetchByName(name, lang) {
   const cacheKey = `${lang}:${name.toLowerCase()}`;
@@ -177,9 +180,7 @@ async function lookUpName(name, lang) {
       return card;
     }
   } catch (err) {
-    if (err.status !== 400 && err.status !== 404) {
-      throw err;
-    }
+    if (!isNoMatch(err)) throw err;
   }
 
   // 2. Fallback: query in English (no language param) to resolve ID, then fetch localized by ID
@@ -194,8 +195,9 @@ async function lookUpName(name, lang) {
         writeLocalCache(lang, enJson.data[0]);
         return enJson.data[0];
       }
-    } catch {
-      // Continue to fuzzy fallback
+    } catch (err) {
+      // No English card of that name: continue to the fuzzy fallback
+      if (!isNoMatch(err)) throw err;
     }
   }
 
@@ -207,7 +209,8 @@ async function lookUpName(name, lang) {
       writeLocalCache(lang, card);
       return card;
     }
-  } catch {
+  } catch (err) {
+    if (!isNoMatch(err)) throw err;
     if (lang !== 'en') {
       try {
         const enFname = await fetchJson(`${API_BASE}?fname=${encoded}`);
@@ -217,8 +220,8 @@ async function lookUpName(name, lang) {
           if (localized[0]) return localized[0];
           return enFname.data[0];
         }
-      } catch {
-        // Not found
+      } catch (enErr) {
+        if (!isNoMatch(enErr)) throw enErr;
       }
     }
   }
@@ -295,10 +298,16 @@ export async function resolveDeckCards(entries, lang, onProgress) {
     }
   }
 
-  // Resolve name entries sequentially with gentle rate-limit spacing
+  // Resolve name entries sequentially with gentle rate-limit spacing. A name the service failed
+  // for is not loaded, like a passcode it failed for, and the other names keep loading.
   for (let i = 0; i < nameEntries.length; i++) {
     const entry = nameEntries[i];
-    const card = await fetchByName(entry.query, lang);
+    let card = null;
+    try {
+      card = await fetchByName(entry.query, lang);
+    } catch (error) {
+      failed.push({ query: entry.query, error });
+    }
     if (card) {
       resolvedMap.set(entry, card);
     } else {
