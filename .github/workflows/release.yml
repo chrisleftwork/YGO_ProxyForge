@@ -10,6 +10,11 @@ on:
         description: 'Release tag name (e.g. v1.0.0)'
         required: true
         default: 'v1.0.0'
+      include_masters:
+        description: 'Also build and attach the optional lossless masters ZIP (about 125 MB)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -26,22 +31,44 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
+      - name: Stage runtime assets
+        shell: bash
+        # The lossless masters stay in the repository and ship only in the optional masters ZIP.
+        run: |
+          mkdir -p build-stage/assets
+          for entry in assets/*; do
+            case "$(basename "$entry")" in
+              "lossless "*) ;;
+              *) cp -R "$entry" build-stage/assets/ ;;
+            esac
+          done
       - name: Build Windows executable bundle
         run: |
           pyinstaller --noconfirm --onedir --console `
             --name YGO-ProxyForge `
             --icon assets/LogoDark.png `
-            --add-data "assets;assets" `
+            --add-data "build-stage/assets;assets" `
             --add-data "css;css" `
             --add-data "js;js" `
             --add-data "index.html;." `
             --add-data "catalog.json;." `
             --add-data "edison_errata.json;." `
+            --add-data "token_stats.json;." `
             --hidden-import uvicorn.logging `
             --hidden-import uvicorn.loops.auto `
             --hidden-import uvicorn.protocols.http.auto `
             --hidden-import uvicorn.lifespan.on `
             run_local.py
+      - name: Check packaged runtime files
+        shell: bash
+        run: |
+          root="$(dirname "$(find dist/YGO-ProxyForge -maxdepth 2 -name index.html -print -quit)")"
+          for file in token_stats.json catalog.json edison_errata.json assets/frames/Card-token.webp; do
+            test -f "$root/$file" || { echo "Missing $file in $root" >&2; exit 1; }
+          done
+          if find dist/YGO-ProxyForge -path '*/lossless *' -print -quit | grep -q .; then
+            echo "Lossless masters found in the runtime bundle" >&2; exit 1
+          fi
       - name: Package Windows ZIP
         shell: pwsh
         run: |
@@ -63,21 +90,43 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
+      - name: Stage runtime assets
+        shell: bash
+        # The lossless masters stay in the repository and ship only in the optional masters ZIP.
+        run: |
+          mkdir -p build-stage/assets
+          for entry in assets/*; do
+            case "$(basename "$entry")" in
+              "lossless "*) ;;
+              *) cp -R "$entry" build-stage/assets/ ;;
+            esac
+          done
       - name: Build macOS executable bundle
         run: |
           pyinstaller --noconfirm --onedir --console \
             --name YGO-ProxyForge \
-            --add-data "assets:assets" \
+            --add-data "build-stage/assets:assets" \
             --add-data "css:css" \
             --add-data "js:js" \
             --add-data "index.html:." \
             --add-data "catalog.json:." \
             --add-data "edison_errata.json:." \
+            --add-data "token_stats.json:." \
             --hidden-import uvicorn.logging \
             --hidden-import uvicorn.loops.auto \
             --hidden-import uvicorn.protocols.http.auto \
             --hidden-import uvicorn.lifespan.on \
             run_local.py
+      - name: Check packaged runtime files
+        shell: bash
+        run: |
+          root="$(dirname "$(find dist/YGO-ProxyForge -maxdepth 2 -name index.html -print -quit)")"
+          for file in token_stats.json catalog.json edison_errata.json assets/frames/Card-token.webp; do
+            test -f "$root/$file" || { echo "Missing $file in $root" >&2; exit 1; }
+          done
+          if find dist/YGO-ProxyForge -path '*/lossless *' -print -quit | grep -q .; then
+            echo "Lossless masters found in the runtime bundle" >&2; exit 1
+          fi
       - name: Package macOS ZIP
         run: |
           mkdir -p release-artifacts
@@ -95,7 +144,19 @@ jobs:
       - name: Package Portable Python Source ZIP
         run: |
           mkdir -p release-artifacts stage/YGO-ProxyForge-Portable
-          cp -r assets css js server index.html catalog.json edison_errata.json requirements.txt run_local.py Start-Local-Windows.bat start-local.sh README*.md LICENSE stage/YGO-ProxyForge-Portable/
+          cp -r css js server index.html catalog.json edison_errata.json token_stats.json requirements.txt run_local.py Start-Local-Windows.bat start-local.sh README*.md LICENSE stage/YGO-ProxyForge-Portable/
+          # The lossless masters stay in the repository and ship only in the optional masters ZIP.
+          mkdir -p stage/YGO-ProxyForge-Portable/assets
+          for entry in assets/*; do
+            case "$(basename "$entry")" in
+              "lossless "*) ;;
+              *) cp -R "$entry" stage/YGO-ProxyForge-Portable/assets/ ;;
+            esac
+          done
+          test -f stage/YGO-ProxyForge-Portable/token_stats.json
+          if find stage/YGO-ProxyForge-Portable -path '*/lossless *' -print -quit | grep -q .; then
+            echo "Lossless masters found in the portable package" >&2; exit 1
+          fi
           chmod +x stage/YGO-ProxyForge-Portable/start-local.sh
           cd stage
           zip -r ../release-artifacts/YGO-ProxyForge-Portable.zip YGO-ProxyForge-Portable
@@ -104,8 +165,34 @@ jobs:
           name: portable-zip
           path: release-artifacts/YGO-ProxyForge-Portable.zip
 
+  build-masters:
+    # Built only on request: a manual run with include_masters ticked. Tag pushes never build it.
+    if: github.event_name == 'workflow_dispatch' && inputs.include_masters
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package optional lossless masters ZIP
+        # Tracked files only, keeping their assets/lossless */ paths so the ZIP unpacks over a checkout.
+        run: |
+          mkdir -p release-artifacts
+          git ls-files -- 'assets/lossless *' > masters.txt
+          test -s masters.txt
+          zip -X release-artifacts/YGO-ProxyForge-Masters.zip -@ < masters.txt
+          test "$(zipinfo -1 release-artifacts/YGO-ProxyForge-Masters.zip | wc -l)" -eq "$(wc -l < masters.txt)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: masters-zip
+          path: release-artifacts/YGO-ProxyForge-Masters.zip
+
   publish-release:
-    needs: [build-windows, build-macos, build-portable]
+    needs: [build-windows, build-macos, build-portable, build-masters]
+    # Runs when the three runtime builds succeed and the masters job succeeded or was skipped.
+    if: >-
+      !cancelled() &&
+      needs.build-windows.result == 'success' &&
+      needs.build-macos.result == 'success' &&
+      needs.build-portable.result == 'success' &&
+      (needs.build-masters.result == 'success' || needs.build-masters.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -119,7 +206,10 @@ jobs:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           name: "YGO Edison Proxy Forge ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           generate_release_notes: true
+          # The masters ZIP is listed but exists only when build-masters ran.
+          fail_on_unmatched_files: false
           files: |
             artifacts/YGO-ProxyForge-Windows.zip
             artifacts/YGO-ProxyForge-macOS.zip
             artifacts/YGO-ProxyForge-Portable.zip
+            artifacts/YGO-ProxyForge-Masters.zip
