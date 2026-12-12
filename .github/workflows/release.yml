@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.0)'
+        description: 'Existing release tag on the selected commit (e.g. v1.0.0)'
         required: true
         default: 'v1.0.0'
       include_masters:
@@ -19,11 +19,56 @@ on:
 permissions:
   contents: write
 
+env:
+  # Source-only assets: generator inputs and a frame template. They stay in the repository but not in any download.
+  RUNTIME_EXCLUDES: |
+    assets/fonts/Link-Scale-rog2_sans_serif_std_b_by_hammerbro101_dd8d7hb.otf
+    assets/fonts/card-title-alt.ttf
+    assets/frames/Card-Full-Transparent_Background.webp
+
 jobs:
+  resolve-release:
+    # Every later job builds and publishes this one commit, under a version tag that already points to it.
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.bind.outputs.tag }}
+      sha: ${{ steps.bind.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the release tag names the selected commit
+        id: bind
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+          SELECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "$*" >&2; exit 1; }
+          case "$EVENT_NAME" in
+            workflow_dispatch) tag="$INPUT_TAG" ;;
+            push)
+              case "$EVENT_REF" in refs/tags/*) tag="${EVENT_REF#refs/tags/}" ;; *) fail "Not a tag push: $EVENT_REF" ;; esac ;;
+            *) fail "Unsupported event: $EVENT_NAME" ;;
+          esac
+          [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]] || fail "Not a version tag: $tag"
+          # Read the tag from the remote, so a missing or moved tag is caught. Only refs/tags is read, never a branch.
+          git fetch --no-tags --depth=1 origin "+refs/tags/$tag:refs/tags/$tag" || fail "Tag $tag does not exist"
+          tagged="$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" || fail "Tag $tag does not point to a commit"
+          selected="$(git rev-parse --verify --quiet "$SELECTED_SHA^{commit}")" || fail "Selected revision $SELECTED_SHA is not a commit"
+          [ "$tagged" = "$selected" ] || fail "Tag $tag points to $tagged, but the selected commit is $selected"
+          echo "Releasing $tag from $selected"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$selected" >> "$GITHUB_OUTPUT"
+
   build-windows:
+    needs: resolve-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -35,13 +80,20 @@ jobs:
         shell: bash
         # The lossless masters stay in the repository and ship only in the optional masters ZIP.
         run: |
-          mkdir -p build-stage/assets
+          set -euo pipefail
+          stage=build-stage
+          mkdir -p "$stage/assets"
           for entry in assets/*; do
             case "$(basename "$entry")" in
               "lossless "*) ;;
-              *) cp -R "$entry" build-stage/assets/ ;;
+              *) cp -R "$entry" "$stage/assets/" ;;
             esac
           done
+          printf '%s\n' "$RUNTIME_EXCLUDES" | tr -d '\r' | sed '/^$/d' > excluded-assets.txt
+          while IFS= read -r path; do
+            test -f "$stage/$path" || { echo "Excluded file $path is not in the checkout" >&2; exit 1; }
+            rm -- "${stage:?}/${path:?}"
+          done < excluded-assets.txt
       - name: Build Windows executable bundle
         run: |
           pyinstaller --noconfirm --onedir --console `
@@ -62,13 +114,34 @@ jobs:
       - name: Check packaged runtime files
         shell: bash
         run: |
-          root="$(dirname "$(find dist/YGO-ProxyForge -maxdepth 2 -name index.html -print -quit)")"
-          for file in token_stats.json catalog.json edison_errata.json assets/frames/Card-token.webp; do
-            test -f "$root/$file" || { echo "Missing $file in $root" >&2; exit 1; }
+          set -euo pipefail
+          fail() { echo "$*" >&2; exit 1; }
+          pkg=dist/YGO-ProxyForge
+          test -d "$pkg" || fail "No package at $pkg"
+          # Exactly one index.html, at the package top or in its _internal folder. Never fall back to the checkout.
+          count="$(find "$pkg" -maxdepth 2 -type f -name index.html | wc -l | tr -d ' ')"
+          [ "$count" = 1 ] || fail "Expected one index.html in $pkg, found $count"
+          root="$(dirname "$(find "$pkg" -maxdepth 2 -type f -name index.html)")"
+          case "$root" in "$pkg"|"$pkg/_internal") ;; *) fail "Unexpected runtime root $root" ;; esac
+          for file in index.html token_stats.json catalog.json edison_errata.json js/app.js css/style.css; do
+            test -f "$root/$file" || fail "Missing $file in $root"
           done
-          if find dist/YGO-ProxyForge -path '*/lossless *' -print -quit | grep -q .; then
-            echo "Lossless masters found in the runtime bundle" >&2; exit 1
+          # The packaged assets are exactly the tracked assets, less the masters and the source-only files, byte for byte.
+          test -d "$root/assets" || fail "Missing assets in $root"
+          printf '%s\n' "$RUNTIME_EXCLUDES" | tr -d '\r' | sed '/^$/d' > excluded-assets.txt
+          git -c core.quotePath=false ls-files -- assets | grep -v '^assets/lossless ' | grep -vxF -f excluded-assets.txt | sed 's#^assets/##' | LC_ALL=C sort > expected-assets.txt
+          (cd "$root/assets" && find . -type f | sed 's#^\./##' | LC_ALL=C sort) > packaged-assets.txt
+          diff expected-assets.txt packaged-assets.txt || fail "Packaged assets differ from the runtime list"
+          while IFS= read -r file; do
+            cmp -s "assets/$file" "$root/assets/$file" || fail "Packaged assets/$file differs from the source"
+          done < expected-assets.txt
+          if find "$pkg" -path '*/lossless *' -print | grep -q .; then
+            fail "Lossless masters found in the runtime bundle"
           fi
+          while IFS= read -r path; do
+            if find "$pkg" -name "$(basename "$path")" -print | grep -q .; then fail "Source-only $path found in the runtime bundle"; fi
+          done < excluded-assets.txt
+          echo "$(wc -l < expected-assets.txt | tr -d ' ') runtime assets checked in $root"
       - name: Package Windows ZIP
         shell: pwsh
         run: |
@@ -80,9 +153,12 @@ jobs:
           path: release-artifacts/YGO-ProxyForge-Windows.zip
 
   build-macos:
+    needs: resolve-release
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -94,13 +170,20 @@ jobs:
         shell: bash
         # The lossless masters stay in the repository and ship only in the optional masters ZIP.
         run: |
-          mkdir -p build-stage/assets
+          set -euo pipefail
+          stage=build-stage
+          mkdir -p "$stage/assets"
           for entry in assets/*; do
             case "$(basename "$entry")" in
               "lossless "*) ;;
-              *) cp -R "$entry" build-stage/assets/ ;;
+              *) cp -R "$entry" "$stage/assets/" ;;
             esac
           done
+          printf '%s\n' "$RUNTIME_EXCLUDES" | tr -d '\r' | sed '/^$/d' > excluded-assets.txt
+          while IFS= read -r path; do
+            test -f "$stage/$path" || { echo "Excluded file $path is not in the checkout" >&2; exit 1; }
+            rm -- "${stage:?}/${path:?}"
+          done < excluded-assets.txt
       - name: Build macOS executable bundle
         run: |
           pyinstaller --noconfirm --onedir --console \
@@ -120,13 +203,34 @@ jobs:
       - name: Check packaged runtime files
         shell: bash
         run: |
-          root="$(dirname "$(find dist/YGO-ProxyForge -maxdepth 2 -name index.html -print -quit)")"
-          for file in token_stats.json catalog.json edison_errata.json assets/frames/Card-token.webp; do
-            test -f "$root/$file" || { echo "Missing $file in $root" >&2; exit 1; }
+          set -euo pipefail
+          fail() { echo "$*" >&2; exit 1; }
+          pkg=dist/YGO-ProxyForge
+          test -d "$pkg" || fail "No package at $pkg"
+          # Exactly one index.html, at the package top or in its _internal folder. Never fall back to the checkout.
+          count="$(find "$pkg" -maxdepth 2 -type f -name index.html | wc -l | tr -d ' ')"
+          [ "$count" = 1 ] || fail "Expected one index.html in $pkg, found $count"
+          root="$(dirname "$(find "$pkg" -maxdepth 2 -type f -name index.html)")"
+          case "$root" in "$pkg"|"$pkg/_internal") ;; *) fail "Unexpected runtime root $root" ;; esac
+          for file in index.html token_stats.json catalog.json edison_errata.json js/app.js css/style.css; do
+            test -f "$root/$file" || fail "Missing $file in $root"
           done
-          if find dist/YGO-ProxyForge -path '*/lossless *' -print -quit | grep -q .; then
-            echo "Lossless masters found in the runtime bundle" >&2; exit 1
+          # The packaged assets are exactly the tracked assets, less the masters and the source-only files, byte for byte.
+          test -d "$root/assets" || fail "Missing assets in $root"
+          printf '%s\n' "$RUNTIME_EXCLUDES" | tr -d '\r' | sed '/^$/d' > excluded-assets.txt
+          git -c core.quotePath=false ls-files -- assets | grep -v '^assets/lossless ' | grep -vxF -f excluded-assets.txt | sed 's#^assets/##' | LC_ALL=C sort > expected-assets.txt
+          (cd "$root/assets" && find . -type f | sed 's#^\./##' | LC_ALL=C sort) > packaged-assets.txt
+          diff expected-assets.txt packaged-assets.txt || fail "Packaged assets differ from the runtime list"
+          while IFS= read -r file; do
+            cmp -s "assets/$file" "$root/assets/$file" || fail "Packaged assets/$file differs from the source"
+          done < expected-assets.txt
+          if find "$pkg" -path '*/lossless *' -print | grep -q .; then
+            fail "Lossless masters found in the runtime bundle"
           fi
+          while IFS= read -r path; do
+            if find "$pkg" -name "$(basename "$path")" -print | grep -q .; then fail "Source-only $path found in the runtime bundle"; fi
+          done < excluded-assets.txt
+          echo "$(wc -l < expected-assets.txt | tr -d ' ') runtime assets checked in $root"
       - name: Package macOS ZIP
         run: |
           mkdir -p release-artifacts
@@ -138,26 +242,46 @@ jobs:
           path: release-artifacts/YGO-ProxyForge-macOS.zip
 
   build-portable:
+    needs: resolve-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - name: Package Portable Python Source ZIP
+        shell: bash
         run: |
-          mkdir -p release-artifacts stage/YGO-ProxyForge-Portable
-          cp -r css js server index.html catalog.json edison_errata.json token_stats.json requirements.txt run_local.py Start-Local-Windows.bat start-local.sh README*.md LICENSE stage/YGO-ProxyForge-Portable/
+          set -euo pipefail
+          fail() { echo "$*" >&2; exit 1; }
+          root=stage/YGO-ProxyForge-Portable
+          mkdir -p release-artifacts "$root"
+          cp -r css js server index.html catalog.json edison_errata.json token_stats.json requirements.txt run_local.py Start-Local-Windows.bat start-local.sh README*.md LICENSE "$root/"
           # The lossless masters stay in the repository and ship only in the optional masters ZIP.
-          mkdir -p stage/YGO-ProxyForge-Portable/assets
+          mkdir -p "$root/assets"
           for entry in assets/*; do
             case "$(basename "$entry")" in
               "lossless "*) ;;
-              *) cp -R "$entry" stage/YGO-ProxyForge-Portable/assets/ ;;
+              *) cp -R "$entry" "$root/assets/" ;;
             esac
           done
-          test -f stage/YGO-ProxyForge-Portable/token_stats.json
-          if find stage/YGO-ProxyForge-Portable -path '*/lossless *' -print -quit | grep -q .; then
-            echo "Lossless masters found in the portable package" >&2; exit 1
+          printf '%s\n' "$RUNTIME_EXCLUDES" | tr -d '\r' | sed '/^$/d' > excluded-assets.txt
+          while IFS= read -r path; do
+            test -f "$root/$path" || fail "Excluded file $path is not in the checkout"
+            rm -- "${root:?}/${path:?}"
+          done < excluded-assets.txt
+          test -f "$root/token_stats.json" || fail "Missing token_stats.json in $root"
+          # The packaged assets are exactly the tracked assets, less the masters and the source-only files, byte for byte.
+          git -c core.quotePath=false ls-files -- assets | grep -v '^assets/lossless ' | grep -vxF -f excluded-assets.txt | sed 's#^assets/##' | LC_ALL=C sort > expected-assets.txt
+          (cd "$root/assets" && find . -type f | sed 's#^\./##' | LC_ALL=C sort) > packaged-assets.txt
+          diff expected-assets.txt packaged-assets.txt || fail "Packaged assets differ from the runtime list"
+          while IFS= read -r file; do
+            cmp -s "assets/$file" "$root/assets/$file" || fail "Packaged assets/$file differs from the source"
+          done < expected-assets.txt
+          if find "$root" -path '*/lossless *' -print | grep -q .; then
+            fail "Lossless masters found in the portable package"
           fi
-          chmod +x stage/YGO-ProxyForge-Portable/start-local.sh
+          echo "$(wc -l < expected-assets.txt | tr -d ' ') runtime assets checked in $root"
+          chmod +x "$root/start-local.sh"
           cd stage
           zip -r ../release-artifacts/YGO-ProxyForge-Portable.zip YGO-ProxyForge-Portable
       - uses: actions/upload-artifact@v4
@@ -167,10 +291,13 @@ jobs:
 
   build-masters:
     # Built only on request: a manual run with include_masters ticked. Tag pushes never build it.
+    needs: resolve-release
     if: github.event_name == 'workflow_dispatch' && inputs.include_masters
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - name: Package optional lossless masters ZIP
         # Tracked files only, keeping their assets/lossless */ paths so the ZIP unpacks over a checkout.
         run: |
@@ -185,10 +312,11 @@ jobs:
           path: release-artifacts/YGO-ProxyForge-Masters.zip
 
   publish-release:
-    needs: [build-windows, build-macos, build-portable, build-masters]
-    # Runs when the three runtime builds succeed and the masters job succeeded or was skipped.
+    needs: [resolve-release, build-windows, build-macos, build-portable, build-masters]
+    # Runs when the tag check and the three runtime builds succeed, and the masters job succeeded or was skipped.
     if: >-
       !cancelled() &&
+      needs.resolve-release.result == 'success' &&
       needs.build-windows.result == 'success' &&
       needs.build-macos.result == 'success' &&
       needs.build-portable.result == 'success' &&
@@ -196,15 +324,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+      - name: Check the release tag still names the built commit
+        # The tag could have been moved or deleted while the builds ran.
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          BUILT_SHA: ${{ needs.resolve-release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "$*" >&2; exit 1; }
+          [ -n "$RELEASE_TAG" ] && [ -n "$BUILT_SHA" ] || fail "The tag check left no tag or commit"
+          git fetch --no-tags --depth=1 origin "+refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG" || fail "Tag $RELEASE_TAG no longer exists"
+          tagged="$(git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG^{commit}")" || fail "Tag $RELEASE_TAG does not point to a commit"
+          [ "$tagged" = "$BUILT_SHA" ] || fail "Tag $RELEASE_TAG now points to $tagged, but the files were built from $BUILT_SHA"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          name: "YGO Edison Proxy Forge ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          tag_name: ${{ needs.resolve-release.outputs.tag }}
+          name: "YGO Edison Proxy Forge ${{ needs.resolve-release.outputs.tag }}"
           generate_release_notes: true
           # The masters ZIP is listed but exists only when build-masters ran.
           fail_on_unmatched_files: false
