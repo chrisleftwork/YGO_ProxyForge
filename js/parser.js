@@ -15,6 +15,10 @@ function decodeYdkeSection(b64) {
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
+  // Every passcode is four bytes: a section that ends partway through one is not a real link
+  if (bytes.length % 4 !== 0) {
+    throw new Error('Invalid ydke:// link: a section ends partway through a passcode');
+  }
   const view = new DataView(bytes.buffer);
   const ids = [];
   for (let offset = 0; offset + 4 <= bytes.length; offset += 4) {
@@ -30,10 +34,18 @@ function parseYdke(raw, includeSide) {
   const trimmed = raw.trim();
   const payload = trimmed.slice('ydke://'.length);
   const sections = payload.split('!');
+  // Only main, extra and side exist. Anything after the side section, other than the empty
+  // text after a closing "!", means the link is not one we can read.
+  if (sections.slice(3).some((section) => section !== '')) {
+    throw new Error('Invalid ydke:// link: more than three sections');
+  }
+  // Decode every section, the side too when it is left out, so a broken link fails before
+  // anything is looked up or changed
+  const decoded = sections.slice(0, 3).map(decodeYdkeSection);
   const counts = new Map();
 
-  for (let i = 0; i < Math.min(sections.length, includeSide ? 3 : 2); i++) {
-    const ids = decodeYdkeSection(sections[i]);
+  for (let i = 0; i < Math.min(decoded.length, includeSide ? 3 : 2); i++) {
+    const ids = decoded[i];
     for (const id of ids) {
       const key = String(id);
       counts.set(key, (counts.get(key) || 0) + 1);
