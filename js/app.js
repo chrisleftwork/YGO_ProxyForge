@@ -398,11 +398,22 @@ function openCardCreator() {
 }
 
 /**
+ * A deck item's photo as a Blob, or null without one. The read starts at once, so the Blob stays
+ * usable after the item's own object URL is revoked (its photo replaced or reset, the tile
+ * removed or the list replaced).
+ */
+function readPhoto(item) {
+  if (!item.customArtUrl) return Promise.resolve(null);
+  return fetch(item.customArtUrl).then((res) => res.blob());
+}
+
+/**
  * Opens the card creator on a copy of a deck item's card, of the same type, starting from the
  * tile's model (its edits included) and showing the same artwork, from the card's own artworks or
- * a copy of its photo. Its Save adds the custom card right after the item.
+ * a copy of its photo (`photo`, a Blob read with readPhoto). Its Save adds the custom card right
+ * after the item, or at the end once the item has left the deck.
  */
-async function openCustomCopy(source) {
+function openCustomCopy(source, photo) {
   const { cardJson } = source;
   const model = { ...source.model };
   // The form cannot hold "no Level": a monster without one starts at 0, which draws the same
@@ -415,9 +426,7 @@ async function openCustomCopy(source) {
   const sourceId = isMadeHere(cardJson) ? cardJson.sourceId : cardJson.id;
   if (sourceId) copy.sourceId = sourceId;
   // Never share an object URL between two cards: the dialog owns its own URL of the same photo
-  const art = source.customArtUrl
-    ? URL.createObjectURL(await (await fetch(source.customArtUrl)).blob())
-    : null;
+  const art = photo ? URL.createObjectURL(photo) : null;
   const item = {
     uid,
     cardJson: copy,
@@ -429,7 +438,7 @@ async function openCustomCopy(source) {
     canvas: null,
     errataBtn: null,
   };
-  openCardEditDialog(item, { art, onCreate: (created) => appendDeckItem(created, source) });
+  return openCardEditDialog(item, { art, onCreate: (created) => appendDeckItem(created, source) });
 }
 
 /**
@@ -455,10 +464,21 @@ async function duplicateCard(item) {
   const free = isMadeHere(item.cardJson)
     ? []
     : item.cardJson.card_images.map((_, n) => n).filter((n) => !held.has(n));
-  if (free.length === 0) return openCustomCopy(item);
+  // Read the photo before the dialog: the list can be replaced while it is open
+  const photo = readPhoto(item);
+  // Only Make a custom card waits for it: Add and closing the dialog leave it, read or failed
+  photo.catch(() => {});
+  const copyWithPhoto = async () => {
+    try {
+      await openCustomCopy(item, await photo);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+  if (free.length === 0) return copyWithPhoto();
 
   const { choice, artIndex } = await openDuplicateDialog(item, free);
-  if (choice === 'custom') return openCustomCopy(item);
+  if (choice === 'custom') return copyWithPhoto();
   if (choice !== 'add') return;
   item.artLink ??= item.uid;
   await appendDeckItem(
