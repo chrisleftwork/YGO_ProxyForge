@@ -1095,14 +1095,16 @@ function linesWithText(lines) {
 
 /**
  * Lays a box (see fittedTextBoxes) out. Text that loses lines even at the box's smallest size is
- * laid out again with tighter lines when the card asks to shrink it (tight: true).
+ * laid out again with tighter lines when the card asks to shrink it (tight: true): only the line
+ * spacing changes, the letters keep that size (mirrors _layout_fitted_box in server/renderer.py).
  */
 function layoutFittedBox(ctx, box) {
   const { text, y, width, maxHeight, fontFamily, maxSize, minSize } = box;
   const layout = layoutFittedText(ctx, text, y, width, maxHeight, fontFamily, maxSize, minSize, box.lineHeightRatio);
   if (!box.shrink || layout.shown >= linesWithText(layout.lines)) return { ...layout, tight: false };
   const tight = LAYOUT_CONFIG.effectBox.tightLineHeightRatio;
-  return { ...layoutFittedText(ctx, text, y, width, maxHeight, fontFamily, maxSize, minSize, tight), tight: true };
+  const { size } = layout;
+  return { ...layoutFittedText(ctx, text, y, width, maxHeight, fontFamily, size, size, tight), tight: true };
 }
 
 /**

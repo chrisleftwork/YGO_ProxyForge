@@ -497,13 +497,14 @@ def _layout_fitted_box(
 ) -> tuple[ImageFont.FreeTypeFont, list[str], int, int, bool]:
     """Lays a box (see _fitted_text_boxes) out as _layout_fitted_text does. Text that loses lines
     even at the box's smallest size is laid out again with tighter lines when the card asks to
-    shrink it. Returns _layout_fitted_text's result and whether the lines are tighter (mirrors
-    layoutFittedBox in js/renderer.js)."""
-    args = (draw, box["text"], box["y"], box["width"], box["max_h"], box["font_key"], box["max_size"], box["min_size"])
-    font, lines, lh, shown = _layout_fitted_text(*args)
+    shrink it: only the line spacing changes, the letters keep that size. Returns
+    _layout_fitted_text's result and whether the lines are tighter (mirrors layoutFittedBox in
+    js/renderer.js)."""
+    args = (draw, box["text"], box["y"], box["width"], box["max_h"], box["font_key"])
+    font, lines, lh, shown = _layout_fitted_text(*args, box["max_size"], box["min_size"])
     if not box["shrink"] or shown >= _lines_with_text(lines):
         return font, lines, lh, shown, False
-    return (*_layout_fitted_text(*args, spacing=_TIGHT_SPACING), True)
+    return (*_layout_fitted_text(*args, font.size, font.size, spacing=_TIGHT_SPACING), True)
 
 
 def _draw_fitted_text(draw: ImageDraw.ImageDraw, box: dict[str, Any]) -> None:
