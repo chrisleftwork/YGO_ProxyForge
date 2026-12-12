@@ -39,15 +39,38 @@ export function initTokenStats() {
   return loadPromise;
 }
 
+function isToken(cardJson) {
+  return (
+    (cardJson?.frameType || '').toLowerCase() === 'token' ||
+    (cardJson?.type || '').toLowerCase() === 'token'
+  );
+}
+
+/**
+ * The registry row for a Token: the one under its own passcode, else the one under another of
+ * its artworks' passcodes (YGOPRODeck can answer with an alternate artwork's passcode, such as
+ * 73915055 for the Sheep Token listed under 73915052). Artworks that lead to more than one row
+ * give none. Cards with no real passcode (custom cards, blank Tokens) get none.
+ */
+function findTokenStats(cardJson) {
+  if (!isToken(cardJson)) return null;
+  const own = tokenStats[String(cardJson.id)];
+  if (own) return own;
+  if (!(Number(cardJson.id) > 0) || !Array.isArray(cardJson.card_images)) return null;
+
+  const keys = new Set(
+    cardJson.card_images.map((img) => String(img?.id)).filter((id) => Object.hasOwn(tokenStats, id))
+  );
+  return keys.size === 1 ? tokenStats[[...keys][0]] : null;
+}
+
 /**
  * Returns the card JSON with the Token's Attribute / Level / ATK / DEF filled in where the
- * API left them out. Non-Token cards and Tokens with variable stats are returned unchanged.
+ * API left them out; values the card already has are kept. Non-Token cards, unknown Tokens and
+ * Tokens with nothing left to fill are returned unchanged (the same object).
  */
 export function withTokenStats(cardJson) {
-  const isToken =
-    (cardJson?.frameType || '').toLowerCase() === 'token' ||
-    (cardJson?.type || '').toLowerCase() === 'token';
-  const stats = isToken ? tokenStats[String(cardJson.id)] : null;
+  const stats = findTokenStats(cardJson);
   if (!stats) return cardJson;
 
   const filled = { ...cardJson };
@@ -55,7 +78,16 @@ export function withTokenStats(cardJson) {
   if (filled.level == null && typeof stats.level === 'number') filled.level = stats.level;
   if (filled.atk == null && stats.atk != null) filled.atk = stats.atk;
   if (filled.def == null && stats.def != null) filled.def = stats.def;
-  return filled;
+  const changed = ['attribute', 'level', 'atk', 'def'].some((k) => filled[k] !== cardJson[k]);
+  return changed ? filled : cardJson;
+}
+
+/**
+ * True when the registry would fill something this card is missing, so a card drawn before
+ * the registry loaded (or before a Refetch) needs drawing again.
+ */
+export function needsTokenStats(cardJson) {
+  return withTokenStats(cardJson) !== cardJson;
 }
 
 function statValue(raw) {
