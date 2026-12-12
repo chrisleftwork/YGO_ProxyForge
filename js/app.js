@@ -12,7 +12,7 @@ import { isCustomCard, createCustomCardJson, mapCustomCardToRenderModel } from '
 import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, needsTokenStats, refetchTokenStats } from './tokens.js';
-import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
+import { preloadCoreAssets, initAdaptiveFavicon, releaseObjectUrl } from './assets.js';
 import { prepareCard, measureCardText } from './renderer.js';
 import { initCardEditDialog, openCardEditDialog, applyCardEdits, applyCardText, editKeyOf } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
@@ -152,6 +152,7 @@ function cacheDom() {
 
   dom.replaceConfirmModal = document.getElementById('replace-confirm-modal');
   dom.replaceConfirmCounts = document.getElementById('replace-confirm-counts');
+  dom.cardEditModal = document.getElementById('card-edit-modal');
   dom.textFitModal = document.getElementById('text-fit-modal');
   dom.textFitTitle = document.getElementById('text-fit-title');
   dom.textFitHint = document.getElementById('text-fit-hint');
@@ -755,6 +756,30 @@ function openCardCreator() {
   openCardEditDialog(item, { onCreate: appendDeckItem });
 }
 
+// Photos let go of while the edit dialog was open (see releasePhoto)
+const photosToRelease = new Set();
+
+/**
+ * Lets go of a photo's object URL a tile no longer shows (its photo stepped off, replaced or
+ * reset, the tile removed, the list replaced or cleared): revoked, and its image forgotten (see
+ * releaseObjectUrl). Every tile, custom copy and PDF has its own URL of a photo, so no other card
+ * loses it; a tile that still shows the URL keeps it. While the edit dialog is open, which shows a
+ * tile's photo, it is let go of once the dialog closes.
+ */
+function releasePhoto(url) {
+  if (!url) return;
+  photosToRelease.add(url);
+  releaseUnusedPhotos();
+}
+
+function releaseUnusedPhotos() {
+  if (dom.cardEditModal.open) return;
+  for (const url of photosToRelease) {
+    photosToRelease.delete(url);
+    if (!state.deck.some((item) => item.customArtUrl === url)) releaseObjectUrl(url);
+  }
+}
+
 /**
  * A deck item's photo as a Blob, or null without one. The read starts at once, so the Blob stays
  * usable after the item's own object URL is revoked (its photo replaced or reset, the tile
@@ -951,9 +976,15 @@ function createCardElement(item) {
       } else {
         next = (shownArtIndex(item) + delta + artCount) % artCount;
       }
+      // Stepping drops the tile's photo, let go of once the tile shows the artwork instead
+      const photo = item.customArtUrl;
       item.customArtUrl = null;
       item.artIndex = next;
-      await renderDeckItem(item);
+      try {
+        await renderDeckItem(item);
+      } finally {
+        releasePhoto(photo);
+      }
     };
 
     prevArtBtn.addEventListener('click', () => cycleArt(-1));
@@ -990,13 +1021,15 @@ function createCardElement(item) {
   uploadInput.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (item.customArtUrl) {
-      URL.revokeObjectURL(item.customArtUrl);
-    }
+    const replaced = item.customArtUrl;
     item.customArtUrl = URL.createObjectURL(file);
     // Clear the input so picking the same file again after a reset still fires 'change'
     e.target.value = '';
-    await renderDeckItem(item);
+    try {
+      await renderDeckItem(item);
+    } finally {
+      releasePhoto(replaced);
+    }
   });
 
   const resetArtBtn = document.createElement('button');
@@ -1006,10 +1039,14 @@ function createCardElement(item) {
   resetArtBtn.hidden = !item.customArtUrl;
   item.resetArtBtn = resetArtBtn;
   resetArtBtn.addEventListener('click', async () => {
-    if (!item.customArtUrl) return;
-    URL.revokeObjectURL(item.customArtUrl);
+    const photo = item.customArtUrl;
+    if (!photo) return;
     item.customArtUrl = null;
-    await renderDeckItem(item);
+    try {
+      await renderDeckItem(item);
+    } finally {
+      releasePhoto(photo);
+    }
   });
 
   const editBtn = document.createElement('button');
@@ -1033,10 +1070,8 @@ function createCardElement(item) {
   removeBtn.className = 'btn-mini btn-remove';
   removeBtn.textContent = '×';
   removeBtn.addEventListener('click', () => {
-    if (item.customArtUrl) {
-      URL.revokeObjectURL(item.customArtUrl);
-    }
     state.deck = state.deck.filter((d) => d.uid !== item.uid);
+    releasePhoto(item.customArtUrl);
     cardEl.remove();
     updateTotalBadge();
   });
@@ -1196,12 +1231,11 @@ async function loadDeck() {
   }
 
   if (replaceList) {
-    // Blank Tokens and custom cards stay; revoke the old custom art of everything else
+    // Blank Tokens and custom cards stay; the photos of everything else are let go of
     const kept = state.deck.filter((old) => isMadeHere(old.cardJson));
-    for (const old of state.deck) {
-      if (old.customArtUrl && !isMadeHere(old.cardJson)) URL.revokeObjectURL(old.customArtUrl);
-    }
+    const dropped = state.deck.filter((old) => !isMadeHere(old.cardJson));
     state.deck = [...newItems, ...kept];
+    for (const old of dropped) releasePhoto(old.customArtUrl);
     renderPreviewGrid();
     await rerenderAllCards();
   } else {
@@ -1494,6 +1528,8 @@ function bindEvents() {
     getShowNormal: () => state.showNormal,
     onChange: rerenderItemsWithId,
   });
+  // Photos let go of while the dialog was open, which can show one (see releasePhoto)
+  dom.cardEditModal.addEventListener('close', releaseUnusedPhotos);
   initArtChooser();
   initDuplicateDialog();
 
@@ -1536,10 +1572,9 @@ function bindEvents() {
   dom.clearDeckBtn.addEventListener('click', () => {
     // Not while an import or a language refresh runs: it would put cards back afterwards
     if (isBusy()) return;
-    for (const item of state.deck) {
-      if (item.customArtUrl) URL.revokeObjectURL(item.customArtUrl);
-    }
+    const cleared = state.deck;
     state.deck = [];
+    for (const item of cleared) releasePhoto(item.customArtUrl);
     state.textOverrides.clear();
     dom.deckTextarea.value = '';
     renderPreviewGrid();
@@ -1724,7 +1759,8 @@ function bindEvents() {
       console.error(err);
       setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
     } finally {
-      for (const url of photoUrls) URL.revokeObjectURL(url);
+      // The PDF's own copies of the photos (see exportItems)
+      for (const url of photoUrls) releaseObjectUrl(url);
       // Still unavailable if an import or a language refresh started meanwhile
       syncBusyControls();
     }

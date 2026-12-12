@@ -230,14 +230,19 @@ function loadImageSafe(url, useCors = false) {
     if (useCors && !url.startsWith('blob:') && !url.startsWith('data:')) {
       img.crossOrigin = 'anonymous';
     }
+    // Kept only while this load is still the one asked for: a photo let go of meanwhile (see
+    // releaseObjectUrl) is not put back
+    const current = () => pendingLoads.get(cacheKey) === promise;
     img.onload = () => {
-      imageCache.set(cacheKey, img);
-      pendingLoads.delete(cacheKey);
+      if (current()) {
+        imageCache.set(cacheKey, img);
+        pendingLoads.delete(cacheKey);
+      }
       resolve(img);
     };
     img.onerror = () => {
       console.warn(`[Assets] Missing or failed to load asset: ${url}`);
-      pendingLoads.delete(cacheKey);
+      if (current()) pendingLoads.delete(cacheKey);
       resolve(null);
     };
     img.src = url;
@@ -245,6 +250,18 @@ function loadImageSafe(url, useCors = false) {
 
   pendingLoads.set(cacheKey, promise);
   return promise;
+}
+
+/**
+ * Lets go of an object URL (blob:) nothing uses any more, such as a photo that was replaced or
+ * removed: revokes it and forgets its image, so the image does not stay for the rest of the
+ * session. A load of it still running ends for whoever waits for it, but is not kept.
+ */
+export function releaseObjectUrl(url) {
+  if (!url) return;
+  URL.revokeObjectURL(url);
+  imageCache.delete(url);
+  pendingLoads.delete(url);
 }
 
 /**

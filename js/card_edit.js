@@ -18,7 +18,7 @@
 
 import { t, translateAttribute, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
 import { renderCard, measureCardText } from './renderer.js';
-import { LINK_ARROW_ORDER, getAttributeAssetUrl, getIconAssetUrl } from './assets.js';
+import { LINK_ARROW_ORDER, getAttributeAssetUrl, getIconAssetUrl, releaseObjectUrl } from './assets.js';
 import { CUSTOM_CARD_TYPES, isCustomCard, mapCustomCardToRenderModel } from './custom_card.js';
 
 const MONSTER_ATTRIBUTES = ['DARK', 'LIGHT', 'EARTH', 'WATER', 'FIRE', 'WIND', 'DIVINE'];
@@ -862,11 +862,11 @@ async function stepCustomArt(delta) {
 }
 
 /**
- * Sets the artwork Save will give a custom card. A photo picked here that is replaced is revoked;
- * the card's own artwork is only replaced on Save.
+ * Sets the artwork Save will give a custom card. A photo picked here that is replaced is let go of
+ * (see releaseObjectUrl); the card's own artwork is only replaced on Save.
  */
 function setCustomArt(url) {
-  if (custom.art && custom.art !== editingItem.customArtUrl) URL.revokeObjectURL(custom.art);
+  if (custom.art && custom.art !== editingItem.customArtUrl) releaseObjectUrl(custom.art);
   custom.art = url;
   dom.artResetBtn.hidden = !url;
   drawPreview();
@@ -988,7 +988,7 @@ export async function openCardEditDialog(item, create = null) {
     base = bases[type];
     current = item.model || base;
     // Opened again before the last open showed (a quick double click): drop that one's photo
-    if (custom?.art && custom.art !== editingItem?.customArtUrl) URL.revokeObjectURL(custom.art);
+    if (custom?.art && custom.art !== editingItem?.customArtUrl) releaseObjectUrl(custom.art);
     custom = {
       onCreate: create?.onCreate,
       type,
@@ -1039,7 +1039,7 @@ export async function openCardEditDialog(item, create = null) {
 function closeDialog() {
   if (dom.modal.open) dom.modal.close();
   // A photo picked here and not saved is dropped
-  if (custom?.art && custom.art !== editingItem.customArtUrl) URL.revokeObjectURL(custom.art);
+  if (custom?.art && custom.art !== editingItem.customArtUrl) releaseObjectUrl(custom.art);
   editingItem = null;
   custom = null;
 }
@@ -1055,7 +1055,7 @@ async function saveEdits() {
     item.cardJson = { ...item.cardJson, customCard: custom.type };
     item.artIndex = custom.artIndex;
     if (custom.art !== item.customArtUrl) {
-      if (item.customArtUrl) URL.revokeObjectURL(item.customArtUrl);
+      if (item.customArtUrl) releaseObjectUrl(item.customArtUrl);
       item.customArtUrl = custom.art;
     }
   }
