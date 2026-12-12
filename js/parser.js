@@ -146,6 +146,11 @@ function parseFreeText(raw, includeSide) {
     let trimmed = line.trim();
     if (!trimmed) continue;
 
+    // The .ydk side deck header
+    if (/^!side/i.test(trimmed)) {
+      inSide = true;
+      continue;
+    }
     // Read headers before skipping "#" comments: "## Side Deck" and "#side" are headers
     const header = readSectionHeader(trimmed);
     if (header !== null) {
@@ -204,13 +209,16 @@ export function parseDeckInput(rawText, { includeSide = true } = {}) {
     return parseYdke(trimmed, includeSide);
   }
 
-  // Detect .ydk format: has #main / #extra / !side / #created by, or all non-comment lines are pure numeric passcodes
+  // Detect .ydk format: has #main / #extra / !side / #created by and only numbers otherwise, or all
+  // non-comment lines are pure numeric passcodes. A list with any other line under such headers
+  // (card names, quantities) is read as text, where the same headers mark the side deck.
   const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const hasYdkHeader = lines.some((l) => /^#(main|extra|created)/i.test(l) || /^!side/i.test(l));
   const nonCommentLines = lines.filter((l) => !l.startsWith('#') && !l.startsWith('!'));
   const allNumeric = nonCommentLines.length > 0 && nonCommentLines.every((l) => /^\d{4,10}$/.test(l));
+  const onlyNumbers = nonCommentLines.every((l) => /^\d+$/.test(l));
 
-  if (hasYdkHeader || (allNumeric && nonCommentLines.length >= 2)) {
+  if ((hasYdkHeader && onlyNumbers) || (allNumeric && nonCommentLines.length >= 2)) {
     return parseYdk(trimmed, includeSide);
   }
 

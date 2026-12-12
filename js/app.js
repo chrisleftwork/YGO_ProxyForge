@@ -721,7 +721,10 @@ async function loadDeck() {
   } catch (err) {
     // A ydke:// link that is not valid Base64: nothing has changed yet, so say so and stop
     console.error(err);
-    setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
+    const message = raw.startsWith('ydke://')
+      ? t(state.lang, 'errorBadYdke')
+      : t(state.lang, 'errorGeneric', { msg: err.message });
+    setStatus(message, 'error');
     return;
   }
   if (entries.length === 0) {
