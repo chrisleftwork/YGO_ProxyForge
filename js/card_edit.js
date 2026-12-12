@@ -90,6 +90,9 @@ let formArrows = new Set();
 // card: its custom art, a photo picked here, or null for the blank one or the artwork its card
 // data holds), artIndex (which of the card data's artworks Save gives the card) }
 let custom = null;
+// The generated model a deck card's form was last filled from (see rebaseForm); null in the card
+// creator and while the dialog is closed
+let formBase = null;
 // The card's choices for text that does not fit its box, as the buttons under the box set them
 // (see fitField): <box>Shrink (true or null) and <box>Accepted (a layout's signature or null)
 const fitChoices = {};
@@ -417,6 +420,53 @@ function collectEdits(base, values) {
   return edits;
 }
 
+// The fields whose controls showFieldsFor builds again
+const REBUILT_FIELDS = new Set(['typeLine', 'attribute', 'spellTrapIcon']);
+
+/**
+ * A deck card's tile can be drawn again while its dialog is open, from a new generated model (the
+ * Token stats arrive, the language changes). The form then takes the new model's values in every
+ * field it had left as generated, and keeps the rest: what was changed here and the card's own
+ * edits, explicit zeroes included. A field the new model prints and the old one did not shows what
+ * the tile shows. Save then stores only those edits, and the preview shows what Save will print. A
+ * custom card's defaults do not change while its dialog is open.
+ */
+function rebaseForm() {
+  const item = editingItem;
+  if (!item || custom || !formBase) return;
+  const base = baseOf(item);
+  if (base === formBase) return;
+  const lang = host.getLang();
+  const edits = collectEdits(formBase, readForm(formBase));
+  const shown = applyCardEdits({ ...base }, edits, lang);
+  const tile = item.model || base;
+  // Rebuilds the pickers and the type slots, which drops what they hold, so those are written
+  // again. So is every other field, unless it holds an edit that already reads as it should: typed
+  // text stays as typed.
+  showFieldsFor(base, lang);
+  for (const field of FIELDS) {
+    if (!field.applies(base)) continue;
+    const was = field.applies(formBase);
+    const values = fieldValues(was ? shown : tile, field);
+    const read = field.read(base);
+    const kept =
+      was &&
+      !REBUILT_FIELDS.has(field.id) &&
+      field.keys.some((k) => k in edits) &&
+      field.keys.every((k) => sameValue(read[k], values[k]));
+    if (!kept) field.write(values);
+  }
+  formBase = base;
+}
+
+/**
+ * Called when a deck card's tile has been drawn again: an open dialog for it takes the new
+ * generated model (see rebaseForm).
+ */
+export function refreshCardEditDialog(item) {
+  if (item === editingItem) refreshEditState();
+}
+
 function fieldEl(id) {
   return dom.form.querySelector(`[data-edit-field="${id}"]`);
 }
@@ -658,6 +708,7 @@ function buildPickersFor(base, lang) {
 function refreshEditState() {
   const item = editingItem;
   if (!item) return;
+  rebaseForm();
   const base = dialogBase();
   const untouched = untouchedValues();
   const values = readForm(base);
@@ -693,6 +744,7 @@ async function drawPreview() {
       previewQueued = false;
       const item = editingItem;
       if (!item) break;
+      rebaseForm();
       const base = dialogBase();
       const lang = host.getLang();
       const edits = collectEdits(base, readForm(base));
@@ -784,6 +836,7 @@ function chooseTextFit(box, action, undo) {
 function resetField(id) {
   const field = FIELDS.find((f) => f.id === id);
   if (!editingItem || !field) return;
+  rebaseForm();
   field.write(fieldValues(untouchedValues(), field));
   // Putting the arrows back also puts the Link Rating in step with them
   if (id === 'linkArrows') dom.linkRating.value = String(formArrows.size);
@@ -1031,6 +1084,7 @@ export async function openCardEditDialog(item, create = null) {
   dom.artResetBtn.hidden = !custom?.art;
   if (custom) syncArtSwitch();
   writeForm(base, current);
+  formBase = custom ? null : base;
 
   refreshEditState();
   if (!dom.modal.open) dom.modal.showModal();
@@ -1042,11 +1096,13 @@ function closeDialog() {
   if (custom?.art && custom.art !== editingItem.customArtUrl) releaseObjectUrl(custom.art);
   editingItem = null;
   custom = null;
+  formBase = null;
 }
 
 async function saveEdits() {
   const item = editingItem;
   if (!item) return;
+  rebaseForm();
   const base = dialogBase();
   const edits = collectEdits(base, readForm(base));
   const cardId = editKeyOf(item);
@@ -1171,6 +1227,7 @@ export function initCardEditDialog(options) {
     // original one if the box was emptied)
     const input = e.target;
     if (input instanceof HTMLInputElement && input.dataset.editKey && editingItem) {
+      rebaseForm();
       const base = dialogBase();
       const field = FIELDS.find((f) => f.keys.includes(input.dataset.editKey));
       if (field) input.value = field.read(base)[input.dataset.editKey] ?? '';
