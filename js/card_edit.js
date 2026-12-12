@@ -425,6 +425,16 @@ function syncScaleSplit() {
   const split = dom.scaleSplit.checked;
   dom.scaleBothRow.hidden = split;
   dom.scaleSidesRow.hidden = !split;
+  syncHiddenNumbers();
+}
+
+// A number box the card does not show is left out of the form's checks, so a number it kept from
+// another card type (Rank 13 after Xyz, then Spell or Link) cannot block Save. It keeps its value
+// for a switch back, and its checks return when it shows again
+function syncHiddenNumbers() {
+  for (const input of dom.form.querySelectorAll('input[type="number"]')) {
+    input.disabled = Boolean(input.closest('[hidden]'));
+  }
 }
 
 // A text box for Custom text shows only while Custom text is chosen
@@ -799,6 +809,7 @@ function showFieldsFor(base, lang) {
   for (const row of dom.form.querySelectorAll('[data-edit-row]')) {
     row.hidden = [...row.querySelectorAll('[data-edit-field]')].every((el) => el.hidden);
   }
+  syncHiddenNumbers();
 }
 
 // The type picked under the preview: Legendary prints ATK and DEF when its box is ticked
