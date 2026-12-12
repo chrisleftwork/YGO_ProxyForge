@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import CLIENT_DIR
 from .pdf_builder import build_deck_pdf
-from .renderer import render_card_image
+from .renderer import measure_card_text, render_card_image
 
 app = FastAPI(title="YGO ProxyForge Local", version="0.1.0")
 
@@ -38,6 +38,16 @@ def api_render_card(payload: dict[str, Any]) -> Response:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return Response(content=buf.getvalue(), media_type="image/png")
+
+
+@app.post("/api/measure-text")
+def api_measure_text(payload: dict[str, Any]) -> dict[str, Any]:
+    """How the text boxes of each model print with the server's fonts (measure_card_text), so the
+    app checks a PDF made here against this renderer's wrapping rather than the browser's."""
+    models = payload.get("models")
+    if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
+        raise HTTPException(status_code=400, detail="Missing 'models' list.")
+    return {"results": [measure_card_text(m) for m in models]}
 
 
 @app.post("/api/export-pdf")

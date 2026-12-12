@@ -341,11 +341,11 @@ def _draw_compressed_text(
     strip = Image.new("RGBA", (tw_int, th), (0, 0, 0, 0))
     sdraw = ImageDraw.Draw(strip)
     origin_y = -top + 4
-    # The strip holds the text from its left edge; a right-anchored text is placed when pasted
+    # The strip holds the text from its left edge; a right- or centre-anchored text is placed when pasted
     _draw_text(sdraw, (2, origin_y), text, font, fill, "l" + anchor[1])
     compressed = strip.resize((max(1, int(max_width)), th), Image.Resampling.LANCZOS)
 
-    paste_x = x - int(max_width) if anchor.startswith("r") else x
+    paste_x = x - int(max_width) if anchor.startswith("r") else x - int(max_width) / 2 if anchor.startswith("m") else x
     paste_y = y - origin_y
     # Composited rather than pasted, so the text also blends right on a transparent layer
     canvas.alpha_composite(compressed, (round(paste_x), paste_y))
@@ -389,12 +389,15 @@ def _draw_stretched(
     return sum(advances) * scale
 
 
-def _draw_edition(canvas: Image.Image, text: str, x: float, y: int, max_width: float, fill: str) -> float:
+def _draw_edition(
+    canvas: Image.Image, text: str, x: float, y: int, max_width: float, fill: str, is_custom: bool = False
+) -> float:
     """Draws an edition text left-aligned at x, narrowed to max_width, and returns the width
-    drawn. "1st Edition" prints its "st" smaller and raised, and the standard texts print
-    stretched, as on real cards (mirrors drawEdition in js/renderer.js)."""
-    font = get_font("edition_wide", 29) if text in _WIDE_EDITIONS else get_font("edition", 22)
-    stretch = _EDITION_STRETCH.get(text)
+    drawn. A standard text ("1st Edition" prints its "st" smaller and raised) prints stretched, as
+    on real cards; Custom text (is_custom) prints as typed, even when it reads like a standard one
+    (mirrors drawEdition in js/renderer.js)."""
+    stretch = None if is_custom else _EDITION_STRETCH.get(text)
+    font = get_font("edition_wide", 29) if stretch and text in _WIDE_EDITIONS else get_font("edition", 22)
     if stretch is None:
         return _draw_compressed_text(canvas, text, x, y, max_width, font, fill)
     if text == "1st Edition":
@@ -405,33 +408,153 @@ def _draw_edition(canvas: Image.Image, text: str, x: float, y: int, max_width: f
     return _draw_stretched(canvas, [(text, font, 0)], x, y, fill, min(stretch, max_width / width))
 
 
-def _draw_fitted_text(
+def _layout_fitted_text(
     draw: ImageDraw.ImageDraw,
     text: str,
-    x: int,
     y: int,
     width: int,
     max_h: int,
     font_key: str,
     max_size: int,
     min_size: int,
-) -> None:
-    """Draws text at the largest size from max_size down to min_size that fits the box."""
+    spacing: float = 1.15,
+) -> tuple[ImageFont.FreeTypeFont, list[str], int, int]:
+    """Lays text out in a box as _draw_fitted_text draws it: the largest size from max_size down
+    to min_size whose lines fit max_h, else min_size, with lines spacing times the size apart. A
+    line prints while it ends at most 6 px below the box. Returns (font, lines, line height, how
+    many lines print) (mirrors layoutFittedText in js/renderer.js)."""
     chosen_font = get_font(font_key, min_size)
     chosen_lines: list[str] = []
-    chosen_lh = int(round(min_size * 1.15))
+    chosen_lh = int(round(min_size * spacing))
     for size in range(max_size, min_size - 1, -1):
         font = get_font(font_key, size)
         lines = _wrap_text(draw, text, font, width)
-        lh = int(round(size * 1.15))
+        lh = int(round(size * spacing))
         chosen_font, chosen_lines, chosen_lh = font, lines, lh
         if len(lines) * lh <= max_h:
             break
-    for idx, line in enumerate(chosen_lines):
-        ly = y + idx * chosen_lh
-        if ly + chosen_lh > y + max_h + 6:
-            break
-        _draw_text(draw, (x, ly), line, chosen_font, "#111111", "la")
+    shown = 0
+    while shown < len(chosen_lines) and not y + shown * chosen_lh + chosen_lh > y + max_h + 6:
+        shown += 1
+    return chosen_font, chosen_lines, chosen_lh, shown
+
+
+# Line spacing of a box whose text does not fit at its smallest size and whose card asks to shrink
+# it to fit (descShrink / pendDescShrink): the letters stay that size (mirrors
+# LAYOUT_CONFIG.effectBox.tightLineHeightRatio in js/renderer.js)
+_TIGHT_SPACING = 1.0
+
+
+def _lines_with_text(lines: list[str]) -> int:
+    """How many of the lines there are up to the last one with text."""
+    count = len(lines)
+    while count and not lines[count - 1]:
+        count -= 1
+    return count
+
+
+def _layout_fitted_box(
+    draw: ImageDraw.ImageDraw, box: dict[str, Any]
+) -> tuple[ImageFont.FreeTypeFont, list[str], int, int, bool]:
+    """Lays a box (see _fitted_text_boxes) out as _layout_fitted_text does. Text that loses lines
+    even at the box's smallest size is laid out again with tighter lines when the card asks to
+    shrink it. Returns _layout_fitted_text's result and whether the lines are tighter (mirrors
+    layoutFittedBox in js/renderer.js)."""
+    args = (draw, box["text"], box["y"], box["width"], box["max_h"], box["font_key"], box["max_size"], box["min_size"])
+    font, lines, lh, shown = _layout_fitted_text(*args)
+    if not box["shrink"] or shown >= _lines_with_text(lines):
+        return font, lines, lh, shown, False
+    return (*_layout_fitted_text(*args, spacing=_TIGHT_SPACING), True)
+
+
+def _draw_fitted_text(draw: ImageDraw.ImageDraw, box: dict[str, Any]) -> None:
+    """Draws a box's text (see _fitted_text_boxes) at the largest size from its max_size down to
+    its min_size that fits it."""
+    font, lines, lh, shown, _ = _layout_fitted_box(draw, box)
+    for idx, line in enumerate(lines[:shown]):
+        _draw_text(draw, (box["x"], box["y"] + idx * lh), line, font, "#111111", "la")
+
+
+def _prints_type_line(model: dict[str, Any]) -> bool:
+    """Whether a Monster or Skill card prints a type line: one with only spaces in it prints
+    nothing, and its row goes to the text box (mirrors printsTypeLine in js/renderer.js)."""
+    return model.get("cardCategory") in ("monster", "skill") and bool(str(model.get("typeLine") or "").strip())
+
+
+# Main text box (x, y, width) and its height by card, and the Pendulum monster box's top and
+# height (mirrors LAYOUT_CONFIG.effectBox in js/renderer.js)
+_EFFECT_BOX = (62, 893, 689)
+_EFFECT_MAX_H = {"monster": 166, "other": 218}
+_TYPE_LINE_OFFSET = round(30 * 0.85) + 7
+
+
+def _fitted_text_boxes(model: dict[str, Any]) -> list[dict[str, Any]]:
+    """The boxes whose text is fitted by size, as the card draws them: the Effect text box
+    (desc), below the type line when one prints, and on Pendulum frames the Pendulum Effect
+    (pendDesc). shrink is the card's choice to tighten the lines of a box whose text does not fit
+    (see _layout_fitted_box) (mirrors fittedTextBoxes in js/renderer.js)."""
+    is_pendulum = bool(model.get("isPendulum"))
+    box_x, box_top, box_w = _EFFECT_BOX
+    if is_pendulum:
+        box_top = _PEND_EFFECT_Y
+    if model.get("cardCategory") == "monster":
+        max_box_h = _PEND_EFFECT_MAX_H if is_pendulum else _EFFECT_MAX_H["monster"]
+    else:
+        max_box_h = _EFFECT_MAX_H["other"]
+    y, max_h = box_top, max_box_h
+    if _prints_type_line(model):
+        y += _TYPE_LINE_OFFSET
+        max_h = max(40, max_box_h - _TYPE_LINE_OFFSET)
+    is_flavor = bool(model.get("isNormalMonster") or model.get("isFlavorText"))
+    boxes = [
+        dict(
+            key="desc",
+            text=model.get("desc") or model.get("description") or "",
+            x=box_x,
+            y=y,
+            width=box_w,
+            max_h=max_h,
+            font_key="lore_italic" if is_flavor else "effect",
+            max_size=25,
+            min_size=13,
+            shrink=bool(model.get("descShrink")),
+        )
+    ]
+    if is_pendulum:
+        px_, py_, pw_, ph_ = _PEND_TEXT
+        boxes.insert(
+            0,
+            dict(key="pendDesc", text=model.get("pendDesc") or "", x=px_, y=py_, width=pw_, max_h=ph_,
+                 font_key="effect", max_size=21, min_size=11, shrink=bool(model.get("pendDescShrink"))),
+        )
+    return boxes
+
+
+def measure_card_text(model: dict[str, Any]) -> list[dict[str, Any]]:
+    """How the text of each box fitted by size prints on a card, measured with the card fonts as
+    the card is drawn: the size it prints at and whether with tighter lines, the lines it wraps to
+    (up to the last one with text) and how many of those are left off, and how many lines the box
+    holds at its largest size and at its smallest (mirrors measureCardText in js/renderer.js, which
+    the app checks before it exports: Pillow's metrics are close to the browser's, not the same)."""
+    draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    result = []
+    for box in _fitted_text_boxes(model):
+        y, max_h, max_size, min_size = box["y"], box["max_h"], box["max_size"], box["min_size"]
+        font, lines, lh, shown, tight = _layout_fitted_box(draw, box)
+        count = _lines_with_text(lines)
+        # Above the smallest size the whole text must fit the box; at the smallest, lines print
+        # while they end at most 6 px below it (as _layout_fitted_text)
+        full_lh, min_lh = int(round(max_size * 1.15)), int(round(min_size * 1.15))
+        capacity_full = max_h // full_lh
+        capacity_min = 0
+        while not y + capacity_min * min_lh + min_lh > y + max_h + 6:
+            capacity_min += 1
+        result.append(
+            dict(key=box["key"], size=font.size, tight=tight, maxSize=max_size, minSize=min_size, lines=count,
+                 lost=max(0, count - shown), capacityFull=capacity_full, capacityMin=capacity_min,
+                 shrink=box["shrink"])
+        )
+    return result
 
 
 # Spell/Trap header "[ Spell Card (icon) ]", matched to reference cards (mirrors
@@ -447,14 +570,54 @@ _ST_HEADER = {
     "icon_gap": 6,       # header text to icon
     "closing_gap": 3,    # icon to "]"
     "icon_y": 151,
+    # Leftmost x of "[": as far from the card's left edge as "]" is from its right edge. Longer
+    # header words are narrowed to fit
+    "left_x": 80,
 }
 
 
+def _draw_squeezed_words(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, words: list[str], x: float, y: int, font, squeeze: float
+) -> float:
+    """Draws header words from x on baseline y, spaced as _draw_spell_trap_header spaces them and
+    narrowed by squeeze (on a strip, as the browser scales its canvas), and returns the width drawn."""
+    cfg = _ST_HEADER
+    pad = 4
+    boxes = [
+        draw.textbbox((0, 0), run, font=run_font, anchor="ls") for w in words for run, run_font in _font_runs(w, font)
+    ]
+    top, bottom = min(b[1] for b in boxes), max(b[3] for b in boxes)
+    width = sum(
+        sum(_text_length(draw, ch, font) for ch in w) + cfg["tracking"] * (len(w) - 1) for w in words
+    ) + (cfg["word_gap"] + cfg["tracking"]) * (len(words) - 1)
+    strip = Image.new("RGBA", (math.ceil(width) + 2 * pad, bottom - top + 2 * pad), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(strip)
+    origin_y = pad - top
+    sx: float = pad
+    for i, word in enumerate(words):
+        if i:
+            sx += cfg["word_gap"] + cfg["tracking"]
+        for j, ch in enumerate(word):
+            if j:
+                sx += cfg["tracking"]
+            _draw_text(sdraw, (sx, origin_y), ch, font, "#111111", "ls")
+            sx += _text_length(draw, ch, font)
+    narrowed = strip.resize((max(1, round(strip.width * squeeze)), strip.height), Image.Resampling.LANCZOS)
+    canvas.alpha_composite(narrowed, (round(x - pad * squeeze), y - origin_y))
+    return width * squeeze
+
+
 def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, header_text: str, icon_img) -> None:
+    """Draws "[ Spell Card (icon) ]" letter by letter so tracking and gaps match the reference
+    cards. Without words, the brackets go around the icon alone; without words or icon, nothing is
+    drawn. Words too long for the card are narrowed to start at left_x; brackets and icon keep
+    their size (mirrors drawSpellTrapHeader in js/renderer.js)."""
     cfg = _ST_HEADER
     font = get_font("type_bold", cfg["font_size"])
     # Printed as written: the fonts draw capitals full height and lower case as small caps
     words = header_text.strip().strip("[]").split()
+    if not words and icon_img is None:
+        return
 
     def word_width(word: str) -> float:
         return sum(_text_length(draw, ch, font) for ch in word) + cfg["tracking"] * (len(word) - 1)
@@ -463,19 +626,25 @@ def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, head
     close_w = draw.textlength("]", font=font)
     words_w = sum(word_width(w) for w in words) + (cfg["word_gap"] + cfg["tracking"]) * max(0, len(words) - 1)
     tail_w = (cfg["icon_gap"] + cfg["icon_size"] + cfg["closing_gap"]) if icon_img is not None else cfg["bracket_gap"]
-    x = cfg["right_x"] - (open_w + cfg["bracket_gap"] + words_w + tail_w + close_w)
+    # Words that would push "[" left of left_x are narrowed, letters and gaps alike
+    fixed_w = open_w + cfg["bracket_gap"] + tail_w + close_w
+    squeeze = min(1.0, (cfg["right_x"] - cfg["left_x"] - fixed_w) / words_w) if words_w > 0 else 1.0
+    x = cfg["right_x"] - (open_w + cfg["bracket_gap"] + words_w * squeeze + tail_w + close_w)
     y = cfg["baseline_y"]
 
     draw.text((x, y), "[", font=font, fill="#111111", anchor="ls")
     x += open_w + cfg["bracket_gap"]
-    for i, word in enumerate(words):
-        if i:
-            x += cfg["word_gap"] + cfg["tracking"]
-        for j, ch in enumerate(word):
-            if j:
-                x += cfg["tracking"]
-            _draw_text(draw, (x, y), ch, font, "#111111", "ls")
-            x += _text_length(draw, ch, font)
+    if squeeze < 1:
+        x += _draw_squeezed_words(canvas, draw, words, x, y, font, squeeze)
+    else:
+        for i, word in enumerate(words):
+            if i:
+                x += cfg["word_gap"] + cfg["tracking"]
+            for j, ch in enumerate(word):
+                if j:
+                    x += cfg["tracking"]
+                _draw_text(draw, (x, y), ch, font, "#111111", "ls")
+                x += _text_length(draw, ch, font)
     if icon_img is not None:
         x += cfg["icon_gap"]
         size = cfg["icon_size"]
@@ -543,8 +712,8 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
         header_text = model.get("typeLine") or model.get("spellTrapHeader") or ""
         icon_key = model.get("spellTrapIcon")
         icon_img = get_icon_image(icon_key) if icon_key else None
-        if header_text:
-            _draw_spell_trap_header(canvas, draw, header_text, icon_img)
+        # Empty words keep the brackets around a chosen icon; with no icon either, nothing prints
+        _draw_spell_trap_header(canvas, draw, header_text, icon_img)
 
     # 4. Optional subtle effect-box watermark logo
     if watermark.get("effectLogo"):
@@ -568,60 +737,23 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
             if scale is not None:
                 draw.text((sx, _PEND_SCALE_Y), str(scale), font=scale_font, fill="#111111", anchor="ms")
         if model.get("pendDesc"):
-            px_, py_, pw_, ph_ = _PEND_TEXT
-            _draw_fitted_text(draw, model["pendDesc"], px_, py_, pw_, ph_, "effect", 21, 11)
+            _draw_fitted_text(draw, _fitted_text_boxes(model)[0])
 
     # 5. Text layer
     # Name and type line print as written (capitals full height, lower case as small caps)
     title_font = get_font("title", 80)
     _draw_compressed_text(canvas, model.get("name", ""), 60, 114, 618, title_font, title_color, anchor="ls")
 
-    box_top = _PEND_EFFECT_Y if is_pendulum else 893
-    cursor_y = box_top
-    box_x, box_w = 62, 689
-    if is_monster:
-        max_box_h = _PEND_EFFECT_MAX_H if is_pendulum else 166
-    else:
-        max_box_h = 218
-
-    if (is_monster or is_skill) and model.get("typeLine"):
+    # Type line and the Effect text box below it. An empty type line leaves its row to the text box
+    box = _fitted_text_boxes(model)[-1]
+    if _prints_type_line(model):
+        box_top = _PEND_EFFECT_Y if is_pendulum else _EFFECT_BOX[1]
         type_font = get_font("type_bold", 30)
-        baseline_y = cursor_y + round(30 * 0.78)
+        baseline_y = box_top + round(30 * 0.78)
         _draw_compressed_text(
-            canvas, model["typeLine"], box_x, baseline_y, box_w, type_font, "#111111", anchor="ls"
+            canvas, model["typeLine"], box["x"], baseline_y, box["width"], type_font, "#111111", anchor="ls"
         )
-        type_offset = round(30 * 0.85) + 7
-        cursor_y += type_offset
-        available_h = max(40, max_box_h - type_offset)
-    else:
-        available_h = max_box_h
-
-    desc = model.get("desc") or model.get("description") or ""
-    is_flavor = bool(model.get("isNormalMonster") or model.get("isFlavorText"))
-    desc_font_key = "lore_italic" if is_flavor else "effect"
-    chosen_font = get_font(desc_font_key, 13)
-    chosen_lines: list[str] = []
-    chosen_lh = 15
-
-    for size in range(25, 12, -1):
-        font = get_font(desc_font_key, size)
-        lines = _wrap_text(draw, desc, font, box_w)
-        lh = int(round(size * 1.15))
-        if len(lines) * lh <= available_h:
-            chosen_font = font
-            chosen_lines = lines
-            chosen_lh = lh
-            break
-    else:
-        chosen_font = get_font(desc_font_key, 13)
-        chosen_lines = _wrap_text(draw, desc, chosen_font, box_w)
-        chosen_lh = int(round(13 * 1.15))
-
-    for idx, line in enumerate(chosen_lines):
-        ly = cursor_y + idx * chosen_lh
-        if ly + chosen_lh > box_top + max_box_h + 6:
-            break
-        _draw_text(draw, (box_x, ly), line, chosen_font, "#111111", "la")
+    _draw_fitted_text(draw, box)
 
     if is_monster:
         stats_font = get_font("type_bold", 30)
@@ -634,6 +766,8 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
     # edition, each narrowed to its width, 24 px apart (mirrors renderTextLayer in js/renderer.js)
     is_link = frame_type == "link"
     edition = str(model.get("edition") or "")
+    # Custom text prints as typed, even when it reads like a standard edition
+    edition_is_custom = bool(model.get("editionIsCustom"))
     row_x = 44.0
     if model.get("passcode") and not is_skill:
         passcode_font = get_font("small_print", 23)
@@ -642,7 +776,7 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
             canvas, str(model["passcode"]), row_x, 1150, passcode_w, passcode_font, passcode_color
         )
     if is_pendulum and edition:
-        row_x += 24 + _draw_edition(canvas, edition, row_x, 1150, 240, passcode_color)
+        row_x += 24 + _draw_edition(canvas, edition, row_x, 1150, 240, passcode_color, edition_is_custom)
 
     # Set code, right-aligned between the artwork and the text box (Link frames: between the bottom
     # and bottom-right Link Arrows; Pendulum frames: in the text box, on the ATK line), and the
@@ -658,7 +792,7 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
             )
     if edition and not is_pendulum:
         edition_x, edition_w = (150, 205) if is_link else (85, 300)
-        _draw_edition(canvas, edition, edition_x, 872, edition_w, set_code_color)
+        _draw_edition(canvas, edition, edition_x, 872, edition_w, set_code_color, edition_is_custom)
 
     # 6. Proxy watermark text: a card's own text replaces the global one, and an empty one hides it
     wm_text = model.get("watermarkText")
@@ -677,9 +811,9 @@ def render_card_image(model: dict[str, Any], watermark: dict[str, Any] | None = 
         canvas = Image.alpha_composite(canvas, overlay)
     elif wm_text and wm_mode == "diagonal":
         wm_font = get_font("type_bold", 34)
+        # Narrowed to 680 px before it turns, as the browser does, so a long text keeps both ends
         overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        odraw = ImageDraw.Draw(overlay)
-        _draw_text(odraw, (CARD_WIDTH // 2, 525), wm_text, wm_font, (255, 255, 255, 122), "mm")
+        _draw_compressed_text(overlay, wm_text, CARD_WIDTH // 2, 525, 680, wm_font, (255, 255, 255, 122), anchor="mm")
         rotated = overlay.rotate(35, center=(CARD_WIDTH // 2, 525), resample=Image.Resampling.BICUBIC)
         canvas = Image.alpha_composite(canvas, rotated)
 

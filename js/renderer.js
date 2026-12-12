@@ -102,6 +102,9 @@ export const LAYOUT_CONFIG = {
     iconGap: 6, // header text to icon
     closingGap: 3, // icon to "]"
     iconY: 151,
+    // Leftmost x of "[": as far from the card's left edge as "]" is from its right edge. Longer
+    // header words are narrowed to fit
+    leftX: 80,
   },
   effectBox: {
     x: 62,
@@ -121,6 +124,9 @@ export const LAYOUT_CONFIG = {
     maxFontSize: 25,
     minFontSize: 13,
     lineHeightRatio: 1.15,
+    // Line spacing of a box whose text does not fit at its smallest size and whose card asks to
+    // shrink it to fit (model.descShrink / model.pendDescShrink): the letters stay that size
+    tightLineHeightRatio: 1.0,
   },
   stats: {
     // Positioned directly after the pre-printed "ATK/" and "DEF/" labels on the template
@@ -868,6 +874,9 @@ function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg) {
 
 /**
  * Draws "[ Spell Card (icon) ]" letter by letter so tracking and gaps match the reference cards.
+ * Without words, the brackets go around the icon alone; without words or icon, nothing is drawn.
+ * Words too long for the card are narrowed to start at cfg.leftX; brackets and icon keep their
+ * size (mirrors _draw_spell_trap_header in server/renderer.py).
  */
 function drawSpellTrapHeader(ctx, typeLine, iconImg) {
   const cfg = LAYOUT_CONFIG.spellTrapHeader;
@@ -889,6 +898,7 @@ function drawSpellTrapHeader(ctx, typeLine, iconImg) {
   const words = glyphs(String(typeLine || '').trim().replace(/^\[|\]$/g, ''))
     .reduce((ws, g) => (/\s/.test(g.ch) ? ws.push([]) : ws[ws.length - 1].push(g), ws), [[]])
     .filter((gs) => gs.length);
+  if (words.length === 0 && !iconImg) return;
   const [open] = glyphs('[');
   const [close] = glyphs(']');
   const wordWidth = (gs) => gs.reduce((sum, g) => sum + width(g), 0) + cfg.tracking * (gs.length - 1);
@@ -896,24 +906,35 @@ function drawSpellTrapHeader(ctx, typeLine, iconImg) {
   const wordsW =
     words.reduce((sum, gs) => sum + wordWidth(gs), 0) + (cfg.wordGap + cfg.tracking) * Math.max(0, words.length - 1);
   const tailW = iconImg ? cfg.iconGap + cfg.iconSize + cfg.closingGap : cfg.bracketGap;
-  let x = cfg.rightX - (width(open) + cfg.bracketGap + wordsW + tailW + width(close));
+  // Words that would push "[" left of cfg.leftX are narrowed, letters and gaps alike
+  const fixedW = width(open) + cfg.bracketGap + tailW + width(close);
+  const squeeze = wordsW > 0 ? Math.min(1, (cfg.rightX - cfg.leftX - fixedW) / wordsW) : 1;
+  let x = cfg.rightX - (width(open) + cfg.bracketGap + wordsW * squeeze + tailW + width(close));
 
   ctx.save();
   ctx.fillStyle = '#111111';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  const draw = (g) => {
+  const draw = (g, scaleX = 1) => {
     ctx.font = g.font;
-    fillTextWithAccents(ctx, g.ch, x, cfg.y);
-    x += measureTextWithAccents(ctx, g.ch);
+    if (scaleX === 1) {
+      fillTextWithAccents(ctx, g.ch, x, cfg.y);
+    } else {
+      ctx.save();
+      ctx.translate(x, 0);
+      ctx.scale(scaleX, 1);
+      fillTextWithAccents(ctx, g.ch, 0, cfg.y);
+      ctx.restore();
+    }
+    x += measureTextWithAccents(ctx, g.ch) * scaleX;
   };
   draw(open);
   x += cfg.bracketGap;
   words.forEach((gs, i) => {
-    if (i) x += cfg.wordGap + cfg.tracking;
+    if (i) x += (cfg.wordGap + cfg.tracking) * squeeze;
     gs.forEach((g, j) => {
-      if (j) x += cfg.tracking;
-      draw(g);
+      if (j) x += cfg.tracking * squeeze;
+      draw(g, squeeze);
     });
   });
   if (iconImg) {
@@ -931,45 +952,135 @@ function drawSpellTrapHeader(ctx, typeLine, iconImg) {
  * Layer 4: Official typography (Title, TypeLine, auto-scaled Effect/Lore, ATK/DEF, Passcode).
  */
 /**
- * Draws text auto-scaled (largest size from maxSize down to minSize that fits) and justified
- * inside a box. ctx.fillStyle must already be set.
+ * Whether a Monster or Skill card prints a type line: one with only spaces in it prints nothing,
+ * and its row goes to the text box (mirrors _prints_type_line in server/renderer.py).
  */
-function drawFittedText(ctx, text, x, y, width, maxHeight, fontFamily, maxSize, minSize, lineHeightRatio) {
+function printsTypeLine(model) {
+  const typed = model.cardCategory === 'monster' || model.cardCategory === 'skill';
+  return typed && String(model.typeLine ?? '').trim() !== '';
+}
+
+/**
+ * The boxes whose text is fitted by size, as the card draws them: the Effect text box (desc),
+ * below the type line when one prints, and on Pendulum frames the Pendulum Effect (pendDesc).
+ * shrink is the card's choice to tighten the lines of a box whose text does not fit (see
+ * layoutFittedBox).
+ */
+function fittedTextBoxes(model) {
+  const cfg = LAYOUT_CONFIG.effectBox;
+  const pendulum = LAYOUT_CONFIG.pendulum;
+  let y = model.isPendulum ? pendulum.effectBoxY : cfg.y;
+  let maxHeight =
+    model.cardCategory === 'monster'
+      ? (model.isPendulum ? pendulum.monsterMaxHeight : cfg.monsterMaxHeight)
+      : cfg.spellTrapMaxHeight;
+  if (printsTypeLine(model)) {
+    const typeOffset = Math.round(cfg.typeLineFontSize * 0.85) + cfg.typeLineGap;
+    y += typeOffset;
+    maxHeight -= typeOffset;
+  }
+  const boxes = [
+    {
+      key: 'desc',
+      text: model.desc,
+      x: cfg.x,
+      y,
+      width: cfg.width,
+      maxHeight,
+      fontFamily: model.isNormalMonster ? cfg.descItalicFontFamily : cfg.descFontFamily,
+      maxSize: cfg.maxFontSize,
+      minSize: cfg.minFontSize,
+      lineHeightRatio: cfg.lineHeightRatio,
+      shrink: Boolean(model.descShrink),
+    },
+  ];
+  if (model.isPendulum) {
+    boxes.unshift({
+      key: 'pendDesc',
+      text: model.pendDesc,
+      x: pendulum.textX,
+      y: pendulum.textY,
+      width: pendulum.textWidth,
+      maxHeight: pendulum.textMaxHeight,
+      fontFamily: cfg.descFontFamily,
+      maxSize: pendulum.maxFontSize,
+      minSize: pendulum.minFontSize,
+      lineHeightRatio: cfg.lineHeightRatio,
+      shrink: Boolean(model.pendDescShrink),
+    });
+  }
+  return boxes;
+}
+
+/**
+ * Lays text out in a box as drawFittedText draws it: the largest size from maxSize down to minSize
+ * whose lines fit maxHeight, else minSize. A line prints while its glyphs end at most 4 px below
+ * the box; `shown` is how many of `lines` print, from the first (mirrors _layout_fitted_text in
+ * server/renderer.py).
+ * @returns {{ size: number, lineHeight: number, lines: { text: string, isLastInParagraph: boolean }[], shown: number }}
+ */
+function layoutFittedText(ctx, text, y, width, maxHeight, fontFamily, maxSize, minSize, lineHeightRatio) {
+  let size = minSize;
+  let lines = [];
+  for (let s = maxSize; s >= minSize; s--) {
+    ctx.font = `${s}px ${fontFamily}`;
+    const wrapped = wrapText(ctx, text, width);
+    if (wrapped.length * s * lineHeightRatio <= maxHeight || s === minSize) {
+      size = s;
+      lines = wrapped;
+      break;
+    }
+  }
+  const lineHeight = size * lineHeightRatio;
+  let shown = 0;
+  while (shown < lines.length && !(y + shown * lineHeight + size > y + maxHeight + 4)) shown++;
+  return { size, lineHeight, lines, shown };
+}
+
+// How many of a layout's lines there are up to the last one with text
+function linesWithText(lines) {
+  let count = lines.length;
+  while (count > 0 && !lines[count - 1].text) count--;
+  return count;
+}
+
+/**
+ * Lays a box (see fittedTextBoxes) out. Text that loses lines even at the box's smallest size is
+ * laid out again with tighter lines when the card asks to shrink it (tight: true).
+ */
+function layoutFittedBox(ctx, box) {
+  const { text, y, width, maxHeight, fontFamily, maxSize, minSize } = box;
+  const layout = layoutFittedText(ctx, text, y, width, maxHeight, fontFamily, maxSize, minSize, box.lineHeightRatio);
+  if (!box.shrink || layout.shown >= linesWithText(layout.lines)) return { ...layout, tight: false };
+  const tight = LAYOUT_CONFIG.effectBox.tightLineHeightRatio;
+  return { ...layoutFittedText(ctx, text, y, width, maxHeight, fontFamily, maxSize, minSize, tight), tight: true };
+}
+
+/**
+ * Draws a box's text (see fittedTextBoxes) auto-scaled (largest size from maxSize down to minSize
+ * that fits) and justified inside it, and returns its layout (see layoutFittedBox).
+ * ctx.fillStyle must already be set.
+ */
+function drawFittedText(ctx, box) {
+  const { x, y, width } = box;
   ctx.save();
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  let chosenSize = minSize;
-  let chosenLines = [];
-
-  for (let size = maxSize; size >= minSize; size--) {
-    ctx.font = `${size}px ${fontFamily}`;
-    const lines = wrapText(ctx, text, width);
-    const lineHeight = size * lineHeightRatio;
-    if (lines.length * lineHeight <= maxHeight) {
-      chosenSize = size;
-      chosenLines = lines;
-      break;
-    }
-    if (size === minSize) {
-      chosenSize = size;
-      chosenLines = lines;
-    }
-  }
-
-  ctx.font = `${chosenSize}px ${fontFamily}`;
-  const lineHeight = chosenSize * lineHeightRatio;
-  for (let i = 0; i < chosenLines.length; i++) {
+  const layout = layoutFittedBox(ctx, box);
+  const { size, lineHeight, lines, shown } = layout;
+  ctx.font = `${size}px ${box.fontFamily}`;
+  for (let i = 0; i < shown; i++) {
     const lineY = y + i * lineHeight;
-    if (lineY + chosenSize > y + maxHeight + 4) break;
-    const lineObj = chosenLines[i];
+    const lineObj = lines[i];
     if (!lineObj.text) continue;
     if (lineObj.isLastInParagraph) {
       fillTextWithAccents(ctx, lineObj.text, x, lineY);
     } else {
-      fillJustifiedLine(ctx, lineObj.text, x, lineY, width, chosenSize);
+      fillJustifiedLine(ctx, lineObj.text, x, lineY, width, size);
     }
   }
   ctx.restore();
+  return layout;
 }
 
 /**
@@ -1002,21 +1113,9 @@ function renderPendulumLayer(ctx, model) {
   }
 
   if (model.pendDesc) {
-    const box = LAYOUT_CONFIG.effectBox;
     ctx.save();
     ctx.fillStyle = '#111111';
-    drawFittedText(
-      ctx,
-      model.pendDesc,
-      cfg.textX,
-      cfg.textY,
-      cfg.textWidth,
-      cfg.textMaxHeight,
-      box.descFontFamily,
-      cfg.maxFontSize,
-      cfg.minFontSize,
-      box.lineHeightRatio
-    );
+    drawFittedText(ctx, fittedTextBoxes(model).find((b) => b.key === 'pendDesc'));
     ctx.restore();
   }
 }
@@ -1026,12 +1125,14 @@ const WIDE_EDITIONS = ['SPEED DUEL', 'DUEL TERMINAL'];
 
 /**
  * Draws an edition text left-aligned at x, narrowed to maxWidth, and returns the width drawn.
- * "1st Edition" prints its "st" smaller and raised, and the standard texts print stretched, as on
- * real cards (mirrors _draw_edition in server/renderer.py). ctx.fillStyle must be set.
+ * A standard text ("1st Edition" prints its "st" smaller and raised) prints stretched, as on real
+ * cards; Custom text (isCustom) prints as typed, even when it reads like a standard one (mirrors
+ * _draw_edition in server/renderer.py). ctx.fillStyle must be set.
  */
-function drawEdition(ctx, text, x, y, maxWidth) {
+function drawEdition(ctx, text, x, y, maxWidth, isCustom = false) {
   const cfg = LAYOUT_CONFIG.edition;
-  const stretch = cfg.stretchX[text] ?? 1;
+  const standard = !isCustom && Object.hasOwn(cfg.stretchX, text);
+  const stretch = standard ? cfg.stretchX[text] : 1;
   const font = `${cfg.fontSize}px ${cfg.fontFamily}`;
   ctx.save();
   ctx.textAlign = 'left';
@@ -1039,7 +1140,7 @@ function drawEdition(ctx, text, x, y, maxWidth) {
   ctx.translate(x, y);
   ctx.scale(stretch, 1);
   let width;
-  if (text === '1st Edition') {
+  if (standard && text === '1st Edition') {
     // Narrower than any slot it goes in, so it is never squeezed
     ctx.font = font;
     width = fillTextWithAccents(ctx, '1', 0, 0);
@@ -1048,7 +1149,7 @@ function drawEdition(ctx, text, x, y, maxWidth) {
     ctx.font = font;
     width += fillTextWithAccents(ctx, ' Edition', width, 0);
   } else {
-    ctx.font = WIDE_EDITIONS.includes(text) ? `${cfg.wideFontSize}px ${cfg.wideFontFamily}` : font;
+    ctx.font = standard && WIDE_EDITIONS.includes(text) ? `${cfg.wideFontSize}px ${cfg.wideFontFamily}` : font;
     width = fillTextWithAccents(ctx, text, 0, 0, maxWidth / stretch);
   }
   ctx.restore();
@@ -1061,7 +1162,6 @@ function drawEdition(ctx, text, x, y, maxWidth) {
 function renderTextLayer(ctx, model) {
   const style = getFrameStyle(model.frameType);
   const titleColor = style.title;
-  const hasTypeLine = model.cardCategory === 'monster' || model.cardCategory === 'skill';
 
   // 1. Card Title (Yu-Gi-Oh! native Small Caps, horizontally compressed via maxWidth)
   {
@@ -1085,20 +1185,18 @@ function renderTextLayer(ctx, model) {
     ctx.restore();
   }
 
-  // 2. Monster Type Line (native Small Caps Bold) + Effect/Lore Box (Justified + Auto-Scaling)
+  // 2. Monster Type Line (native Small Caps Bold) + Effect/Lore Box (Justified + Auto-Scaling).
+  // An empty type line leaves its row to the text box.
   {
     const cfg = LAYOUT_CONFIG.effectBox;
-    let cursorY = model.isPendulum ? LAYOUT_CONFIG.pendulum.effectBoxY : cfg.y;
-    let availableHeight =
-      model.cardCategory === 'monster'
-        ? (model.isPendulum ? LAYOUT_CONFIG.pendulum.monsterMaxHeight : cfg.monsterMaxHeight)
-        : cfg.spellTrapMaxHeight;
+    const box = fittedTextBoxes(model).find((b) => b.key === 'desc');
 
     ctx.save();
     ctx.fillStyle = '#111111';
 
-    if (hasTypeLine) {
-      const baselineY = cursorY + Math.round(cfg.typeLineFontSize * 0.78);
+    if (printsTypeLine(model)) {
+      const boxTop = model.isPendulum ? LAYOUT_CONFIG.pendulum.effectBoxY : cfg.y;
+      const baselineY = boxTop + Math.round(cfg.typeLineFontSize * 0.78);
       fillSmallCaps(
         ctx,
         model.typeLine,
@@ -1113,24 +1211,9 @@ function renderTextLayer(ctx, model) {
         cfg.typeLineFontWeight,
         cfg.typeLineNativeSmallCaps && isFontLoaded('YGOSmallCapsBold')
       );
-      const typeOffset = Math.round(cfg.typeLineFontSize * 0.85) + cfg.typeLineGap;
-      cursorY += typeOffset;
-      availableHeight -= typeOffset;
     }
 
-    const fontFamily = model.isNormalMonster ? cfg.descItalicFontFamily : cfg.descFontFamily;
-    drawFittedText(
-      ctx,
-      model.desc,
-      cfg.x,
-      cursorY,
-      cfg.width,
-      availableHeight,
-      fontFamily,
-      cfg.maxFontSize,
-      cfg.minFontSize,
-      cfg.lineHeightRatio
-    );
+    drawFittedText(ctx, box);
     ctx.restore();
   }
 
@@ -1171,7 +1254,8 @@ function renderTextLayer(ctx, model) {
   }
   if (model.isPendulum && model.edition) {
     ctx.fillStyle = style.passcode;
-    rowX += drawEdition(ctx, model.edition, rowX, passcode.y, edition.pendulumMaxWidth) + passcode.gap;
+    rowX +=
+      drawEdition(ctx, model.edition, rowX, passcode.y, edition.pendulumMaxWidth, model.editionIsCustom) + passcode.gap;
   }
 
   // 5. Set code, right-aligned between the artwork and the text box (Pendulum frames: in the text
@@ -1199,7 +1283,8 @@ function renderTextLayer(ctx, model) {
       model.edition,
       isLink ? edition.linkX : edition.x,
       setCode.y,
-      isLink ? edition.linkMaxWidth : edition.maxWidth
+      isLink ? edition.linkMaxWidth : edition.maxWidth,
+      model.editionIsCustom
     );
   }
   ctx.restore();
@@ -1302,6 +1387,71 @@ export async function prepareCard(model, watermark = { text: '', mode: 'none', e
     const bottomRowFreeX = renderTextLayer(ctx, model);
     renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX);
   };
+}
+
+let measureCtx = null;
+
+/**
+ * What a card's choice to print a box without its last lines was made for: the box's text,
+ * geometry, fonts and Shrink choice, hashed (FNV-1a). Any change to them makes it a new layout,
+ * which asks again.
+ */
+function fitSignature(box) {
+  const { key: boxKey, text, width, maxHeight, fontFamily, maxSize, minSize, shrink } = box;
+  const key = JSON.stringify([boxKey, text ?? '', width, maxHeight, fontFamily, maxSize, minSize, shrink]);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+/**
+ * How the text of each box fitted by size (see fittedTextBoxes) prints on a card, measured with
+ * the card fonts exactly as the card is drawn: the size it prints at and whether with tighter lines
+ * (tight, see layoutFittedBox), the lines it wraps to (up to the last one with text) and how many
+ * of those are left off, how many lines the box holds at its largest size and at its smallest,
+ * and the card's choices for it: shrink, and accepted when it is to print without the lines it
+ * loses (its <key>Accepted lists the signature of this very layout: copies of a card with another
+ * errata choice have their own). The browser's fonts measure
+ * close to, not exactly as, the server's (see measure_card_text in server/renderer.py).
+ * @param {object} model CardRenderModel
+ * @returns {Promise<{ key: 'desc' | 'pendDesc', size: number, tight: boolean, maxSize: number,
+ *   minSize: number, lines: number, lost: number, capacityFull: number, capacityMin: number,
+ *   shrink: boolean, signature: string, accepted: boolean }[]>}
+ */
+export async function measureCardText(model) {
+  await ensureFontsLoaded();
+  // Not the glyph probe's context: probing a glyph changes that one's font mid-measure
+  measureCtx ||= document.createElement('canvas').getContext('2d');
+  const ctx = measureCtx;
+  return fittedTextBoxes(model).map((box) => {
+    const { y, maxHeight, maxSize, minSize, lineHeightRatio } = box;
+    const layout = layoutFittedBox(ctx, box);
+    const lines = linesWithText(layout.lines);
+    // Above the smallest size the whole text must fit the box; at the smallest, lines print while
+    // they end at most 4 px below it (as layoutFittedText)
+    let capacityFull = 0;
+    while ((capacityFull + 1) * maxSize * lineHeightRatio <= maxHeight) capacityFull++;
+    let capacityMin = 0;
+    while (!(y + capacityMin * (minSize * lineHeightRatio) + minSize > y + maxHeight + 4)) capacityMin++;
+    const signature = fitSignature(box);
+    return {
+      key: box.key,
+      size: layout.size,
+      tight: layout.tight,
+      maxSize,
+      minSize,
+      lines,
+      lost: Math.max(0, lines - layout.shown),
+      capacityFull,
+      capacityMin,
+      shrink: box.shrink,
+      signature,
+      accepted: String(model[`${box.key}Accepted`] ?? '').split(' ').includes(signature),
+    };
+  });
 }
 
 /**
