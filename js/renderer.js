@@ -836,7 +836,7 @@ function renderAttributeLabel(ctx, labelText, cfg) {
 /**
  * Layer 3: Attribute, Level stars (monsters), or Spell/Trap header + icon.
  */
-async function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg) {
+function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg) {
   // Attribute top-right + localized label overlay
   if (attrImg) {
     const cfg = LAYOUT_CONFIG.attribute;
@@ -1259,16 +1259,13 @@ function renderEffectBoxLogoLayer(ctx, logoImg, watermark) {
 }
 
 /**
- * Renders a complete CardRenderModel onto the given HTMLCanvasElement.
- * @param {HTMLCanvasElement} canvas
+ * Loads everything a CardRenderModel's drawing needs, without touching any canvas.
  * @param {object} model CardRenderModel
  * @param {{ text: string, mode: 'none' | 'bottom' | 'diagonal', effectLogo?: boolean }} watermark
+ * @returns {Promise<(canvas: HTMLCanvasElement) => void>} draws the card on a canvas in one go,
+ *   so the canvas never shows a card half drawn
  */
-export async function renderCard(canvas, model, watermark = { text: '', mode: 'none', effectLogo: false }) {
-  canvas.width = CARD_WIDTH;
-  canvas.height = CARD_HEIGHT;
-  const ctx = canvas.getContext('2d');
-
+export async function prepareCard(model, watermark = { text: '', mode: 'none', effectLogo: false }) {
   await ensureFontsLoaded();
 
   // Load all required images in parallel
@@ -1288,15 +1285,33 @@ export async function renderCard(canvas, model, watermark = { text: '', mode: 'n
   const linkRatingDonor = linkRatingDonorArrows(model);
   const linkRatingImg = linkRatingDonor ? await getFrameImage('link', linkRatingDonor) : null;
 
-  ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
+  return (canvas) => {
+    // Setting the size clears the canvas, so it is set only once everything has loaded
+    canvas.width = CARD_WIDTH;
+    canvas.height = CARD_HEIGHT;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
 
-  // 5-Layer Pipeline (+ optional subtle effect-box logo behind text)
-  renderArtworkLayer(ctx, artworkImg, model);
-  renderFrameLayer(ctx, frameImg);
-  renderLinkRatingLayer(ctx, linkRatingImg);
-  await renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg);
-  renderEffectBoxLogoLayer(ctx, effectLogoImg, watermark);
-  renderPendulumLayer(ctx, model);
-  const bottomRowFreeX = renderTextLayer(ctx, model);
-  renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX);
+    // 5-Layer Pipeline (+ optional subtle effect-box logo behind text)
+    renderArtworkLayer(ctx, artworkImg, model);
+    renderFrameLayer(ctx, frameImg);
+    renderLinkRatingLayer(ctx, linkRatingImg);
+    renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg);
+    renderEffectBoxLogoLayer(ctx, effectLogoImg, watermark);
+    renderPendulumLayer(ctx, model);
+    const bottomRowFreeX = renderTextLayer(ctx, model);
+    renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX);
+  };
+}
+
+/**
+ * Renders a complete CardRenderModel onto the given HTMLCanvasElement. The canvas keeps what it
+ * shows until the new card is drawn, in one go.
+ * @param {HTMLCanvasElement} canvas
+ * @param {object} model CardRenderModel
+ * @param {{ text: string, mode: 'none' | 'bottom' | 'diagonal', effectLogo?: boolean }} watermark
+ */
+export async function renderCard(canvas, model, watermark = { text: '', mode: 'none', effectLogo: false }) {
+  const draw = await prepareCard(model, watermark);
+  draw(canvas);
 }
