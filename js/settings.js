@@ -41,6 +41,19 @@ let onSave = null;
 let defaults = null;
 let saved = null;
 const buttons = {};
+// The actions that save the settings or reset them (Save, a download, the two reset buttons), in
+// the order they started: the last one taken, and the latest one that saved or reset
+let lastOrder = 0;
+let settledOrder = 0;
+
+/**
+ * Takes the next place in the order of the actions that save or reset the settings. A download
+ * that saves its settings when it ends takes its place when it starts (see saveSettings).
+ */
+export function nextSettingsOrder() {
+  lastOrder += 1;
+  return lastOrder;
+}
 
 function radios(name) {
   return [...document.querySelectorAll(`input[name="${name}"]`)];
@@ -122,6 +135,8 @@ function syncResetButtons() {
 }
 
 function reset(values, button) {
+  // A download still being made does not save its settings over the reset
+  settledOrder = nextSettingsOrder();
   const hadFocus = document.activeElement === button;
   applySettings(values);
   syncResetButtons();
@@ -130,9 +145,13 @@ function reset(values, button) {
 }
 
 /**
- * Saves values (from readSettings) and reports to the callback whether that worked.
+ * Saves values (from readSettings) and reports to the callback whether that worked. order (from
+ * nextSettingsOrder) defaults to now. A save whose order is older than a Save, download or reset
+ * that has already saved or reset saves nothing and reports nothing: the later action wins.
  */
-export function saveSettings(values) {
+export function saveSettings(values, order = nextSettingsOrder()) {
+  if (order < settledOrder) return;
+  settledOrder = order;
   // An uploaded back image is not kept, so Custom image is saved as None (front only)
   const copy = values['back-mode'] === 'custom' ? { ...values, 'back-mode': 'none' } : values;
   let ok = true;
