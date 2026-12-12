@@ -643,7 +643,15 @@ async function handleLoadDeck() {
     return;
   }
 
-  const entries = parseDeckInput(raw, { includeSide: dom.includeSideToggle.checked });
+  let entries;
+  try {
+    entries = parseDeckInput(raw, { includeSide: dom.includeSideToggle.checked });
+  } catch (err) {
+    // A ydke:// link that is not valid Base64: nothing has changed yet, so say so and stop
+    console.error(err);
+    setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
+    return;
+  }
   if (entries.length === 0) {
     setStatus(t(state.lang, 'errorEmptyInput'), 'error');
     return;

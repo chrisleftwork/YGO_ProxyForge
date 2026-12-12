@@ -51,6 +51,8 @@ function parseYdke(raw, includeSide) {
 /**
  * Parses .ydk content (ignores #comments, empty lines, groups numeric passcodes).
  * Passcodes after "!side" (until "#main" or "#extra") count only when includeSide is set.
+ * A list of bare passcodes also comes here, so the headers of a text list ("#side",
+ * "## Side Deck", "# Main Deck") start and end the side deck too.
  */
 function parseYdk(raw, includeSide) {
   const counts = new Map();
@@ -59,8 +61,9 @@ function parseYdk(raw, includeSide) {
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^!side/i.test(trimmed)) inSide = true;
-    else if (/^#(main|extra)/i.test(trimmed)) inSide = false;
+    const header = trimmed.startsWith('#') ? readSectionHeader(trimmed) : null;
+    if (/^!side/i.test(trimmed) || SIDE_HEADERS.includes(header)) inSide = true;
+    else if (/^#(main|extra)/i.test(trimmed) || MAIN_OR_EXTRA_HEADERS.includes(header)) inSide = false;
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('!') || (inSide && !includeSide)) {
       continue;
     }
