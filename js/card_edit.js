@@ -345,8 +345,14 @@ function untouchedValues() {
   return custom ? custom.untouched : dialogBase();
 }
 
-function cardIdOf(item) {
-  return String(item.cardJson.id);
+/**
+ * The key a tile's edits are kept under. A card loaded by passcode keeps the passcode it was
+ * loaded by, even when the API answers it as part of another card, so cards loaded by different
+ * passcodes have their own edits. Tiles linked by ⧉ share their source's key; any other card uses
+ * its card ID.
+ */
+export function editKeyOf(item) {
+  return item.editKey ?? String(item.cardJson.id);
 }
 
 function fieldValues(model, field) {
@@ -624,7 +630,7 @@ function refreshEditState() {
     el.classList.toggle('is-edited', edited);
     anyEdited ||= edited;
   }
-  dom.resetAllBtn.disabled = !anyEdited && !host.overrides.has(cardIdOf(item));
+  dom.resetAllBtn.disabled = !anyEdited && !host.overrides.has(editKeyOf(item));
   drawPreview();
 }
 
@@ -941,7 +947,7 @@ async function saveEdits() {
   if (!item) return;
   const base = dialogBase();
   const edits = collectEdits(base, readForm(base));
-  const cardId = cardIdOf(item);
+  const cardId = editKeyOf(item);
   const onCreate = custom?.onCreate;
   if (custom) {
     item.cardJson = { ...item.cardJson, customCard: custom.type };
@@ -963,7 +969,7 @@ async function saveEdits() {
 async function resetAllEdits() {
   const item = editingItem;
   if (!item) return;
-  const cardId = cardIdOf(item);
+  const cardId = editKeyOf(item);
   host.overrides.delete(cardId);
   closeDialog();
   await host.onChange(cardId);
@@ -973,7 +979,8 @@ async function resetAllEdits() {
  * Wires the dialog up once at startup.
  * @param {{ overrides: Map<string, object>, getLang: () => string, getWatermark: () => object,
  *   getCardText: () => object, getMagicWording: () => boolean, getShowNormal: () => boolean,
- *   onChange: (cardId: string) => Promise<void> }} options
+ *   onChange: (cardId: string) => Promise<void> }} options overrides and onChange take the key
+ *   of editKeyOf
  */
 export function initCardEditDialog(options) {
   host = options;

@@ -14,7 +14,7 @@ import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
 import { renderCard } from './renderer.js';
-import { initCardEditDialog, openCardEditDialog, applyCardEdits, applyCardText } from './card_edit.js';
+import { initCardEditDialog, openCardEditDialog, applyCardEdits, applyCardText, editKeyOf } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
@@ -270,7 +270,7 @@ async function renderDeckItem(item) {
   }
   // Keep the generated model so the edit dialog can diff against it and restore it
   item.baseModel = { ...model };
-  const edits = state.textOverrides.get(String(item.cardJson.id));
+  const edits = state.textOverrides.get(editKeyOf(item));
   applyCardEdits(model, edits, state.lang);
   applyCardText(model, state.cardText, edits);
   item.model = model;
@@ -286,15 +286,16 @@ function syncCardActionButtons(item) {
     item.artLabel.textContent = `${item.artIndex + 1}/${item.cardJson.card_images.length}`;
   }
   if (item.editBtn) {
-    item.editBtn.classList.toggle('is-on', state.textOverrides.has(String(item.cardJson.id)));
+    item.editBtn.classList.toggle('is-on', state.textOverrides.has(editKeyOf(item)));
   }
   if (item.resetArtBtn) {
     item.resetArtBtn.hidden = !item.customArtUrl;
   }
 }
 
-async function rerenderItemsWithId(cardId) {
-  const targets = state.deck.filter((d) => String(d.cardJson.id) === cardId);
+// Redraws the tiles whose edits are kept under `key` (see editKeyOf)
+async function rerenderItemsWithId(key) {
+  const targets = state.deck.filter((d) => editKeyOf(d) === key);
   await Promise.all(targets.map((d) => renderDeckItem(d)));
 }
 
@@ -459,6 +460,7 @@ async function duplicateCard(item) {
       canvas: null,
       errataBtn: null,
       artLink: item.artLink,
+      editKey: editKeyOf(item),
     },
     item
   );
@@ -766,6 +768,8 @@ async function loadDeck() {
     model: null,
     canvas: null,
     errataBtn: null,
+    // A card loaded by passcode keeps its edits under that passcode (see editKeyOf)
+    editKey: entry.isId ? String(parseInt(entry.query, 10)) : String(cards[i].id),
   }));
 
   // Pick artworks before any new tile is drawn, so each is drawn once. A "[N]" in the
@@ -827,27 +831,33 @@ async function loadDeck() {
 
 /**
  * Looks up the online data of items' cards (not Blank Tokens or custom cards) in lang.
- * @returns {Promise<Map<string, object>>} the cards found, by card ID
+ * @returns {Promise<Map<object, object>>} the card found for each item, by item: the API can
+ *   answer one card for the cards of several items
  */
 async function lookUpTranslations(items, lang, onProgress) {
-  const idEntries = items.filter((item) => !isMadeHere(item.cardJson)).map((item) => ({
+  const online = items.filter((item) => !isMadeHere(item.cardJson));
+  const idEntries = online.map((item) => ({
     query: String(item.cardJson.id),
     isId: true,
     qty: item.qty,
     artIndex: item.artIndex,
   }));
   const { resolved } = await resolveDeckCards(idEntries, lang, onProgress);
-  return new Map(resolved.map((r) => [String(r.cardJson.id), r.cardJson]));
+  const itemOf = new Map(idEntries.map((entry, i) => [entry, online[i]]));
+  return new Map(resolved.map((r) => [itemOf.get(r.entry), r.cardJson]));
 }
 
 /**
- * Gives items the looked-up data of their cards, keeping the artworks each card was loaded with
- * (and their order), so artIndex still points at the chosen one.
+ * Gives items the looked-up data of their cards, keeping the card ID and the artworks each card
+ * was loaded with (and their order), so artIndex still points at the chosen one and the set code
+ * stays the same.
  */
-function swapInTranslations(items, byId) {
+function swapInTranslations(items, found) {
   for (const item of items) {
-    const updated = byId.get(String(item.cardJson.id));
-    if (updated) item.cardJson = { ...updated, card_images: item.cardJson.card_images };
+    const updated = found.get(item);
+    if (updated) {
+      item.cardJson = { ...updated, id: item.cardJson.id, card_images: item.cardJson.card_images };
+    }
   }
 }
 
@@ -880,9 +890,9 @@ async function refreshDeckLanguage() {
   const isCurrent = () => revision === langRevision;
   try {
     // Blank Tokens and custom cards have no online data; they re-render in the new language below
-    const byId = await lookUpTranslations(state.deck, lang, quiet ? undefined : setProgress);
+    const found = await lookUpTranslations(state.deck, lang, quiet ? undefined : setProgress);
     if (!isCurrent()) return;
-    swapInTranslations(state.deck, byId);
+    swapInTranslations(state.deck, found);
     await rerenderAllCards();
     if (!isCurrent() || quiet) return;
     const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
@@ -1065,8 +1075,8 @@ function bindEvents() {
     closeErrataModal();
   });
 
-  // Per-card edit dialog (js/card_edit.js), also the card creator; edits are kept per card ID in
-  // state.textOverrides
+  // Per-card edit dialog (js/card_edit.js), also the card creator; edits are kept in
+  // state.textOverrides under each tile's key (editKeyOf)
   initCardEditDialog({
     overrides: state.textOverrides,
     getLang: () => state.lang,
