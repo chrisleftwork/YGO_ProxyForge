@@ -1218,14 +1218,27 @@ function bindEvents() {
     state.back.mode = e.target.value;
     dom.backUploadGroup.hidden = state.back.mode !== 'custom';
   });
+  // The image picked last is the back, however long an earlier one takes to decode
+  let backPick = 0;
   dom.backFileInput.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const pick = ++backPick;
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
+      // A newer pick replaced this one: nothing has used its image
+      if (pick !== backPick) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       state.back.customImage = img;
       refreshPrintPreview();
+    };
+    // Not an image the browser can read: the back stays as it was, an earlier pick included
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      if (pick === backPick) setStatus(t(state.lang, 'backImageError'), 'error');
     };
     img.src = url;
   });
