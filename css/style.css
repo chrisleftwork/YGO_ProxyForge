@@ -782,6 +782,12 @@ select:focus {
   color: var(--text-muted);
 }
 
+/* The counts in the Replace confirmation, above its question */
+.replace-confirm-counts {
+  margin: 0;
+  font-size: 0.86rem;
+}
+
 /* Card edit dialog: live preview on the left, fields on the right (only the fields scroll) */
 #card-edit-modal {
   max-width: 900px;

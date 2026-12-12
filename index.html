@@ -486,6 +486,29 @@
     </form>
   </dialog>
 
+  <!-- Asked before a Replace import that loaded some cards while the card service failed for others -->
+  <dialog id="replace-confirm-modal" class="modal" aria-labelledby="replace-confirm-title"
+    aria-describedby="replace-confirm-counts">
+    <form id="replace-confirm-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 id="replace-confirm-title" data-i18n="replaceConfirmTitle">Some cards did not load</h2>
+        <button id="replace-confirm-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+      </div>
+      <!-- The counts, written by js/app.js when the dialog opens -->
+      <p id="replace-confirm-counts" class="replace-confirm-counts"></p>
+      <p class="modal-hint" data-i18n="replaceConfirmQuestion">
+        Replace the current list with the cards that loaded? Cancel keeps the list, its edits and its photos as they are.
+      </p>
+      <div class="btn-row">
+        <button id="replace-confirm-cancel-btn" type="button" class="btn btn-secondary" data-i18n="errataCancelBtn"
+          autofocus>
+          Cancel
+        </button>
+        <button type="submit" class="btn btn-primary" data-i18n="replaceConfirmBtn">Replace the list</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="card-edit-modal" class="modal">
     <form id="card-edit-form" class="modal-card" method="dialog">
       <div class="modal-header">

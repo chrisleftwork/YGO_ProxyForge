@@ -149,6 +149,9 @@ function cacheDom() {
   dom.largeDeckWarningText = document.getElementById('large-deck-warning-text');
   dom.downloadLocalLink = document.getElementById('download-local-link');
   dom.toast = document.getElementById('toast');
+
+  dom.replaceConfirmModal = document.getElementById('replace-confirm-modal');
+  dom.replaceConfirmCounts = document.getElementById('replace-confirm-counts');
 }
 
 function applyTranslations() {
@@ -659,6 +662,23 @@ function renderPreviewGrid() {
   updateTotalBadge();
 }
 
+// Settles the open Replace confirmation (see confirmPartialReplace)
+let onReplaceConfirmClosed = null;
+
+/**
+ * Asks before a Replace import that loaded some cards while the card service failed for others.
+ * @returns {Promise<boolean>} true for Replace the list; Cancel, ×, Escape and a click outside the
+ *   dialog give false
+ */
+function confirmPartialReplace(loaded, failed) {
+  dom.replaceConfirmCounts.textContent = t(state.lang, 'replaceConfirmCounts', { loaded, failed });
+  dom.replaceConfirmModal.returnValue = '';
+  dom.replaceConfirmModal.showModal();
+  return new Promise((resolve) => {
+    onReplaceConfirmClosed = resolve;
+  });
+}
+
 async function handleLoadDeck() {
   // One import at a time, and none during a language refresh (Load is disabled then too)
   if (isBusy()) return;
@@ -722,6 +742,15 @@ async function loadDeck() {
     setStatus(message, 'error');
     return;
   }
+  // Some cards loaded and the card service failed for others: the list is replaced only when the
+  // user says so. Nothing has changed yet, so cancelling keeps the list, its edits and its photos.
+  if (replaceList && failed.length > 0) {
+    const confirmed = await confirmPartialReplace(resolved.length, failed.length);
+    if (!confirmed) {
+      setStatus(t(state.lang, 'importCancelled'), 'info');
+      return;
+    }
+  }
   const cards = await fetchAllArtworks(resolved, lang);
 
   const newItems = resolved.map(({ entry }, i) => ({
@@ -774,22 +803,22 @@ async function loadDeck() {
   }
 
   const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
-  if (notFound.length > 0) {
-    setStatus(
-      `${t(state.lang, 'loadedSummary', {
-        unique: state.deck.length,
-        copies: totalCopies,
-      })} ${t(state.lang, 'errorNotFound', { cards: notFound.join(', ') })}`,
-      'warn'
-    );
+  const summary = t(state.lang, 'loadedSummary', {
+    unique: state.deck.length,
+    copies: totalCopies,
+  });
+  // A replacement confirmed with cards missing tells the ones the service failed for apart from
+  // the ones it does not know
+  const notLoaded = replaceList ? failed.map((f) => f.query) : [];
+  const unknown = notFound.filter((query) => !notLoaded.includes(query));
+  const misses = [
+    unknown.length > 0 ? t(state.lang, 'errorNotFound', { cards: unknown.join(', ') }) : '',
+    notLoaded.length > 0 ? t(state.lang, 'errorNotLoaded', { cards: notLoaded.join(', ') }) : '',
+  ].filter(Boolean);
+  if (misses.length > 0) {
+    setStatus(`${summary} ${misses.join(' ')}`, 'warn');
   } else {
-    setStatus(
-      t(state.lang, 'loadedSummary', {
-        unique: state.deck.length,
-        copies: totalCopies,
-      }),
-      'success'
-    );
+    setStatus(summary, 'success');
   }
 }
 
@@ -1046,6 +1075,23 @@ function bindEvents() {
   });
   initArtChooser();
   initDuplicateDialog();
+
+  // Replace confirmation after an import the card service partly failed (confirmPartialReplace)
+  const closeReplaceConfirm = () => dom.replaceConfirmModal.close();
+  for (const id of ['replace-confirm-close-btn', 'replace-confirm-cancel-btn']) {
+    document.getElementById(id).addEventListener('click', closeReplaceConfirm);
+  }
+  dom.replaceConfirmModal.addEventListener('click', (e) => {
+    if (e.target === dom.replaceConfirmModal) closeReplaceConfirm();
+  });
+  document.getElementById('replace-confirm-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    dom.replaceConfirmModal.close('replace');
+  });
+  dom.replaceConfirmModal.addEventListener('close', () => {
+    onReplaceConfirmClosed?.(dom.replaceConfirmModal.returnValue === 'replace');
+    onReplaceConfirmClosed = null;
+  });
   initPrintPreview(state);
 
   dom.clearDeckBtn.addEventListener('click', () => {
