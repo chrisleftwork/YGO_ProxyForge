@@ -1719,11 +1719,10 @@ function bindEvents() {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
+      // Drawn from the loaded image from now on (preview and both PDFs), so the URL is let go of
+      URL.revokeObjectURL(url);
       // A newer pick replaced this one: nothing has used its image
-      if (pick !== backPick) {
-        URL.revokeObjectURL(url);
-        return;
-      }
+      if (pick !== backPick) return;
       state.back.customImage = img;
       refreshPrintPreview();
     };
