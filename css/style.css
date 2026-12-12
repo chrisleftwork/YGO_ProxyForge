@@ -452,9 +452,37 @@ select:focus {
 }
 
 /* Duel Disk: the enabled Export PDF button sits a shade under the theme's accent, so its white text
-   keeps a 4.5:1 contrast. Hover is darker still, and the disabled button keeps the accent */
-:root[data-theme='duel-disk'] #export-pdf-btn:not(:disabled):not(:hover) {
+   keeps a 4.5:1 contrast. Hover is darker still, and the disabled button keeps the accent. While it
+   makes a PDF the button is disabled but not dimmed, so it takes the darker shade too */
+:root[data-theme='duel-disk'] #export-pdf-btn:not(:disabled):not(:hover),
+:root[data-theme='duel-disk'] #export-pdf-btn.is-working {
   background: color-mix(in srgb, var(--accent) 97%, #000);
+}
+
+/* A button at work (Load Deck while cards load, Export PDF while it makes a PDF): not dimmed, with
+   a small spinner before the words that say what is going on */
+.btn.is-working:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+
+.btn.is-working::before {
+  content: '';
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 8px;
+  vertical-align: -0.15em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .btn-full {
@@ -614,6 +642,88 @@ select:focus {
   font-size: 0.82rem;
   font-weight: 600;
   color: var(--text-main);
+}
+
+/* The cards or the print preview, with the overlay below on top while cards load or a PDF is made */
+.preview-content {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Dims the cards and takes their clicks. The pulsing logo and the words under it stay in the
+   middle of the window as the page scrolls */
+.preview-busy {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--bg-main) 70%, transparent);
+  cursor: progress;
+}
+
+/* On a panel of its own, so the logo and the words read over any card */
+.preview-busy-inner {
+  position: sticky;
+  top: calc(50vh - 90px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin: 24px auto;
+  padding: 20px 32px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  text-align: center;
+}
+
+.preview-busy .busy-logo {
+  width: 96px;
+  height: 96px;
+  animation: pulse 1.4s ease-in-out infinite alternate;
+}
+
+.preview-busy-text {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+@keyframes pulse {
+  from {
+    transform: scale(0.9);
+    opacity: 0.55;
+  }
+  to {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn.is-working::before {
+    animation-duration: 2.4s;
+  }
+  .preview-busy .busy-logo {
+    animation-name: fade;
+    animation-duration: 2.4s;
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .preview-empty {

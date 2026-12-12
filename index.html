@@ -369,15 +369,24 @@
           rel="noopener noreferrer" class="large-deck-warning-link" data-i18n="largeDeckWarningLink">Scarica Release Locale</a>
       </div>
 
-      <div id="preview-empty" class="preview-empty">
-        <h2 data-i18n="previewEmptyTitle">Nessuna carta caricata</h2>
-        <p data-i18n="previewEmptyDesc">
-          Incolla una decklist, un link ydke:// o carica un file .ydk nella barra laterale per generare le proxy.
-        </p>
-      </div>
+      <!-- The cards or the print preview; dimmed under a spinner while cards load or a PDF is made -->
+      <div id="preview-content" class="preview-content">
+        <div id="preview-empty" class="preview-empty">
+          <h2 data-i18n="previewEmptyTitle">Nessuna carta caricata</h2>
+          <p data-i18n="previewEmptyDesc">
+            Incolla una decklist, un link ydke:// o carica un file .ydk nella barra laterale per generare le proxy.
+          </p>
+        </div>
 
-      <div id="preview-grid" class="preview-grid"></div>
-      <div id="print-preview" class="print-preview" hidden></div>
+        <div id="preview-grid" class="preview-grid"></div>
+        <div id="print-preview" class="print-preview" hidden></div>
+        <div id="preview-busy" class="preview-busy" hidden>
+          <div class="preview-busy-inner">
+            <img src="./assets/LogoLight.png" alt="" class="brand-logo busy-logo" width="96" height="96" />
+            <p id="preview-busy-text" class="preview-busy-text"></p>
+          </div>
+        </div>
+      </div>
 
       <footer class="app-footer">
         <div class="footer-links">

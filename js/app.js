@@ -76,6 +76,12 @@ let langRevision = 0;
 let refreshingRevision = 0;
 
 const isBusy = () => importing || refreshingRevision !== 0;
+// PDFs being made (Export PDF is disabled meanwhile, so normally one): while there is one, Export
+// PDF and the card area say so
+let pdfExports = 0;
+// The error of a language refresh that failed for some cards while an import ran: the import
+// reports it when it ends (see reportLanguageError)
+let refreshError = null;
 
 // Blank Tokens and custom cards are made in the app: they have no online data, and only Clear
 // removes them
@@ -144,6 +150,9 @@ function cacheDom() {
 
   dom.previewGrid = document.getElementById('preview-grid');
   dom.previewEmpty = document.getElementById('preview-empty');
+  dom.previewContent = document.getElementById('preview-content');
+  dom.previewBusy = document.getElementById('preview-busy');
+  dom.previewBusyText = document.getElementById('preview-busy-text');
   dom.totalCardsBadge = document.getElementById('total-cards-badge');
   dom.largeDeckWarning = document.getElementById('large-deck-warning');
   dom.largeDeckWarningText = document.getElementById('large-deck-warning-text');
@@ -178,6 +187,8 @@ function applyTranslations() {
     el.setAttribute('aria-label', t(lang, el.getAttribute('data-i18n-aria-label')));
   });
 
+  // A button at work keeps saying so, in the new language
+  syncBusyLabels();
   updateTotalBadge();
 }
 
@@ -208,24 +219,48 @@ function setProgress(done, total) {
 
 /**
  * Load, Clear, Export PDF, the drop zone and the file picker are unavailable while an import or a
- * language refresh runs, until both have ended. The language picker stays available.
+ * language refresh runs, until both have ended. The language picker stays available. Export PDF
+ * is also unavailable while it makes a PDF. See syncBusyLabels for what they say meanwhile.
  */
 function syncBusyControls() {
   const busy = isBusy();
   state.isLoading = busy;
   dom.loadDeckBtn.disabled = busy;
   dom.clearDeckBtn.disabled = busy;
-  dom.exportPdfBtn.disabled = busy || state.deck.length === 0;
+  dom.exportPdfBtn.disabled = busy || pdfExports > 0 || state.deck.length === 0;
   dom.ydkFileInput.disabled = busy;
   dom.ydkDropzone.classList.toggle('is-busy', busy);
   dom.ydkDropzone.setAttribute('aria-disabled', String(busy));
+  syncBusyLabels();
+}
+
+/**
+ * The work going on, in words: Load Deck says "Loading cards…" during an import and "Changing
+ * language…" during a language refresh, Export PDF says "Making PDF…" while it makes one, each
+ * with a spinner, and the card area is dimmed under the pulsing logo with the same words.
+ */
+function syncBusyLabels() {
+  let loadWork = null;
+  if (importing) loadWork = 'busyLoadingCards';
+  else if (refreshingRevision) loadWork = 'busyChangingLanguage';
+  const exporting = pdfExports > 0;
+  const work = loadWork ?? (exporting ? 'busyMakingPdf' : null);
+  dom.loadDeckBtn.textContent = t(state.lang, loadWork ?? 'loadDeckBtn');
+  dom.loadDeckBtn.classList.toggle('is-working', loadWork !== null);
+  dom.loadDeckBtn.setAttribute('aria-busy', String(loadWork !== null));
+  dom.exportPdfBtn.textContent = t(state.lang, exporting ? 'busyMakingPdf' : 'exportPdfBtn');
+  dom.exportPdfBtn.classList.toggle('is-working', exporting);
+  dom.exportPdfBtn.setAttribute('aria-busy', String(exporting));
+  dom.previewBusy.hidden = work === null;
+  dom.previewBusyText.textContent = work ? t(state.lang, work) : '';
+  dom.previewContent.setAttribute('aria-busy', String(work !== null));
 }
 
 function updateTotalBadge() {
   const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
   dom.totalCardsBadge.textContent = t(state.lang, 'totalCardsBadge', { count: totalCopies });
   dom.previewEmpty.hidden = state.deck.length > 0;
-  dom.exportPdfBtn.disabled = state.deck.length === 0 || isBusy();
+  dom.exportPdfBtn.disabled = state.deck.length === 0 || isBusy() || pdfExports > 0;
 
   if (dom.largeDeckWarning && dom.largeDeckWarningText) {
     const showLargeWarning = totalCopies > 54 && !state.hasPythonBackend;
@@ -1133,6 +1168,7 @@ async function handleLoadDeck() {
  */
 async function runImport(work) {
   importing = true;
+  refreshError = null;
   syncBusyControls();
   try {
     await work();
@@ -1224,10 +1260,14 @@ async function loadDeck() {
   }
 
   // The language changed while the cards were loading: they take the one chosen last (the
-  // cards already in the list are looked up again by that language change itself)
+  // cards already in the list are looked up again by that language change itself). If the card
+  // service fails for some, those keep the language they have and the import ends in an error.
+  let translationError = null;
   while (lang !== state.lang) {
     lang = state.lang;
-    swapInTranslations(newItems, await lookUpTranslations(newItems, lang, setProgress));
+    const { found, error } = await lookUpTranslations(newItems, lang, setProgress);
+    swapInTranslations(newItems, found);
+    translationError = error;
   }
 
   if (replaceList) {
@@ -1248,6 +1288,11 @@ async function loadDeck() {
     await Promise.all(newItems.map((item) => renderDeckItem(item)));
   }
 
+  const languageError = translationError ?? refreshError;
+  if (languageError) {
+    setStatus(t(state.lang, 'errorGeneric', { msg: languageError.message }), 'error');
+    return;
+  }
   const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
   const summary = t(state.lang, 'loadedSummary', {
     unique: state.deck.length,
@@ -1270,8 +1315,9 @@ async function loadDeck() {
 
 /**
  * Looks up the online data of items' cards (not Blank Tokens or custom cards) in lang.
- * @returns {Promise<Map<object, object>>} the card found for each item, by item: the API can
- *   answer one card for the cards of several items
+ * @returns {Promise<{ found: Map<object, object>, error: Error|null }>} found: the card found for
+ *   each item, by item (the API can answer one card for the cards of several items); error: why
+ *   the card service failed for some of them, or null
  */
 async function lookUpTranslations(items, lang, onProgress) {
   const online = items.filter((item) => !isMadeHere(item.cardJson));
@@ -1281,9 +1327,21 @@ async function lookUpTranslations(items, lang, onProgress) {
     qty: item.qty,
     artIndex: item.artIndex,
   }));
-  const { resolved } = await resolveDeckCards(idEntries, lang, onProgress);
+  const { resolved, failed } = await resolveDeckCards(idEntries, lang, onProgress);
   const itemOf = new Map(idEntries.map((entry, i) => [entry, online[i]]));
-  return new Map(resolved.map((r) => [itemOf.get(r.entry), r.cardJson]));
+  return {
+    found: new Map(resolved.map((r) => [itemOf.get(r.entry), r.cardJson])),
+    error: failed[0]?.error ?? null,
+  };
+}
+
+/**
+ * A language refresh that failed for some cards shows the loading error, or leaves it for the
+ * import running now to show when it ends.
+ */
+function reportLanguageError(err) {
+  if (importing) refreshError = err;
+  else setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
 }
 
 /**
@@ -1317,6 +1375,8 @@ async function handleLanguageChange(newLang) {
  */
 async function refreshDeckLanguage() {
   const revision = ++langRevision;
+  // A newer language change decides whether there is an error to report
+  refreshError = null;
   // Started during an import: the import's status line and progress bar stay its own
   const quiet = importing;
   const lang = state.lang;
@@ -1332,11 +1392,21 @@ async function refreshDeckLanguage() {
   const isCurrent = () => revision === langRevision;
   try {
     // Blank Tokens and custom cards have no online data; they re-render in the new language below
-    const found = await lookUpTranslations(state.deck, lang, quiet ? undefined : setProgress);
+    const { found, error } = await lookUpTranslations(
+      state.deck,
+      lang,
+      quiet ? undefined : setProgress
+    );
     if (!isCurrent()) return;
+    // Cards the service failed for keep the language they have
     swapInTranslations(state.deck, found);
     await rerenderAllCards();
-    if (!isCurrent() || quiet) return;
+    if (!isCurrent()) return;
+    if (error) {
+      reportLanguageError(error);
+      return;
+    }
+    if (quiet) return;
     const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
     setStatus(
       t(state.lang, 'loadedSummary', { unique: state.deck.length, copies: totalCopies }),
@@ -1344,9 +1414,7 @@ async function refreshDeckLanguage() {
     );
   } catch (err) {
     console.error(err);
-    if (isCurrent() && !quiet) {
-      setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
-    }
+    if (isCurrent()) reportLanguageError(err);
   } finally {
     if (isCurrent()) {
       refreshingRevision = 0;
@@ -1711,7 +1779,6 @@ function bindEvents() {
       setStatus(t(state.lang, 'exportPdfEmpty'), 'warn');
       return;
     }
-    dom.exportPdfBtn.disabled = true;
     // The PDF prints the deck as it is now and saves the settings as they are now, once its
     // download has started, unless a Save, a cut file or a reset started after it
     const snapshot = takeExportSnapshot();
@@ -1727,6 +1794,8 @@ function bindEvents() {
       watermark: view.watermark,
     };
     const photoUrls = [];
+    pdfExports++;
+    syncBusyControls();
     try {
       // A PDF started before the Token stats arrived waits for them, for 30 seconds at most
       const tokenStats = tokenStatsForExport();
@@ -1761,6 +1830,7 @@ function bindEvents() {
     } finally {
       // The PDF's own copies of the photos (see exportItems)
       for (const url of photoUrls) releaseObjectUrl(url);
+      pdfExports--;
       // Still unavailable if an import or a language refresh started meanwhile
       syncBusyControls();
     }
