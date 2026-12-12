@@ -18,7 +18,12 @@ import { initCardEditDialog, openCardEditDialog, refreshCardEditDialog, applyCar
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
-import { detectPythonBackend, exportDeckViaPythonServer, measureTextViaPythonServer } from './pdf_server.js';
+import {
+  detectPythonBackend,
+  exportDeckViaPythonServer,
+  measureTextViaPythonServer,
+  TextFitCheckError,
+} from './pdf_server.js';
 import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
 import { initTheme } from './theme.js';
 import { initSettings, nextSettingsOrder, readSettings, saveSettings } from './settings.js';
@@ -632,10 +637,11 @@ function exportItems(snapshot, urls) {
  * for it (see measureCardText), once for each edit key, box and layout: copies of a card share
  * their edits, so their choices. `extra` holds edits by key, laid over the cards' own, that are
  * not kept yet. A PDF made by the local server (viaServer) loses the lines the server's fonts lose:
- * they wrap slightly differently from the browser's. If the server cannot measure, the browser's
- * count stands.
+ * they wrap slightly differently from the browser's, so only the server's count stands for it.
  * @returns {Promise<{ key: string, tile: object, box: 'desc' | 'pendDesc', name: string,
  *   lost: number, lines: number, signature: string }[]>}
+ * @throws {TextFitCheckError} for a PDF made by the server, if the server or the browser cannot
+ *   measure every box (see measureTextViaPythonServer): the PDF is not made
  */
 async function unsettledTextFit(snapshot, viaServer, extra = new Map()) {
   const cards = await Promise.all(
@@ -643,8 +649,11 @@ async function unsettledTextFit(snapshot, viaServer, extra = new Map()) {
       const { key } = tile;
       const input = extra.has(key) ? { ...tile.input, edits: { ...tile.input.edits, ...extra.get(key) } } : tile.input;
       const { model } = await buildModel(input, snapshot.view);
-      // A card whose text cannot be measured is printed as it is rather than holding up the PDF
+      // A card whose text the browser cannot measure is printed as it is rather than holding up
+      // a PDF the browser makes. The server's PDF needs the browser's boxes too: they carry the
+      // layout that a Print without these lines is kept for
       const boxes = await measureCardText(model).catch((err) => {
+        if (viaServer) throw new TextFitCheckError('Unable to measure the card text', { cause: err });
         console.warn('[Fit] Unable to measure the card text:', err);
         return [];
       });
@@ -652,18 +661,16 @@ async function unsettledTextFit(snapshot, viaServer, extra = new Map()) {
     })
   );
   if (viaServer) {
-    try {
-      const measured = await measureTextViaPythonServer(cards.map((c) => c.model));
-      cards.forEach((card, i) => {
-        const server = Object.fromEntries(measured[i].map((b) => [b.key, b]));
-        card.boxes = card.boxes.map((b) => {
-          const { lost = b.lost, lines = b.lines } = server[b.key] ?? {};
-          return { ...b, lost, lines };
-        });
+    const measured = await measureTextViaPythonServer(
+      cards.map((c) => c.model),
+      cards.map((c) => c.boxes.map((b) => b.key))
+    );
+    cards.forEach((card, i) => {
+      card.boxes = card.boxes.map((b) => {
+        const { lost, lines } = measured[i].get(b.key);
+        return { ...b, lost, lines };
       });
-    } catch (err) {
-      console.warn('[Fit] The server could not measure the card text; using the browser\'s measure:', err);
-    }
+    });
   }
   const found = new Map();
   for (const { key, tile, model, boxes } of cards) {
@@ -727,6 +734,8 @@ function askTextFit(pending, again) {
  * about again next time.
  * viaServer: the PDF is made by the local server (see unsettledTextFit).
  * @returns {Promise<boolean>} whether the PDF goes ahead
+ * @throws {TextFitCheckError} if the text fit cannot be checked (see unsettledTextFit): no card
+ *   is changed, a Shrink to fit already chosen included
  */
 async function settleTextFit(snapshot, viaServer) {
   let pending = await unsettledTextFit(snapshot, viaServer);
@@ -1884,7 +1893,9 @@ function bindEvents() {
       saveSettings(snapshot.settings, order);
     } catch (err) {
       console.error(err);
-      setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
+      // Nothing is changed or saved: Export PDF, enabled again, checks again
+      if (err instanceof TextFitCheckError) setStatus(t(state.lang, 'fitCheckFailed'), 'error');
+      else setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
     } finally {
       // The PDF's own copies of the photos (see exportItems)
       for (const url of photoUrls) releaseObjectUrl(url);

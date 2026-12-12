@@ -47,20 +47,84 @@ function imageElementToDataUrl(img) {
   return canvas.toDataURL('image/png');
 }
 
+/** How long Export PDF waits for the server's text fit check (see measureTextViaPythonServer). */
+export const TEXT_MEASURE_WAIT_MS = 30000;
+
+/**
+ * The server could not check how the card text fits: it failed, answered with results that are
+ * not complete, or did not answer within TEXT_MEASURE_WAIT_MS. A PDF made by the server is not
+ * made without that check (the browser's fonts wrap slightly differently from the server's).
+ */
+export class TextFitCheckError extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.name = 'TextFitCheckError';
+  }
+}
+
+const isCount = (n) => Number.isInteger(n) && n >= 0;
+
+/**
+ * The results of /api/measure-text, if they hold one row for each box `expected` names, card by
+ * card, each with whole numbers of lines and of lost lines (no more lost than there are lines).
+ * @throws {TextFitCheckError} for anything else: a missing, extra, repeated or unknown box, a
+ *   missing or extra card, or a row that is not a count
+ */
+function checkedMeasureResults(data, expected) {
+  const fail = (why) => {
+    throw new TextFitCheckError(`Server text measure answer is not complete: ${why}`);
+  };
+  const results = data?.results;
+  if (!Array.isArray(results)) fail('no results');
+  if (results.length !== expected.length) fail(`${results.length} cards for ${expected.length}`);
+  return results.map((rows, i) => {
+    if (!Array.isArray(rows)) fail(`card ${i} has no boxes`);
+    const want = new Set(expected[i]);
+    const byKey = new Map();
+    for (const row of rows) {
+      const key = row?.key;
+      if (typeof key !== 'string' || !want.has(key)) fail(`card ${i} has an unknown box ${JSON.stringify(key)}`);
+      if (byKey.has(key)) fail(`card ${i} has box ${key} twice`);
+      if (!isCount(row.lines) || !isCount(row.lost) || row.lost > row.lines) {
+        fail(`card ${i} box ${key} has lines ${JSON.stringify(row.lines)}, lost ${JSON.stringify(row.lost)}`);
+      }
+      byKey.set(key, row);
+    }
+    for (const key of want) if (!byKey.has(key)) fail(`card ${i} has no box ${key}`);
+    return byKey;
+  });
+}
+
 /**
  * How the local server prints the text boxes of each model (see measure_card_text in
- * server/renderer.py): its fonts wrap slightly differently from the browser's.
+ * server/renderer.py): its fonts wrap slightly differently from the browser's. Waits
+ * TEXT_MEASURE_WAIT_MS at most, for the answer and for all of its body; a later answer is dropped.
  * @param {object[]} models CardRenderModels
- * @returns {Promise<{ key: string, size: number, tight: boolean, lines: number, lost: number }[][]>}
+ * @param {string[][]} expected the keys of the boxes of each model (see measureCardText)
+ * @returns {Promise<Map<string, { key: string, size: number, tight: boolean, lines: number,
+ *   lost: number }>[]>} each model's boxes by key
+ * @throws {TextFitCheckError} if the server fails, does not answer in time or answers with
+ *   results that are not complete (see checkedMeasureResults)
  */
-export async function measureTextViaPythonServer(models) {
-  const resp = await fetch('/api/measure-text', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ models }),
-  });
-  if (!resp.ok) throw new Error(`Server text measure error (${resp.status})`);
-  return (await resp.json()).results;
+export async function measureTextViaPythonServer(models, expected) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TEXT_MEASURE_WAIT_MS);
+  try {
+    const resp = await fetch('/api/measure-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ models }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) throw new TextFitCheckError(`Server text measure error (${resp.status})`);
+    return checkedMeasureResults(await resp.json(), expected);
+  } catch (err) {
+    if (err instanceof TextFitCheckError) throw err;
+    const why = controller.signal.aborted ? `no answer in ${TEXT_MEASURE_WAIT_MS / 1000} s` : err.message;
+    throw new TextFitCheckError(`Server text measure failed: ${why}`, { cause: err });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function exportDeckViaPythonServer(deckItems, options) {
