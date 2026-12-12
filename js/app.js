@@ -13,7 +13,7 @@ import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, needsTokenStats, refetchTokenStats } from './tokens.js';
 import { preloadCoreAssets, initAdaptiveFavicon } from './assets.js';
-import { renderCard } from './renderer.js';
+import { prepareCard } from './renderer.js';
 import { initCardEditDialog, openCardEditDialog, applyCardEdits, applyCardText, editKeyOf } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
@@ -21,7 +21,7 @@ import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
 import { detectPythonBackend, exportDeckViaPythonServer } from './pdf_server.js';
 import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
 import { initTheme } from './theme.js';
-import { initSettings, readSettings, saveSettings } from './settings.js';
+import { initSettings, nextSettingsOrder, readSettings, saveSettings } from './settings.js';
 
 const state = {
   lang: 'en',
@@ -241,42 +241,107 @@ function syncCardErrataButton(item) {
 }
 
 /**
- * Rebuilds CardRenderModel for an item (preserving customArtUrl if set) and re-renders its canvas.
+ * What a deck item's card is drawn from, apart from the sidebar (see cardView): its card,
+ * artwork, photo, errata choice and edits, as they are now.
  */
-async function renderDeckItem(item) {
-  const effectiveErrata = item.useEdisonErrata ?? state.useEdisonErrata;
-  syncCardErrataButton(item);
-  const model = isBlankToken(item.cardJson)
-    ? await mapBlankTokenToRenderModel(item.cardJson, state.lang, state.useMagicWording)
-    : isCustomCard(item.cardJson)
+function tileInput(item) {
+  return {
+    cardJson: item.cardJson,
+    artIndex: item.artIndex,
+    useEdisonErrata: item.useEdisonErrata,
+    customArtUrl: item.customArtUrl,
+    edits: state.textOverrides.get(editKeyOf(item)),
+  };
+}
+
+/**
+ * The sidebar settings every card is drawn with, as they are now. A copy: later changes do not
+ * reach it.
+ */
+function cardView() {
+  return {
+    lang: state.lang,
+    useEdisonErrata: state.useEdisonErrata,
+    useMagicWording: state.useMagicWording,
+    showNormal: state.showNormal,
+    cardText: { ...state.cardText },
+    watermark: { ...state.watermark },
+  };
+}
+
+/**
+ * Builds the CardRenderModel of a card (see tileInput) with the sidebar settings of view (see
+ * cardView), its photo (customArtUrl) in place of its artwork.
+ * @returns {Promise<{ base: object, model: object }>} base is the generated model, before the
+ *   user's edits and the edition, set code and passcode choices
+ */
+async function buildModel(input, view) {
+  const effectiveErrata = input.useEdisonErrata ?? view.useEdisonErrata;
+  const model = isBlankToken(input.cardJson)
+    ? await mapBlankTokenToRenderModel(input.cardJson, view.lang, view.useMagicWording)
+    : isCustomCard(input.cardJson)
       ? await mapCustomCardToRenderModel(
-          item.cardJson,
-          state.lang,
-          state.useMagicWording,
-          state.showNormal,
-          item.artIndex
+          input.cardJson,
+          view.lang,
+          view.useMagicWording,
+          view.showNormal,
+          input.artIndex
         )
       : mapYgoProToRenderModel(
-          item.cardJson,
-          state.lang,
-          item.artIndex,
+          input.cardJson,
+          view.lang,
+          input.artIndex,
           effectiveErrata,
-          state.useMagicWording,
-          state.showNormal
+          view.useMagicWording,
+          view.showNormal
         );
-  if (item.customArtUrl) {
-    model.artworkUrl = item.customArtUrl;
+  if (input.customArtUrl) {
+    model.artworkUrl = input.customArtUrl;
     model.artworkFallbackUrl = '';
   }
+  const base = { ...model };
+  applyCardEdits(model, input.edits, view.lang);
+  applyCardText(model, view.cardText, input.edits);
+  return { base, model };
+}
+
+// What a tile shows once a model is drawn on it with a watermark (see item.painted)
+function paintKey(model, watermark) {
+  return JSON.stringify([model, watermark]);
+}
+
+/**
+ * Rebuilds CardRenderModel for an item (preserving customArtUrl if set) and re-renders its canvas.
+ * item.drawing settles when this draw has ended, however it ended (see drawsInProgress).
+ */
+function renderDeckItem(item) {
+  const drawing = drawDeckItem(item);
+  item.drawing = drawing.catch(() => {});
+  return drawing;
+}
+
+/**
+ * Only the draw of a tile started last sets its model and paints it: an earlier one that ends
+ * later leaves the tile alone, and so does any draw once the tile has left the deck. The tile shows
+ * its last card, whole, until the new one is drawn in one go. item.painted records what it shows.
+ */
+async function drawDeckItem(item) {
+  const draw = (item.draws ?? 0) + 1;
+  item.draws = draw;
+  const isLatest = () => draw === item.draws;
+  syncCardErrataButton(item);
+  const view = cardView();
+  const { base, model } = await buildModel(tileInput(item), view);
+  if (!isLatest()) return;
   // Keep the generated model so the edit dialog can diff against it and restore it
-  item.baseModel = { ...model };
-  const edits = state.textOverrides.get(editKeyOf(item));
-  applyCardEdits(model, edits, state.lang);
-  applyCardText(model, state.cardText, edits);
+  item.baseModel = base;
   item.model = model;
   syncCardActionButtons(item);
   if (item.canvas) {
-    await renderCard(item.canvas, model, state.watermark);
+    const paint = await prepareCard(model, view.watermark);
+    if (!isLatest() || !state.deck.includes(item)) return;
+    paint(item.canvas);
+    item.painted = paintKey(model, view.watermark);
   }
   refreshPrintPreview();
 }
@@ -310,17 +375,123 @@ function rerenderAllCards() {
   return pendingRerender;
 }
 
+// Typing in a sidebar text field redraws the deck once the typing pauses
+let typedRedraw = null;
+function redrawAfterTyping() {
+  clearTimeout(typedRedraw);
+  typedRedraw = setTimeout(() => {
+    typedRedraw = null;
+    return rerenderAllCards();
+  }, 200);
+}
+
+// Starts a redraw that typing has scheduled now, without waiting for the pause
+function flushTypedRedraw() {
+  if (typedRedraw === null) return;
+  clearTimeout(typedRedraw);
+  typedRedraw = null;
+  rerenderAllCards();
+}
+
 // Tokens loaded before ./token_stats.json arrived were drawn without their stats. Once it has
 // loaded, the ones it fills are drawn again; if it is missing they keep what they have.
 let tokenStatsSettled = null;
+// Whether that has happened (see tokenStatsForExport)
+let tokenStatsDone = false;
 function whenTokenStatsSettled() {
   tokenStatsSettled ??= initTokenStats()
     .then(() => {
       const missing = state.deck.filter((item) => needsTokenStats(item.cardJson));
       return Promise.all(missing.map((item) => renderDeckItem(item)));
     })
-    .catch((err) => console.warn('[Tokens] Unable to redraw Tokens:', err));
+    .catch((err) => console.warn('[Tokens] Unable to redraw Tokens:', err))
+    .then(() => {
+      tokenStatsDone = true;
+    });
   return tokenStatsSettled;
+}
+
+// How long Export PDF waits at most for ./token_stats.json before it prints the Tokens as they are
+const TOKEN_STATS_WAIT_MS = 30000;
+
+/**
+ * Settles once the Token stats have arrived and the Tokens they fill are drawn again (see
+ * whenTokenStatsSettled), or after TOKEN_STATS_WAIT_MS, whichever is first. Stats that arrive
+ * later still draw the Tokens on screen again. While it waits the status line says so, and then
+ * shows what it showed before, unless something else has been written there meanwhile.
+ */
+async function tokenStatsForExport() {
+  const settled = whenTokenStatsSettled();
+  if (tokenStatsDone) return;
+  const { textContent: before, className } = dom.statusMessage;
+  const waiting = t(state.lang, 'exportWaitingTokenStats');
+  setStatus(waiting, 'info');
+  let timer = null;
+  const limit = new Promise((resolve) => {
+    timer = setTimeout(resolve, TOKEN_STATS_WAIT_MS);
+  });
+  try {
+    await Promise.race([settled, limit]);
+  } finally {
+    clearTimeout(timer);
+    if (dom.statusMessage.textContent === waiting) {
+      dom.statusMessage.textContent = before;
+      dom.statusMessage.className = className;
+    }
+  }
+}
+
+/**
+ * Everything Export PDF prints and the settings it saves, as they are when it is clicked: the
+ * settings, the sidebar's card settings, the print options, the back, and each tile with its
+ * quantity, card, edits and photo. Changes made while the PDF is being made are not in it. A photo
+ * is read at once, so a photo replaced or removed since is still printed.
+ */
+function takeExportSnapshot() {
+  return {
+    settings: readSettings(),
+    view: cardView(),
+    pdf: { ...state.pdf },
+    back: { ...state.back },
+    tiles: state.deck.map((item) => {
+      const photo = readPhoto(item);
+      // Waited for when the cards are made (see exportItems): unread if the export ends first
+      photo.catch(() => {});
+      return { item, qty: item.qty, input: tileInput(item), photo };
+    }),
+  };
+}
+
+/**
+ * The cards of a snapshot (see takeExportSnapshot) as the exporters take them: each card's model
+ * and quantity, and tileCanvas, which gives the tile while it shows that very card drawn in full
+ * (else null: the card is drawn on its own). A photo is printed from its copy, through an object
+ * URL added to urls, which the caller releases.
+ */
+function exportItems(snapshot, urls) {
+  return Promise.all(
+    snapshot.tiles.map(async ({ item, qty, input, photo }) => {
+      const { model } = await buildModel(input, snapshot.view);
+      const shown = paintKey(model, snapshot.view.watermark);
+      const copy = await photo;
+      let printed = model;
+      if (copy) {
+        const url = URL.createObjectURL(copy);
+        urls.push(url);
+        printed = { ...model, artworkUrl: url };
+      }
+      return { model: printed, qty, tileCanvas: () => (item.painted === shown ? item.canvas : null) };
+    })
+  );
+}
+
+/**
+ * Settles once the tile draws running now have ended, a redraw asked for in this task included,
+ * so a tile that shows the card a PDF prints can be printed as it is.
+ */
+async function drawsInProgress(tiles) {
+  await pendingRerender?.catch(() => {});
+  await Promise.all(tiles.map(({ item }) => item.drawing));
 }
 
 /**
@@ -510,6 +681,8 @@ function createCardElement(item) {
   const canvas = document.createElement('canvas');
   canvas.className = 'proxy-canvas';
   item.canvas = canvas;
+  // A new tile shows nothing yet (a replaced list draws the cards it keeps again)
+  item.painted = null;
   canvasWrap.appendChild(canvas);
 
   const controls = document.createElement('div');
@@ -1186,11 +1359,9 @@ function bindEvents() {
     state.watermark.mode = e.target.value;
     await rerenderAllCards();
   });
-  let watermarkDebounce = null;
   dom.watermarkText.addEventListener('input', (e) => {
     state.watermark.text = e.target.value;
-    clearTimeout(watermarkDebounce);
-    watermarkDebounce = setTimeout(() => rerenderAllCards(), 200);
+    redrawAfterTyping();
   });
   dom.watermarkEffectLogo.addEventListener('change', async (e) => {
     state.watermark.effectLogo = e.target.checked;
@@ -1200,7 +1371,6 @@ function bindEvents() {
   for (const name of ['edition', 'setCode', 'passcode']) {
     const choice = dom[`${name}Choice`];
     const custom = dom[`${name}Custom`];
-    let debounce = null;
     choice.addEventListener('change', async () => {
       state.cardText[`${name}Choice`] = choice.value;
       custom.hidden = choice.value !== 'custom';
@@ -1208,8 +1378,7 @@ function bindEvents() {
     });
     custom.addEventListener('input', () => {
       state.cardText[`${name}Custom`] = custom.value;
-      clearTimeout(debounce);
-      debounce = setTimeout(() => rerenderAllCards(), 200);
+      redrawAfterTyping();
     });
   }
 
@@ -1288,45 +1457,48 @@ function bindEvents() {
       return;
     }
     dom.exportPdfBtn.disabled = true;
-    // The settings as they are now, saved once the download has started
-    const settings = readSettings();
+    // The PDF prints the deck as it is now and saves the settings as they are now, once its
+    // download has started, unless a Save, a cut file or a reset started after it
+    const snapshot = takeExportSnapshot();
+    const order = nextSettingsOrder();
+    const viaServer = state.hasPythonBackend;
+    // Tiles still waiting for the typing to pause are drawn now, with what the PDF prints
+    flushTypedRedraw();
+    const { view, pdf, back, tiles } = snapshot;
     const pdfOptions = {
-      format: state.pdf.format,
-      scale: state.pdf.scale,
-      gap: state.pdf.gap,
-      safetyMargin: state.pdf.safetyMargin,
-      cutBorder: state.pdf.cutBorder,
-      cropMarks: state.pdf.cropMarks,
-      bleed: state.pdf.bleed,
-      registrationMarks: state.pdf.registrationMarks,
-      backMode: state.back.mode,
-      customBackImage: state.back.customImage,
-      watermark: state.watermark,
+      ...pdf,
+      backMode: back.mode,
+      customBackImage: back.customImage,
+      watermark: view.watermark,
     };
+    const photoUrls = [];
     try {
-      // A PDF started before the Token stats arrived waits for them
-      await whenTokenStatsSettled();
-      if (state.hasPythonBackend) {
-        const { cols, rows } = computeLayout(state.pdf);
+      // A PDF started before the Token stats arrived waits for them, for 30 seconds at most
+      await tokenStatsForExport();
+      const items = await exportItems(snapshot, photoUrls);
+      if (viaServer) {
+        const { cols, rows } = computeLayout(pdf);
         setStatus(
           t(state.lang, 'exportingPdf', {
             page: 1,
-            total: Math.max(1, Math.ceil(state.deck.reduce((s, d) => s + d.qty, 0) / (cols * rows))),
+            total: Math.max(1, Math.ceil(items.reduce((s, d) => s + d.qty, 0) / (cols * rows))),
           }),
           'info'
         );
-        await exportDeckViaPythonServer(state.deck, pdfOptions);
+        await exportDeckViaPythonServer(items, pdfOptions);
       } else {
-        await exportDeckToPdf(state.deck, pdfOptions, (page, total) => {
+        await drawsInProgress(tiles);
+        await exportDeckToPdf(items, pdfOptions, (page, total) => {
           setStatus(t(state.lang, 'exportingPdf', { page, total }), 'info');
         });
       }
       setStatus(t(state.lang, 'exportPdfDone'), 'success');
-      saveSettings(settings);
+      saveSettings(snapshot.settings, order);
     } catch (err) {
       console.error(err);
       setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
     } finally {
+      for (const url of photoUrls) URL.revokeObjectURL(url);
       // Still unavailable if an import or a language refresh started meanwhile
       syncBusyControls();
     }

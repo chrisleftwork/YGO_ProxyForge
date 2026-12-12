@@ -195,7 +195,9 @@ export function registrationMarkRects(width, height) {
 
 /**
  * Generates and downloads the proxy PDF.
- * @param {Array<{ model: object, qty: number, canvas?: HTMLCanvasElement }>} deckItems
+ * @param {Array<{ model: object, qty: number, tileCanvas?: () => (HTMLCanvasElement | null) }>} deckItems
+ *   tileCanvas gives a canvas that shows the card of model drawn in full, or null when none does:
+ *   the card is then drawn from model
  * @param {object} options
  * @param {(page: number, totalPages: number) => void} [onProgress]
  */
@@ -238,7 +240,8 @@ export async function exportDeckToPdf(deckItems, options, onProgress) {
 
   for (let i = 0; i < deckItems.length; i++) {
     const item = deckItems[i];
-    let sourceCanvas = item.canvas;
+    // Asked for right before it is read: a tile can be drawn again while other cards are drawn
+    let sourceCanvas = item.tileCanvas?.() ?? null;
     if (!sourceCanvas || sourceCanvas.width !== CARD_WIDTH) {
       await renderCard(offscreenCanvas, item.model, watermark);
       sourceCanvas = offscreenCanvas;
