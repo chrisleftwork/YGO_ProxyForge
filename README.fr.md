@@ -82,5 +82,5 @@ Pour les grands decks (**plus de 54 cartes**), la génération PDF dans le navig
 
 ## ⚖️ Mentions Légales & Fair Use
 
-Projet fan-made non officiel destiné exclusivement au **playtest amical et hors tournoi** (`PROXY - NOT FOR TOURNAMENT USE`). Non affilié à Konami Digital Entertainment, Studio Dice, Shueisha ou Kazuki Takahashi. Données et illustrations issues de l'[API publique YGOPRODeck](https://ygoprodeck.com/api-guide/). Code source original sous [licence MIT](./LICENSE).
+Projet fan-made non officiel destiné exclusivement au **playtest amical et hors tournoi** (`PROXY - NOT FOR TOURNAMENT USE`). Non affilié à Konami Digital Entertainment, Studio Dice, Shueisha ou Kazuki Takahashi. Données et illustrations issues de l'[API publique YGOPRODeck](https://ygoprodeck.com/api-guide/). L'application et ses téléchargements incluent deux petites tables tirées du texte des cartes : `token_stats.json` (Attribut, Niveau, ATK et DEF de 102 Jetons, lus dans le texte des cartes de YGOPRODeck par `tools/gen_token_stats.py`) et `edison_errata.json` (le texte anglais d'avant errata de 90 cartes). Les dos de cartes officiels TCG, OCG et coréen viennent de [Yugipedia](https://yugipedia.com) ; les dos Master Duel, hiéroglyphes et anime viennent du projet [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy). Code source original sous [licence MIT](./LICENSE).
 
