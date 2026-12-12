@@ -2,8 +2,11 @@
 
 Writes one 421x614 quality-100 lossy WebP per arrow pattern into
     assets/frames/link frames/link-<rating>/Card-link-<codes>.webp
+or, with --lossless, one 813x1185 lossless WebP per pattern into
+    assets/lossless frames/link frames/link-<rating>/Card-link-<codes>.webp
 where <codes> lists the lit arrows in the fixed order TL, T, TR, L, R, BL, B, BR
-joined by "-" (e.g. link-3/Card-link-TL-T-BR.webp). 255 files in total.
+joined by "-" (e.g. link-3/Card-link-TL-T-BR.webp). 255 files per set. Each
+mode writes only its own set; -o sends either one to another folder.
 
 Source: the designer's Link SVG with all 8 arrows lit (Card.svg, 813x1185,
 layers named "Top Left Arrow" ... "Bottom Right Arrow", "ATK_3" and
@@ -19,6 +22,7 @@ Setup (separate from the app's requirements.txt):
 Usage:
     .venv-tools/bin/python tools/gen_link_frames.py path/to/Card.svg            # all ratings
     .venv-tools/bin/python tools/gen_link_frames.py path/to/Card.svg -r 3 -r 4  # some ratings
+    .venv-tools/bin/python tools/gen_link_frames.py path/to/Card.svg --lossless # lossless set
 """
 import argparse
 import glob
@@ -36,6 +40,7 @@ from PIL import Image
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUT = os.path.join(REPO, 'assets', 'frames', 'link frames')
+DEFAULT_LOSSLESS_OUT = os.path.join(REPO, 'assets', 'lossless frames', 'link frames')
 FONT_GLOB = os.path.join(REPO, 'assets', 'fonts', 'Link-Scale-*.otf')
 
 OUT_SIZE = (421, 614)   # same as the other frames in assets/frames
@@ -115,11 +120,15 @@ def main():
     ap.add_argument('svg', help='Link source SVG with all 8 arrows lit (Card.svg)')
     ap.add_argument('-r', '--rating', type=int, action='append', choices=range(1, 9),
                     help='Link rating to build (repeatable); default all 1-8')
-    ap.add_argument('-o', '--out', default=DEFAULT_OUT, help='output folder (default: %(default)s)')
+    ap.add_argument('-o', '--out', default=None,
+                    help='output folder (default: %s, or %s with --lossless)' % (
+                        os.path.relpath(DEFAULT_OUT, REPO), os.path.relpath(DEFAULT_LOSSLESS_OUT, REPO)))
     ap.add_argument('--font', default=None, help='Link digit font (default: assets/fonts/Link-Scale-*.otf)')
     ap.add_argument('--lossless', action='store_true',
                     help='lossless WebP at the full 813x1185 source size (default: lossy q100 at 421x614)')
     args = ap.parse_args()
+    # Pick the default after parsing so --lossless never lands on the runtime set.
+    out = args.out if args.out is not None else (DEFAULT_LOSSLESS_OUT if args.lossless else DEFAULT_OUT)
 
     font = args.font or (sorted(glob.glob(FONT_GLOB)) or [None])[0]
     if not font:
@@ -129,7 +138,7 @@ def main():
 
     total = 0
     for rating in sorted(set(args.rating or range(1, 9))):
-        out_dir = os.path.join(args.out, 'link-%d' % rating)
+        out_dir = os.path.join(out, 'link-%d' % rating)
         os.makedirs(out_dir, exist_ok=True)
         combos = list(itertools.combinations([c for c, _ in ARROWS], rating))
         for combo in combos:
@@ -137,7 +146,7 @@ def main():
                  os.path.join(out_dir, file_name(combo)), lossless=args.lossless)
         print('link-%d: %d files' % (rating, len(combos)))
         total += len(combos)
-    print('total: %d files -> %s' % (total, args.out))
+    print('total: %d files -> %s' % (total, out))
 
 
 if __name__ == '__main__':

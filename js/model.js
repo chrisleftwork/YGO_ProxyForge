@@ -12,6 +12,7 @@ import {
 import { buildCorsSafeImageUrls } from './api.js';
 import { assignSetCode } from './catalog.js';
 import { getEdisonErrataOverride } from './errata.js';
+import { withTokenStats } from './tokens.js';
 
 // Egyptian God cards with their own frames, by passcode
 const GOD_FRAMES = {
@@ -119,14 +120,23 @@ function resolveSpellTrapIcon(cardJson) {
 
 /**
  * Builds the localized monster type line, e.g. "[Drago / Effetto]" or "[Guerriero / Synchro / Tuner / Effetto]".
+ * Printed cards list Normal ("[Dragon / Normal]"), but by default the line leaves it off, since the
+ * frame already shows it ("[Dragon]", "[Dragon / Pendulum]"); `showNormal` puts it back.
  */
-function buildMonsterTypeLine(cardJson, lang) {
+function buildMonsterTypeLine(cardJson, lang, showNormal) {
   const parts = [];
   if (cardJson.race) {
     parts.push(translateRace(cardJson.race, lang));
   }
 
   const rawType = (cardJson.type || '').toLowerCase();
+  // YGOPRODeck's `typeline` lists the words the card prints. Its `type` leaves Effect out for
+  // Extra Deck and ability monsters ("XYZ Monster", "Toon Monster", effect or not), so it only
+  // stands in for card data without a `typeline` (Tokens, blank Tokens, custom cards).
+  const typeWords = Array.isArray(cardJson.typeline)
+    ? cardJson.typeline.map((word) => String(word).toLowerCase())
+    : null;
+  const hasWord = (word) => (typeWords ? typeWords.includes(word) : rawType.includes(word));
   const subtypeOrder = [
     'Fusion',
     'Ritual',
@@ -145,13 +155,14 @@ function buildMonsterTypeLine(cardJson, lang) {
   ];
 
   for (const sub of subtypeOrder) {
-    if (rawType.includes(sub.toLowerCase())) {
+    if (sub === 'Normal' && !showNormal) continue;
+    if (hasWord(sub.toLowerCase())) {
       parts.push(translateSubtype(sub, lang));
     }
   }
 
-  // Fallback if neither Normal nor Effect matched (e.g. Token)
-  if (parts.length === 1 && !rawType.includes('normal') && !rawType.includes('effect')) {
+  // Tokens name neither Normal nor Effect but print as Normal monsters
+  if (showNormal && parts.length === 1 && !rawType.includes('normal') && !rawType.includes('effect')) {
     parts.push(translateSubtype('Normal', lang));
   }
 
@@ -173,9 +184,22 @@ function formatStat(val) {
  * @param {string} lang
  * @param {number} [artIndex=0]
  * @param {boolean} [useEdisonErrata=true]
+ * @param {boolean} [useMagicWording=false] English Spell cards say "Magic" (older card wording)
+ * @param {boolean} [showNormal=false] Normal monsters say "Normal" on their type line
  * @returns {object} CardRenderModel
  */
-export function mapYgoProToRenderModel(cardJson, lang, artIndex = 0, useEdisonErrata = true) {
+export function mapYgoProToRenderModel(
+  cardJson,
+  lang,
+  artIndex = 0,
+  useEdisonErrata = true,
+  useMagicWording = false,
+  showNormal = false
+) {
+  // Tokens come from the API without Attribute/Level/ATK/DEF; fill them from token_stats.json
+  cardJson = withTokenStats(cardJson);
+  // "Magic" wording only changes English text; other languages already use their own word for Magic
+  const magicWording = useMagicWording && lang === 'en';
   const frameType = resolveFrameType(cardJson);
   const cardCategory =
     frameType === 'spell' || frameType === 'trap' || frameType === 'skill' ? frameType : 'monster';
@@ -200,13 +224,16 @@ export function mapYgoProToRenderModel(cardJson, lang, artIndex = 0, useEdisonEr
 
   let typeLine;
   if (cardCategory === 'monster') {
-    typeLine = buildMonsterTypeLine(cardJson, lang);
+    typeLine = buildMonsterTypeLine(cardJson, lang, showNormal);
   } else if (cardCategory === 'skill') {
     // Skill cards: "[Character / Skill]"; the API keeps the character name in `race`
     const character = cardJson.race ? `${cardJson.race} / ` : '';
     typeLine = `[${character}${translateSubtype('Skill', lang)}]`;
   } else {
-    typeLine = `[${getSpellTrapHeader(cardCategory, lang)}]`;
+    typeLine =
+      magicWording && cardCategory === 'spell'
+        ? '[Magic Card]'
+        : `[${getSpellTrapHeader(cardCategory, lang)}]`;
   }
 
   const spellTrapIcon =
@@ -236,7 +263,8 @@ export function mapYgoProToRenderModel(cardJson, lang, artIndex = 0, useEdisonEr
     cardCategory,
     frameType,
     attribute,
-    attributeLabel: translateAttribute(attribute, lang),
+    attributeLabel:
+      magicWording && attribute === 'SPELL' ? 'MAGIC' : translateAttribute(attribute, lang),
     // Level, or Rank for Xyz monsters (YGOPRODeck keeps Rank in `level`); Link monsters have none
     level: cardCategory === 'monster' && !isLink ? (cardJson.level ?? null) : null,
     levelStyle: isXyz ? 'rank' : 'level',

@@ -12,6 +12,7 @@ import {
   loadArtworkImage,
   ensureFontsLoaded,
   isFontLoaded,
+  LINK_ARROW_ORDER,
 } from './assets.js';
 
 export const CARD_WIDTH = 813;
@@ -34,9 +35,9 @@ export const LAYOUT_CONFIG = {
   // Pendulum frames: wider, shorter artwork window (inner window 55,212 702x525)
   pendulumArtwork: {
     x: 48,
-    y: 206,
+    y: 210, // top matched to real Pendulum scans
     width: 717,
-    height: 537,
+    height: 533,
   },
   title: {
     x: 60,
@@ -48,14 +49,15 @@ export const LAYOUT_CONFIG = {
     nativeSmallCaps: true,
     fontFamily: '"YGOTitle", Georgia, serif',
   },
+  // Matched to real card scans: the label sits inside the top of the orb (mirrors ATTR_* in server/renderer.py)
   attribute: {
-    x: 684,
-    y: 58,
-    size: 72,
-    labelOffsetY: 5,
+    x: 680,
+    y: 53,
+    size: 77,
+    labelOffsetY: 14,
     labelMaxWidth: 80,
-    labelFontSize: 11,
-    labelFontFamily: '"YGOSmallCapsBold", sans-serif',
+    labelFontSize: 12,
+    labelFontFamily: '"YGOAttribute", "YGOSmallCapsBold", serif',
   },
   level: {
     rightX: 730,
@@ -84,18 +86,25 @@ export const LAYOUT_CONFIG = {
     effectBoxY: 899,
     monsterMaxHeight: 160,
   },
+  // "[ Spell Card (icon) ]" matched to reference cards (mirrors _ST_HEADER in server/renderer.py)
   spellTrapHeader: {
-    rightX: 734,
+    rightX: 733, // right edge of "]"
     y: 184,
-    fontSize: 32,
+    fontSize: 40,
     smallCapsRatio: 0.785,
-    stretchX: 1.0,
     nativeSmallCaps: true,
     fontWeight: '',
     fontFamily: '"YGOSmallCapsBold", Georgia, serif',
-    iconSize: 36,
-    iconGap: 7,
-    closingGap: 2,
+    tracking: 1, // extra space between letters
+    wordGap: 16, // extra space between words, on top of tracking
+    bracketGap: 8, // space inside "[" and, without an icon, before "]"
+    iconSize: 42,
+    iconGap: 6, // header text to icon
+    closingGap: 3, // icon to "]"
+    iconY: 151,
+    // Leftmost x of "[": as far from the card's left edge as "]" is from its right edge. Longer
+    // header words are narrowed to fit
+    leftX: 80,
   },
   effectBox: {
     x: 62,
@@ -115,6 +124,9 @@ export const LAYOUT_CONFIG = {
     maxFontSize: 25,
     minFontSize: 13,
     lineHeightRatio: 1.15,
+    // Line spacing of a box whose text does not fit at its smallest size and whose card asks to
+    // shrink it to fit (model.descShrink / model.pendDescShrink): the letters stay that size
+    tightLineHeightRatio: 1.0,
   },
   stats: {
     // Positioned directly after the pre-printed "ATK/" and "DEF/" labels on the template
@@ -129,15 +141,60 @@ export const LAYOUT_CONFIG = {
     x: 44,
     y: 1150,
     fontSize: 23,
-    fontFamily: '"YGOEdition", Georgia, serif',
+    maxWidth: 240,
+    // Pendulum frames: the edition follows it on the bottom row
+    pendulumMaxWidth: 150,
+    // Space after it, and after a Pendulum edition, on the bottom row
+    gap: 24,
+    fontFamily: '"YGOSmallPrint", Georgia, serif',
   },
   setCode: {
     rightX: 728,
-    // Link frames: end the set code left of the bottom-right Link Arrow
+    maxWidth: 300,
+    // Link frames: between the bottom and bottom-right Link Arrows
     linkRightX: 664,
+    linkMaxWidth: 209,
     y: 872,
+    // Pendulum frames have no gap under the artwork: in the text box, on the ATK line
+    pendulumX: 66,
+    pendulumY: 1106,
+    fontSize: 22,
+    fontFamily: '"YGOSmallPrint", Georgia, serif',
+  },
+  // "1st Edition", "LIMITED EDITION"...: under the left edge of the artwork, on the set code's
+  // baseline (Pendulum frames: on the bottom row after the passcode)
+  edition: {
+    x: 85,
+    maxWidth: 300,
+    // Link frames: between the bottom-left and bottom Link Arrows
+    linkX: 150,
+    linkMaxWidth: 205,
+    pendulumMaxWidth: 240,
     fontSize: 22,
     fontFamily: '"YGOEdition", Georgia, serif',
+    // "SPEED DUEL" and "DUEL TERMINAL": Copperplate, whose capitals are short for their size
+    wideFontSize: 29,
+    wideFontFamily: '"YGOEditionWide", Georgia, serif',
+    // The "st" of "1st Edition", smaller and raised (matched to real card scans)
+    ordinalFontSize: 16,
+    ordinalRise: 6,
+    // Real cards print the standard texts wider than their fonts draw them: each is stretched
+    // horizontally to the width it prints at (measured on scans of SBCB-EN001, SBCB-EN087 and
+    // EXVC-ENSP1). Other texts print as the font draws them
+    stretchX: {
+      '1st Edition': 1.08,
+      'LIMITED EDITION': 1.11,
+      'SPEED DUEL': 1.29,
+      'DUEL TERMINAL': 1.29,
+    },
+  },
+  // Box around the Link Rating digit printed on Link frames ("LINK-N", bottom right). Every Link
+  // frame is identical there apart from the digit (mirrors _LINK_RATING_BOX in server/renderer.py)
+  linkRating: {
+    x: 710,
+    y: 1074,
+    width: 46,
+    height: 42,
   },
   effectBoxWatermark: {
     centerX: 406.5,
@@ -149,7 +206,8 @@ export const LAYOUT_CONFIG = {
     bottomRightX: 772,
     bottomY: 1150,
     bottomFontSize: 19,
-    bottomFontFamily: '"YGOEdition", Georgia, serif',
+    bottomMaxWidth: 460,
+    bottomFontFamily: '"YGOSmallPrint", Georgia, serif',
     diagonalCenterX: 406.5,
     diagonalCenterY: 525,
     diagonalAngleDeg: -35,
@@ -160,7 +218,8 @@ export const LAYOUT_CONFIG = {
 
 /**
  * Text colors per frame. Frames not listed use dark text everywhere.
- * title: card name; passcode: bottom-left passcode and bottom watermark; setCode: set code.
+ * title: card name; passcode: the bottom row (passcode, Pendulum edition, bottom watermark);
+ * setCode: set code and the edition under the artwork.
  */
 const LIGHT_TEXT = { title: '#ffffff', passcode: '#f0f0f0', setCode: '#f0f0f0' };
 const FRAME_STYLES = {
@@ -178,36 +237,6 @@ const DEFAULT_STYLE = { title: '#111111', passcode: '#111111', setCode: '#111111
 export function getFrameStyle(frameType) {
   return FRAME_STYLES[frameType] || DEFAULT_STYLE;
 }
-
-const TITLE_STOPWORDS = new Set([
-  // Italian articles, prepositions & conjunctions
-  'il', 'lo', 'la', 'i', 'gli', 'le',
-  'un', 'uno', 'una',
-  'di', 'a', 'da', 'in', 'con', 'su', 'per', 'tra', 'fra',
-  'del', 'dello', 'della', 'dei', 'degli', 'delle',
-  'al', 'allo', 'alla', 'ai', 'agli', 'alle',
-  'dal', 'dallo', 'dalla', 'dai', 'dagli', 'dalle',
-  'nel', 'nello', 'nella', 'nei', 'negli', 'nelle',
-  'sul', 'sullo', 'sulla', 'sui', 'sugli', 'sulle',
-  'col', 'coi', 'e', 'ed', 'o', 'od',
-  // English
-  'the', 'an', 'of', 'to', 'on', 'at', 'by', 'for', 'from', 'with', 'and', 'or', 'as', 'into', 'onto',
-  // French
-  'les', 'des', 'du', 'de', 'au', 'aux', 'en', 'dans', 'par', 'pour', 'sur', 'avec', 'et', 'ou',
-  // German
-  'der', 'die', 'das', 'den', 'dem', 'ein', 'eine', 'einer', 'eines', 'einem', 'einen',
-  'und', 'oder', 'im', 'am', 'auf', 'aus', 'bei', 'mit', 'nach', 'von', 'vom', 'zu', 'zum', 'zur', 'für',
-  // Portuguese
-  'os', 'as', 'um', 'uma', 'uns', 'umas', 'do', 'dos', 'das', 'em', 'no', 'na', 'nos', 'nas',
-  'pelo', 'pela', 'para', 'com', 'sem',
-]);
-
-const ELIDED_STOPWORDS = new Set([
-  'l', 'gl', 'un', 'd', 'c', 's', 'm', 't', 'v',
-  'dell', 'all', 'dall', 'nell', 'sull', 'coll', 'quest', 'quell',
-]);
-
-const APOSTROPHE_SUFFIXES = new Set(['s', 't', 'm', 'd', 're', 've', 'll']);
 
 /**
  * Accent decomposition table for custom Web Fonts that lack Latin-1 extended glyphs.
@@ -339,15 +368,14 @@ function isGlyphSupported(primaryFamily, ch) {
 function measureTextWithAccents(ctx, text) {
   const primary = extractPrimaryFamily(ctx.font);
   let total = 0;
-  for (const ch of text) {
-    const spec = ACCENT_MAP[ch];
-    if (spec && !isGlyphSupported(primary, ch)) {
-      total += ctx.measureText(spec.base).width;
-    } else {
-      total += ctx.measureText(ch).width;
-    }
-  }
+  for (const ch of text) total += charWidth(ctx, primary, ch);
   return total;
+}
+
+// The width of one character as measureTextWithAccents counts it
+function charWidth(ctx, primary, ch) {
+  const spec = ACCENT_MAP[ch];
+  return ctx.measureText(spec && !isGlyphSupported(primary, ch) ? spec.base : ch).width;
 }
 
 /**
@@ -434,7 +462,7 @@ function drawDiacritic(ctx, base, accent, cursorX, y, baseWidth, fontSize, isIta
 
 /**
  * Draws text using the active card font, synthesizing clean diacritics for any
- * accented characters missing from the subsetted Web Font.
+ * accented characters missing from the subsetted Web Font. Returns the width drawn.
  */
 function fillTextWithAccents(ctx, text, x, y, maxWidth = Infinity) {
   const str = String(text || '');
@@ -454,7 +482,7 @@ function fillTextWithAccents(ctx, text, x, y, maxWidth = Infinity) {
     } else {
       ctx.fillText(str, x, y);
     }
-    return;
+    return Math.min(ctx.measureText(str).width, maxWidth);
   }
 
   const fontSize = parseFontSize(ctx.font);
@@ -493,90 +521,26 @@ function fillTextWithAccents(ctx, text, x, y, maxWidth = Infinity) {
   }
 
   ctx.restore();
+  return totalWidth * scaleX;
 }
 
 /**
- * Splits a card title into uppercase Small Caps runs ({ text, isLarge }).
- * All characters are uppercased; initial letters of words use the larger cap size,
- * while articles and prepositions (IL, LO, LA, DI, DEL, DELL', ...) stay small caps.
+ * Splits text into Small Caps segments ({ text, isLarge }) exactly as it is written: capital
+ * letters print full height and everything else as small caps, so names, type lines and headers
+ * keep the capitals the card data or the user gave them ("CXyz", "F.A.", "Elemental HERO",
+ * "Carta de Magia"). Nothing is recased.
  */
-function buildSmallCapsSegments(title) {
+function buildSmallCapsSegments(text) {
   const segments = [];
-  const tokens = String(title || '').split(/(\s+)/);
-  let wordIndex = 0;
-
-  const pushSeg = (text, isLarge) => {
-    if (!text) return;
+  for (const ch of String(text || '')) {
+    const isLarge = /^[\[\]\/]$/.test(ch) || (ch !== ch.toLowerCase() && ch === ch.toUpperCase());
     const prev = segments[segments.length - 1];
     if (prev && prev.isLarge === isLarge) {
-      prev.text += text;
+      prev.text += ch;
     } else {
-      segments.push({ text, isLarge });
-    }
-  };
-
-  for (const token of tokens) {
-    if (!token) continue;
-    if (/^\s+$/.test(token)) {
-      pushSeg(token, false);
-      continue;
-    }
-
-    const parts = token.split(/([-'’./:\[\]])/);
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (!part) continue;
-
-      if (/^[\[\]\/]$/.test(part)) {
-        pushSeg(part, true);
-        continue;
-      }
-
-      if (/^[-'’.:]$/.test(part)) {
-        pushSeg(part, false);
-        continue;
-      }
-
-      const prevDelim = parts[i - 1];
-      const nextDelim = parts[i + 1];
-      const isElided = (nextDelim === "'" || nextDelim === '’');
-      const afterApostrophe = (prevDelim === "'" || prevDelim === '’');
-      const alphaCore = part.replace(/^[^a-zA-ZÀ-ÿ0-9]+|[^a-zA-ZÀ-ÿ0-9]+$/g, '').toLowerCase();
-
-      if (!alphaCore) {
-        pushSeg(part.toUpperCase(), false);
-        continue;
-      }
-
-      const isApostropheSuffix = afterApostrophe && APOSTROPHE_SUFFIXES.has(alphaCore);
-      const isStopword = isApostropheSuffix || (
-        isElided
-          ? ELIDED_STOPWORDS.has(alphaCore)
-          : (wordIndex > 0 && TITLE_STOPWORDS.has(alphaCore))
-      );
-
-      const upperPart = part.toUpperCase();
-      if (isStopword) {
-        pushSeg(upperPart, false);
-      } else {
-        const firstLetterIdx = upperPart.search(/[A-ZÀ-Ÿ]/);
-        if (firstLetterIdx === -1) {
-          pushSeg(upperPart, false);
-        } else {
-          if (firstLetterIdx > 0) {
-            pushSeg(upperPart.slice(0, firstLetterIdx), false);
-          }
-          pushSeg(upperPart[firstLetterIdx], true);
-          if (firstLetterIdx + 1 < upperPart.length) {
-            pushSeg(upperPart.slice(firstLetterIdx + 1), false);
-          }
-        }
-      }
-
-      wordIndex++;
+      segments.push({ text: ch, isLarge });
     }
   }
-
   return segments;
 }
 
@@ -586,7 +550,9 @@ function buildSmallCapsSegments(title) {
  */
 function resolveSmallCapsRuns(segments, nativeSmallCaps) {
   if (!nativeSmallCaps) {
-    return segments.map((seg) => ({ text: seg.text, useSmallFont: !seg.isLarge }));
+    // Small letters print as scaled-down capitals; ß has no single capital and stays as it is
+    const upper = (text) => [...text].map((ch) => (ch.toUpperCase().length === 1 ? ch.toUpperCase() : ch)).join('');
+    return segments.map((seg) => ({ text: seg.isLarge ? seg.text : upper(seg.text), useSmallFont: !seg.isLarge }));
   }
 
   const runs = [];
@@ -712,9 +678,9 @@ function fillSmallCaps(
 }
 
 /**
- * Draws an image with object-fit: cover centered inside a target rectangle.
+ * Draws an image with object-fit: cover inside a target rectangle, centred unless alignTop is set.
  */
-function drawImageCover(ctx, img, dx, dy, dWidth, dHeight) {
+function drawImageCover(ctx, img, dx, dy, dWidth, dHeight, alignTop = false) {
   const sRatio = img.width / img.height;
   const dRatio = dWidth / dHeight;
 
@@ -728,15 +694,17 @@ function drawImageCover(ctx, img, dx, dy, dWidth, dHeight) {
     sx = (img.width - sWidth) / 2;
   } else {
     sHeight = img.width / dRatio;
-    sy = (img.height - sHeight) / 2;
+    sy = alignTop ? 0 : (img.height - sHeight) / 2;
   }
 
   ctx.drawImage(img, sx, sy, sWidth, sHeight, dx, dy, dWidth, dHeight);
 }
 
 /**
- * Wraps text into lines respecting explicit newlines and maxWidth.
+ * Wraps text into lines respecting explicit newlines and maxWidth. A word wider than a whole line
+ * starts a line of its own and is broken between characters, without a hyphen (see breakWord).
  * Returns { text: string, isLastInParagraph: boolean }[] for justified layout.
+ * (mirrors _wrap_text in server/renderer.py)
  */
 function wrapText(ctx, text, maxWidth) {
   const paragraphs = String(text || '').replace(/\r\n/g, '\n').split('\n');
@@ -748,16 +716,20 @@ function wrapText(ctx, text, maxWidth) {
       continue;
     }
     const words = para.split(/\s+/);
-    let currentLine = words[0] || '';
+    let currentLine = '';
 
-    for (let i = 1; i < words.length; i++) {
-      const testLine = `${currentLine} ${words[i]}`;
-      if (measureTextWithAccents(ctx, testLine) <= maxWidth) {
-        currentLine = testLine;
-      } else {
+    for (let i = 0; i < words.length; i++) {
+      if (i > 0) {
+        const testLine = `${currentLine} ${words[i]}`;
+        if (measureTextWithAccents(ctx, testLine) <= maxWidth) {
+          currentLine = testLine;
+          continue;
+        }
         lines.push({ text: currentLine, isLastInParagraph: false });
-        currentLine = words[i];
       }
+      const pieces = breakWord(ctx, words[i], maxWidth);
+      currentLine = pieces.pop();
+      for (const piece of pieces) lines.push({ text: piece, isLastInParagraph: false });
     }
     if (currentLine) {
       lines.push({ text: currentLine, isLastInParagraph: true });
@@ -765,6 +737,50 @@ function wrapText(ctx, text, maxWidth) {
   }
 
   return lines;
+}
+
+/**
+ * The characters of a word, in order, as the places it can be broken between: a mark typed after
+ * its letter (a combining accent, a variation selector) and a zero-width joiner stay with the
+ * character before them, and the character after a joiner with the joiner (mirrors
+ * _word_characters in server/renderer.py).
+ */
+function wordCharacters(word) {
+  const chars = [];
+  let joined = false;
+  for (const ch of word) {
+    if (chars.length > 0 && (joined || ch === '\u200d' || /\p{M}/u.test(ch))) chars[chars.length - 1] += ch;
+    else chars.push(ch);
+    joined = ch === '\u200d';
+  }
+  return chars;
+}
+
+/**
+ * Splits a word into the pieces it prints on, one line each: the whole word when it fits
+ * maxWidth, else as many characters as fit on each line (at least one), without a hyphen. Each
+ * piece is measured as measureTextWithAccents measures it (mirrors _break_word in
+ * server/renderer.py).
+ */
+function breakWord(ctx, word, maxWidth) {
+  const primary = extractPrimaryFamily(ctx.font);
+  const pieces = [];
+  let piece = '';
+  let width = 0;
+  for (const chars of wordCharacters(word)) {
+    let test = width;
+    for (const ch of chars) test += charWidth(ctx, primary, ch);
+    if (piece && test > maxWidth) {
+      pieces.push(piece);
+      piece = '';
+      test = 0;
+      for (const ch of chars) test += charWidth(ctx, primary, ch);
+    }
+    piece += chars;
+    width = test;
+  }
+  pieces.push(piece);
+  return pieces;
 }
 
 /**
@@ -809,7 +825,8 @@ function renderArtworkLayer(ctx, artworkImg, model) {
     ctx.beginPath();
     ctx.rect(x, y, width, height);
     ctx.clip();
-    drawImageCover(ctx, artworkImg, x, y, width, height);
+    // Pendulum artwork also covers the Pendulum box, so the window shows its top part, as on real cards
+    drawImageCover(ctx, artworkImg, x, y, width, height, Boolean(model?.isPendulum));
     ctx.restore();
   }
 }
@@ -821,6 +838,35 @@ function renderFrameLayer(ctx, frameImg) {
   if (frameImg) {
     ctx.drawImage(frameImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
   }
+}
+
+/**
+ * For a Link model whose Link Rating differs from its number of lit arrows (the rating its
+ * frame prints), the arrows of a frame that prints that rating; otherwise null.
+ */
+function linkRatingDonorArrows(model) {
+  if (model.frameType !== 'link') return null;
+  const lit = new Set(model.linkArrows || []);
+  const arrowCount = LINK_ARROW_ORDER.filter((c) => lit.has(c)).length;
+  const rating = Number(model.linkRating);
+  if (arrowCount === 0 || !Number.isInteger(rating) || rating === arrowCount) return null;
+  if (rating < 1 || rating > LINK_ARROW_ORDER.length) return null;
+  return LINK_ARROW_ORDER.slice(0, rating);
+}
+
+/**
+ * Layer 2b: a Link Rating that differs from the number of arrows. The "LINK-N" digit is part
+ * of the frame art, so the digit box is copied from a frame that prints the wanted rating.
+ */
+function renderLinkRatingLayer(ctx, donorFrameImg) {
+  if (!donorFrameImg) return;
+  const { x, y, width, height } = LAYOUT_CONFIG.linkRating;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, width, height);
+  ctx.clip();
+  ctx.drawImage(donorFrameImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+  ctx.restore();
 }
 
 /**
@@ -845,7 +891,7 @@ function renderAttributeLabel(ctx, labelText, cfg) {
 /**
  * Layer 3: Attribute, Level stars (monsters), or Spell/Trap header + icon.
  */
-async function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg) {
+function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg) {
   // Attribute top-right + localized label overlay
   if (attrImg) {
     const cfg = LAYOUT_CONFIG.attribute;
@@ -859,137 +905,233 @@ async function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg)
     if (level > 0 && levelImg) {
       const { rightX, y, size, gap } = LAYOUT_CONFIG.level;
       const { leftX } = LAYOUT_CONFIG.rank;
+      // Rank stars run from the left, and so can a Dark Synchro's Level stars
+      const fromLeft = isRank || model.levelSide === 'left';
       for (let i = 0; i < level; i++) {
-        const starX = isRank ? leftX + i * (size + gap) : rightX - (i + 1) * size - i * gap;
+        const starX = fromLeft ? leftX + i * (size + gap) : rightX - (i + 1) * size - i * gap;
         ctx.drawImage(levelImg, starX, y, size, size);
       }
     }
-  } else if (model.cardCategory === 'skill') {
-    // Skill cards have no attribute, Level or header: the type line goes in the text box
+  } else if (model.cardCategory === 'skill' || model.cardCategory === 'token') {
+    // Skill cards have no attribute, Level or header: the type line goes in the text box.
+    // Non-monster Tokens print none of them.
   } else {
     // Spell / Trap header right-aligned under title bar in Small Caps, with optional icon inside brackets
-    const cfg = LAYOUT_CONFIG.spellTrapHeader;
-    ctx.save();
-    ctx.fillStyle = '#111111';
-    ctx.textBaseline = 'alphabetic';
-
-    const rawHeader = model.typeLine.replace(/^\[|\]$/g, '');
-    const useNativeHeaderCaps = cfg.nativeSmallCaps && isFontLoaded('YGOSmallCapsBold');
-    if (spellTrapIconImg) {
-      const openText = `[${rawHeader}`;
-      const { totalWidth: openWidth } = measureSmallCaps(
-        ctx,
-        openText,
-        cfg.fontSize,
-        cfg.smallCapsRatio,
-        cfg.fontFamily,
-        cfg.stretchX,
-        cfg.fontWeight,
-        useNativeHeaderCaps
-      );
-      const weightPrefix = cfg.fontWeight ? `${cfg.fontWeight} ` : '';
-      ctx.font = `${weightPrefix}${cfg.fontSize}px ${cfg.fontFamily}`;
-      const wClose = ctx.measureText(']').width * cfg.stretchX;
-      const totalWidth = openWidth + cfg.iconGap + cfg.iconSize + cfg.closingGap + wClose;
-      const startX = cfg.rightX - totalWidth;
-
-      fillSmallCaps(
-        ctx,
-        openText,
-        startX,
-        cfg.y,
-        Infinity,
-        cfg.fontSize,
-        cfg.smallCapsRatio,
-        cfg.fontFamily,
-        cfg.stretchX,
-        'left',
-        cfg.fontWeight,
-        useNativeHeaderCaps
-      );
-
-      const iconX = startX + openWidth + cfg.iconGap;
-      const iconY = cfg.y - cfg.iconSize + 5;
-      ctx.drawImage(spellTrapIconImg, iconX, iconY, cfg.iconSize, cfg.iconSize);
-
-      const closeX = iconX + cfg.iconSize + cfg.closingGap;
-      fillSmallCaps(
-        ctx,
-        ']',
-        closeX,
-        cfg.y,
-        Infinity,
-        cfg.fontSize,
-        cfg.smallCapsRatio,
-        cfg.fontFamily,
-        cfg.stretchX,
-        'left',
-        cfg.fontWeight,
-        useNativeHeaderCaps
-      );
-    } else {
-      fillSmallCaps(
-        ctx,
-        model.typeLine,
-        cfg.rightX,
-        cfg.y,
-        Infinity,
-        cfg.fontSize,
-        cfg.smallCapsRatio,
-        cfg.fontFamily,
-        cfg.stretchX,
-        'right',
-        cfg.fontWeight,
-        useNativeHeaderCaps
-      );
-    }
-    ctx.restore();
+    drawSpellTrapHeader(ctx, model.typeLine, spellTrapIconImg);
   }
+}
+
+/**
+ * Draws "[ Spell Card (icon) ]" letter by letter so tracking and gaps match the reference cards.
+ * Without words, the brackets go around the icon alone; without words or icon, nothing is drawn.
+ * Words too long for the card are narrowed to start at cfg.leftX; brackets and icon keep their
+ * size (mirrors _draw_spell_trap_header in server/renderer.py).
+ */
+function drawSpellTrapHeader(ctx, typeLine, iconImg) {
+  const cfg = LAYOUT_CONFIG.spellTrapHeader;
+  const useNative = cfg.nativeSmallCaps && isFontLoaded('YGOSmallCapsBold');
+  const weightPrefix = cfg.fontWeight ? `${cfg.fontWeight} ` : '';
+  const largeFont = `${weightPrefix}${cfg.fontSize}px ${cfg.fontFamily}`;
+  const smallFont = `${weightPrefix}${Math.round(cfg.fontSize * cfg.smallCapsRatio * 10) / 10}px ${cfg.fontFamily}`;
+
+  // Each glyph with the font it needs
+  const glyphs = (str) =>
+    resolveSmallCapsRuns(buildSmallCapsSegments(str), useNative).flatMap((run) =>
+      [...run.text].map((ch) => ({ ch, font: run.useSmallFont ? smallFont : largeFont }))
+    );
+  const width = (g) => {
+    ctx.font = g.font;
+    return measureTextWithAccents(ctx, g.ch);
+  };
+  // The header as written ("Carta de Magia"), split into words
+  const words = glyphs(String(typeLine || '').trim().replace(/^\[|\]$/g, ''))
+    .reduce((ws, g) => (/\s/.test(g.ch) ? ws.push([]) : ws[ws.length - 1].push(g), ws), [[]])
+    .filter((gs) => gs.length);
+  if (words.length === 0 && !iconImg) return;
+  const [open] = glyphs('[');
+  const [close] = glyphs(']');
+  const wordWidth = (gs) => gs.reduce((sum, g) => sum + width(g), 0) + cfg.tracking * (gs.length - 1);
+
+  const wordsW =
+    words.reduce((sum, gs) => sum + wordWidth(gs), 0) + (cfg.wordGap + cfg.tracking) * Math.max(0, words.length - 1);
+  const tailW = iconImg ? cfg.iconGap + cfg.iconSize + cfg.closingGap : cfg.bracketGap;
+  // Words that would push "[" left of cfg.leftX are narrowed, letters and gaps alike
+  const fixedW = width(open) + cfg.bracketGap + tailW + width(close);
+  const squeeze = wordsW > 0 ? Math.min(1, (cfg.rightX - cfg.leftX - fixedW) / wordsW) : 1;
+  let x = cfg.rightX - (width(open) + cfg.bracketGap + wordsW * squeeze + tailW + width(close));
+
+  ctx.save();
+  ctx.fillStyle = '#111111';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  const draw = (g, scaleX = 1) => {
+    ctx.font = g.font;
+    if (scaleX === 1) {
+      fillTextWithAccents(ctx, g.ch, x, cfg.y);
+    } else {
+      ctx.save();
+      ctx.translate(x, 0);
+      ctx.scale(scaleX, 1);
+      fillTextWithAccents(ctx, g.ch, 0, cfg.y);
+      ctx.restore();
+    }
+    x += measureTextWithAccents(ctx, g.ch) * scaleX;
+  };
+  draw(open);
+  x += cfg.bracketGap;
+  words.forEach((gs, i) => {
+    if (i) x += (cfg.wordGap + cfg.tracking) * squeeze;
+    gs.forEach((g, j) => {
+      if (j) x += cfg.tracking * squeeze;
+      draw(g, squeeze);
+    });
+  });
+  if (iconImg) {
+    x += cfg.iconGap;
+    ctx.drawImage(iconImg, Math.round(x), cfg.iconY, cfg.iconSize, cfg.iconSize);
+    x += cfg.iconSize + cfg.closingGap;
+  } else {
+    x += cfg.bracketGap;
+  }
+  draw(close);
+  ctx.restore();
 }
 
 /**
  * Layer 4: Official typography (Title, TypeLine, auto-scaled Effect/Lore, ATK/DEF, Passcode).
  */
 /**
- * Draws text auto-scaled (largest size from maxSize down to minSize that fits) and justified
- * inside a box. ctx.fillStyle must already be set.
+ * Whether a Monster or Skill card prints a type line: one with only spaces in it prints nothing,
+ * and its row goes to the text box (mirrors _prints_type_line in server/renderer.py).
  */
-function drawFittedText(ctx, text, x, y, width, maxHeight, fontFamily, maxSize, minSize, lineHeightRatio) {
+function printsTypeLine(model) {
+  const typed = model.cardCategory === 'monster' || model.cardCategory === 'skill';
+  return typed && String(model.typeLine ?? '').trim() !== '';
+}
+
+/**
+ * The boxes whose text is fitted by size, as the card draws them: the Effect text box (desc),
+ * below the type line when one prints, and on Pendulum frames the Pendulum Effect (pendDesc).
+ * shrink is the card's choice to tighten the lines of a box whose text does not fit (see
+ * layoutFittedBox).
+ */
+function fittedTextBoxes(model) {
+  const cfg = LAYOUT_CONFIG.effectBox;
+  const pendulum = LAYOUT_CONFIG.pendulum;
+  let y = model.isPendulum ? pendulum.effectBoxY : cfg.y;
+  let maxHeight =
+    model.cardCategory === 'monster'
+      ? (model.isPendulum ? pendulum.monsterMaxHeight : cfg.monsterMaxHeight)
+      : cfg.spellTrapMaxHeight;
+  if (printsTypeLine(model)) {
+    const typeOffset = Math.round(cfg.typeLineFontSize * 0.85) + cfg.typeLineGap;
+    y += typeOffset;
+    maxHeight -= typeOffset;
+  }
+  const boxes = [
+    {
+      key: 'desc',
+      text: model.desc,
+      x: cfg.x,
+      y,
+      width: cfg.width,
+      maxHeight,
+      fontFamily: model.isNormalMonster ? cfg.descItalicFontFamily : cfg.descFontFamily,
+      maxSize: cfg.maxFontSize,
+      minSize: cfg.minFontSize,
+      lineHeightRatio: cfg.lineHeightRatio,
+      shrink: Boolean(model.descShrink),
+    },
+  ];
+  if (model.isPendulum) {
+    boxes.unshift({
+      key: 'pendDesc',
+      text: model.pendDesc,
+      x: pendulum.textX,
+      y: pendulum.textY,
+      width: pendulum.textWidth,
+      maxHeight: pendulum.textMaxHeight,
+      fontFamily: cfg.descFontFamily,
+      maxSize: pendulum.maxFontSize,
+      minSize: pendulum.minFontSize,
+      lineHeightRatio: cfg.lineHeightRatio,
+      shrink: Boolean(model.pendDescShrink),
+    });
+  }
+  return boxes;
+}
+
+/**
+ * Lays text out in a box as drawFittedText draws it: the largest size from maxSize down to minSize
+ * whose lines fit maxHeight, else minSize. A line prints while its glyphs end at most 4 px below
+ * the box; `shown` is how many of `lines` print, from the first (mirrors _layout_fitted_text in
+ * server/renderer.py).
+ * @returns {{ size: number, lineHeight: number, lines: { text: string, isLastInParagraph: boolean }[], shown: number }}
+ */
+function layoutFittedText(ctx, text, y, width, maxHeight, fontFamily, maxSize, minSize, lineHeightRatio) {
+  let size = minSize;
+  let lines = [];
+  for (let s = maxSize; s >= minSize; s--) {
+    ctx.font = `${s}px ${fontFamily}`;
+    const wrapped = wrapText(ctx, text, width);
+    if (wrapped.length * s * lineHeightRatio <= maxHeight || s === minSize) {
+      size = s;
+      lines = wrapped;
+      break;
+    }
+  }
+  const lineHeight = size * lineHeightRatio;
+  let shown = 0;
+  while (shown < lines.length && !(y + shown * lineHeight + size > y + maxHeight + 4)) shown++;
+  return { size, lineHeight, lines, shown };
+}
+
+// How many of a layout's lines there are up to the last one with text
+function linesWithText(lines) {
+  let count = lines.length;
+  while (count > 0 && !lines[count - 1].text) count--;
+  return count;
+}
+
+/**
+ * Lays a box (see fittedTextBoxes) out. Text that loses lines even at the box's smallest size is
+ * laid out again with tighter lines when the card asks to shrink it (tight: true): only the line
+ * spacing changes, the letters keep that size (mirrors _layout_fitted_box in server/renderer.py).
+ */
+function layoutFittedBox(ctx, box) {
+  const { text, y, width, maxHeight, fontFamily, maxSize, minSize } = box;
+  const layout = layoutFittedText(ctx, text, y, width, maxHeight, fontFamily, maxSize, minSize, box.lineHeightRatio);
+  if (!box.shrink || layout.shown >= linesWithText(layout.lines)) return { ...layout, tight: false };
+  const tight = LAYOUT_CONFIG.effectBox.tightLineHeightRatio;
+  const { size } = layout;
+  return { ...layoutFittedText(ctx, text, y, width, maxHeight, fontFamily, size, size, tight), tight: true };
+}
+
+/**
+ * Draws a box's text (see fittedTextBoxes) auto-scaled (largest size from maxSize down to minSize
+ * that fits) and justified inside it, and returns its layout (see layoutFittedBox).
+ * ctx.fillStyle must already be set.
+ */
+function drawFittedText(ctx, box) {
+  const { x, y, width } = box;
   ctx.save();
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  let chosenSize = minSize;
-  let chosenLines = [];
-
-  for (let size = maxSize; size >= minSize; size--) {
-    ctx.font = `${size}px ${fontFamily}`;
-    const lines = wrapText(ctx, text, width);
-    const lineHeight = size * lineHeightRatio;
-    if (lines.length * lineHeight <= maxHeight) {
-      chosenSize = size;
-      chosenLines = lines;
-      break;
-    }
-    if (size === minSize) {
-      chosenSize = size;
-      chosenLines = lines;
-    }
-  }
-
-  ctx.font = `${chosenSize}px ${fontFamily}`;
-  const lineHeight = chosenSize * lineHeightRatio;
-  for (let i = 0; i < chosenLines.length; i++) {
+  const layout = layoutFittedBox(ctx, box);
+  const { size, lineHeight, lines, shown } = layout;
+  ctx.font = `${size}px ${box.fontFamily}`;
+  for (let i = 0; i < shown; i++) {
     const lineY = y + i * lineHeight;
-    if (lineY + chosenSize > y + maxHeight + 4) break;
-    const lineObj = chosenLines[i];
+    const lineObj = lines[i];
     if (!lineObj.text) continue;
     if (lineObj.isLastInParagraph) {
       fillTextWithAccents(ctx, lineObj.text, x, lineY);
     } else {
-      fillJustifiedLine(ctx, lineObj.text, x, lineY, width, chosenSize);
+      fillJustifiedLine(ctx, lineObj.text, x, lineY, width, size);
     }
   }
   ctx.restore();
+  return layout;
 }
 
 /**
@@ -999,42 +1141,78 @@ function renderPendulumLayer(ctx, model) {
   if (!model.isPendulum) return;
   const cfg = LAYOUT_CONFIG.pendulum;
 
-  if (model.pendScale !== null && model.pendScale !== undefined) {
+  // Left and right Scales can be edited apart; models without them use the shared pendScale
+  const leftScale = model.pendScaleLeft ?? model.pendScale;
+  const rightScale = model.pendScaleRight ?? model.pendScale;
+  if (leftScale !== null && leftScale !== undefined) {
     ctx.save();
     ctx.fillStyle = '#111111';
     ctx.font = `${cfg.scaleFontSize}px ${cfg.scaleFontFamily}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    const scale = String(model.pendScale);
-    ctx.fillText(scale, cfg.scaleLeftCenterX, cfg.scaleBaselineY);
-    ctx.fillText(scale, cfg.scaleRightCenterX, cfg.scaleBaselineY);
+    ctx.fillText(String(leftScale), cfg.scaleLeftCenterX, cfg.scaleBaselineY);
+    ctx.restore();
+  }
+  if (rightScale !== null && rightScale !== undefined) {
+    ctx.save();
+    ctx.fillStyle = '#111111';
+    ctx.font = `${cfg.scaleFontSize}px ${cfg.scaleFontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(String(rightScale), cfg.scaleRightCenterX, cfg.scaleBaselineY);
     ctx.restore();
   }
 
   if (model.pendDesc) {
-    const box = LAYOUT_CONFIG.effectBox;
     ctx.save();
     ctx.fillStyle = '#111111';
-    drawFittedText(
-      ctx,
-      model.pendDesc,
-      cfg.textX,
-      cfg.textY,
-      cfg.textWidth,
-      cfg.textMaxHeight,
-      box.descFontFamily,
-      cfg.maxFontSize,
-      cfg.minFontSize,
-      box.lineHeightRatio
-    );
+    drawFittedText(ctx, fittedTextBoxes(model).find((b) => b.key === 'pendDesc'));
     ctx.restore();
   }
 }
 
+// Edition texts printed in Copperplate rather than Stone Serif
+const WIDE_EDITIONS = ['SPEED DUEL', 'DUEL TERMINAL'];
+
+/**
+ * Draws an edition text left-aligned at x, narrowed to maxWidth, and returns the width drawn.
+ * A standard text ("1st Edition" prints its "st" smaller and raised) prints stretched, as on real
+ * cards; Custom text (isCustom) prints as typed, even when it reads like a standard one (mirrors
+ * _draw_edition in server/renderer.py). ctx.fillStyle must be set.
+ */
+function drawEdition(ctx, text, x, y, maxWidth, isCustom = false) {
+  const cfg = LAYOUT_CONFIG.edition;
+  const standard = !isCustom && Object.hasOwn(cfg.stretchX, text);
+  const stretch = standard ? cfg.stretchX[text] : 1;
+  const font = `${cfg.fontSize}px ${cfg.fontFamily}`;
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.translate(x, y);
+  ctx.scale(stretch, 1);
+  let width;
+  if (standard && text === '1st Edition') {
+    // Narrower than any slot it goes in, so it is never squeezed
+    ctx.font = font;
+    width = fillTextWithAccents(ctx, '1', 0, 0);
+    ctx.font = `${cfg.ordinalFontSize}px ${cfg.fontFamily}`;
+    width += fillTextWithAccents(ctx, 'st', width, -cfg.ordinalRise);
+    ctx.font = font;
+    width += fillTextWithAccents(ctx, ' Edition', width, 0);
+  } else {
+    ctx.font = standard && WIDE_EDITIONS.includes(text) ? `${cfg.wideFontSize}px ${cfg.wideFontFamily}` : font;
+    width = fillTextWithAccents(ctx, text, 0, 0, maxWidth / stretch);
+  }
+  ctx.restore();
+  return width * stretch;
+}
+
+/**
+ * Returns where the bottom row's free space starts, which limits the bottom watermark.
+ */
 function renderTextLayer(ctx, model) {
   const style = getFrameStyle(model.frameType);
   const titleColor = style.title;
-  const hasTypeLine = model.cardCategory === 'monster' || model.cardCategory === 'skill';
 
   // 1. Card Title (Yu-Gi-Oh! native Small Caps, horizontally compressed via maxWidth)
   {
@@ -1058,20 +1236,18 @@ function renderTextLayer(ctx, model) {
     ctx.restore();
   }
 
-  // 2. Monster Type Line (native Small Caps Bold) + Effect/Lore Box (Justified + Auto-Scaling)
+  // 2. Monster Type Line (native Small Caps Bold) + Effect/Lore Box (Justified + Auto-Scaling).
+  // An empty type line leaves its row to the text box.
   {
     const cfg = LAYOUT_CONFIG.effectBox;
-    let cursorY = model.isPendulum ? LAYOUT_CONFIG.pendulum.effectBoxY : cfg.y;
-    let availableHeight =
-      model.cardCategory === 'monster'
-        ? (model.isPendulum ? LAYOUT_CONFIG.pendulum.monsterMaxHeight : cfg.monsterMaxHeight)
-        : cfg.spellTrapMaxHeight;
+    const box = fittedTextBoxes(model).find((b) => b.key === 'desc');
 
     ctx.save();
     ctx.fillStyle = '#111111';
 
-    if (hasTypeLine) {
-      const baselineY = cursorY + Math.round(cfg.typeLineFontSize * 0.78);
+    if (printsTypeLine(model)) {
+      const boxTop = model.isPendulum ? LAYOUT_CONFIG.pendulum.effectBoxY : cfg.y;
+      const baselineY = boxTop + Math.round(cfg.typeLineFontSize * 0.78);
       fillSmallCaps(
         ctx,
         model.typeLine,
@@ -1086,24 +1262,9 @@ function renderTextLayer(ctx, model) {
         cfg.typeLineFontWeight,
         cfg.typeLineNativeSmallCaps && isFontLoaded('YGOSmallCapsBold')
       );
-      const typeOffset = Math.round(cfg.typeLineFontSize * 0.85) + cfg.typeLineGap;
-      cursorY += typeOffset;
-      availableHeight -= typeOffset;
     }
 
-    const fontFamily = model.isNormalMonster ? cfg.descItalicFontFamily : cfg.descFontFamily;
-    drawFittedText(
-      ctx,
-      model.desc,
-      cfg.x,
-      cursorY,
-      cfg.width,
-      availableHeight,
-      fontFamily,
-      cfg.maxFontSize,
-      cfg.minFontSize,
-      cfg.lineHeightRatio
-    );
+    drawFittedText(ctx, box);
     ctx.restore();
   }
 
@@ -1126,45 +1287,68 @@ function renderTextLayer(ctx, model) {
     ctx.restore();
   }
 
-  // 4. Passcode (8 digits bottom-left; Skill cards have none)
-  let passcodeEndX = LAYOUT_CONFIG.passcode.x;
+  // 4. Bottom row from the left: the passcode (Skill cards have none), then on Pendulum frames the
+  // edition. Each is narrowed to its width.
+  const passcode = LAYOUT_CONFIG.passcode;
+  const setCode = LAYOUT_CONFIG.setCode;
+  const edition = LAYOUT_CONFIG.edition;
+  const isLink = model.frameType === 'link';
+  let rowX = passcode.x;
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
   if (model.cardCategory !== 'skill' && model.passcode) {
-    const cfg = LAYOUT_CONFIG.passcode;
-    ctx.save();
-    ctx.font = `${cfg.fontSize}px ${cfg.fontFamily}`;
+    ctx.font = `${passcode.fontSize}px ${passcode.fontFamily}`;
     ctx.fillStyle = style.passcode;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText(model.passcode, cfg.x, cfg.y);
-    passcodeEndX = cfg.x + ctx.measureText(model.passcode).width;
-    ctx.restore();
+    const maxWidth = model.isPendulum ? passcode.pendulumMaxWidth : passcode.maxWidth;
+    rowX += fillTextWithAccents(ctx, model.passcode, rowX, passcode.y, maxWidth) + passcode.gap;
+  }
+  if (model.isPendulum && model.edition) {
+    ctx.fillStyle = style.passcode;
+    rowX +=
+      drawEdition(ctx, model.edition, rowX, passcode.y, edition.pendulumMaxWidth, model.editionIsCustom) + passcode.gap;
   }
 
-  // 5. Set Code (between artwork bottom-right and effect box top-right).
-  // Pendulum frames have no gap there, so it goes on the bottom row after the passcode.
+  // 5. Set code, right-aligned between the artwork and the text box (Pendulum frames: in the text
+  // box, on the ATK line), and the edition under the left edge of the artwork
   if (model.setCode) {
-    const cfg = LAYOUT_CONFIG.setCode;
-    ctx.save();
-    ctx.font = `${cfg.fontSize}px ${cfg.fontFamily}`;
-    ctx.textBaseline = 'alphabetic';
+    ctx.font = `${setCode.fontSize}px ${setCode.fontFamily}`;
+    ctx.fillStyle = style.setCode;
     if (model.isPendulum) {
-      ctx.fillStyle = style.passcode;
-      ctx.textAlign = 'left';
-      ctx.fillText(model.setCode, passcodeEndX + 24, LAYOUT_CONFIG.passcode.y);
+      fillTextWithAccents(ctx, model.setCode, setCode.pendulumX, setCode.pendulumY, setCode.maxWidth);
     } else {
-      ctx.fillStyle = style.setCode;
       ctx.textAlign = 'right';
-      ctx.fillText(model.setCode, model.frameType === 'link' ? cfg.linkRightX : cfg.rightX, cfg.y);
+      fillTextWithAccents(
+        ctx,
+        model.setCode,
+        isLink ? setCode.linkRightX : setCode.rightX,
+        setCode.y,
+        isLink ? setCode.linkMaxWidth : setCode.maxWidth
+      );
     }
-    ctx.restore();
   }
+  if (!model.isPendulum && model.edition) {
+    ctx.fillStyle = style.setCode;
+    drawEdition(
+      ctx,
+      model.edition,
+      isLink ? edition.linkX : edition.x,
+      setCode.y,
+      isLink ? edition.linkMaxWidth : edition.maxWidth,
+      model.editionIsCustom
+    );
+  }
+  ctx.restore();
+  return rowX;
 }
 
 /**
- * Layer 5: Customizable Proxy Watermark.
+ * Layer 5: Customizable Proxy Watermark. The bottom one is narrowed to start no further left than
+ * minX. A card's own watermark text replaces the global one, and an empty one hides it.
  */
-function renderWatermarkLayer(ctx, model, watermark) {
-  if (!watermark || watermark.mode === 'none' || !watermark.text) return;
+function renderWatermarkLayer(ctx, model, watermark, minX) {
+  const text = model.watermarkText ?? watermark?.text;
+  if (!watermark || watermark.mode === 'none' || !text) return;
   const cfg = LAYOUT_CONFIG.watermark;
   const isDarkFrame = getFrameStyle(model.frameType).passcode !== '#111111';
 
@@ -1174,7 +1358,8 @@ function renderWatermarkLayer(ctx, model, watermark) {
     ctx.fillStyle = isDarkFrame ? 'rgba(255,255,255,0.88)' : 'rgba(20,20,20,0.88)';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
-    fillTextWithAccents(ctx, watermark.text, cfg.bottomRightX, cfg.bottomY, 460);
+    const maxWidth = Math.min(cfg.bottomMaxWidth, cfg.bottomRightX - minX);
+    fillTextWithAccents(ctx, text, cfg.bottomRightX, cfg.bottomY, maxWidth);
     ctx.restore();
   } else if (watermark.mode === 'diagonal') {
     ctx.save();
@@ -1186,7 +1371,7 @@ function renderWatermarkLayer(ctx, model, watermark) {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
     ctx.shadowBlur = 4;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
-    fillTextWithAccents(ctx, watermark.text, 0, 0, 680);
+    fillTextWithAccents(ctx, text, 0, 0, 680);
     ctx.restore();
   }
 }
@@ -1210,16 +1395,13 @@ function renderEffectBoxLogoLayer(ctx, logoImg, watermark) {
 }
 
 /**
- * Renders a complete CardRenderModel onto the given HTMLCanvasElement.
- * @param {HTMLCanvasElement} canvas
+ * Loads everything a CardRenderModel's drawing needs, without touching any canvas.
  * @param {object} model CardRenderModel
  * @param {{ text: string, mode: 'none' | 'bottom' | 'diagonal', effectLogo?: boolean }} watermark
+ * @returns {Promise<(canvas: HTMLCanvasElement) => void>} draws the card on a canvas in one go,
+ *   so the canvas never shows a card half drawn
  */
-export async function renderCard(canvas, model, watermark = { text: '', mode: 'none', effectLogo: false }) {
-  canvas.width = CARD_WIDTH;
-  canvas.height = CARD_HEIGHT;
-  const ctx = canvas.getContext('2d');
-
+export async function prepareCard(model, watermark = { text: '', mode: 'none', effectLogo: false }) {
   await ensureFontsLoaded();
 
   // Load all required images in parallel
@@ -1228,20 +1410,156 @@ export async function renderCard(canvas, model, watermark = { text: '', mode: 'n
     getFrameImage(model.frameType, model.linkArrows),
     model.attribute ? getAttributeImage(model.attribute) : Promise.resolve(null),
     model.cardCategory === 'monster'
-      ? getIconImage(model.levelStyle === 'rank' ? 'rank' : 'level')
+      ? getIconImage(
+          model.frameType === 'dark-synchro' ? 'dark-synchro' : model.levelStyle === 'rank' ? 'rank' : 'level'
+        )
       : Promise.resolve(null),
     model.spellTrapIcon ? getIconImage(model.spellTrapIcon) : Promise.resolve(null),
     watermark?.effectLogo ? getEffectLogoImage() : Promise.resolve(null),
   ]);
+  // Loaded before drawing starts, so each render still draws in one go
+  const linkRatingDonor = linkRatingDonorArrows(model);
+  const linkRatingImg = linkRatingDonor ? await getFrameImage('link', linkRatingDonor) : null;
 
-  ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
+  return (canvas) => {
+    // Setting the size clears the canvas, so it is set only once everything has loaded
+    canvas.width = CARD_WIDTH;
+    canvas.height = CARD_HEIGHT;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
 
-  // 5-Layer Pipeline (+ optional subtle effect-box logo behind text)
-  renderArtworkLayer(ctx, artworkImg, model);
-  renderFrameLayer(ctx, frameImg);
-  await renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg);
-  renderEffectBoxLogoLayer(ctx, effectLogoImg, watermark);
-  renderPendulumLayer(ctx, model);
-  renderTextLayer(ctx, model);
-  renderWatermarkLayer(ctx, model, watermark);
+    // 5-Layer Pipeline (+ optional subtle effect-box logo behind text)
+    renderArtworkLayer(ctx, artworkImg, model);
+    renderFrameLayer(ctx, frameImg);
+    renderLinkRatingLayer(ctx, linkRatingImg);
+    renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg);
+    renderEffectBoxLogoLayer(ctx, effectLogoImg, watermark);
+    renderPendulumLayer(ctx, model);
+    const bottomRowFreeX = renderTextLayer(ctx, model);
+    renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX);
+  };
+}
+
+let measureCtx = null;
+
+/**
+ * The layout a card's choice to print a box without its last lines was made for (see
+ * fitApproval): the box's text, geometry, fonts and Shrink choice, hashed (FNV-1a). Any change to
+ * them makes it a new layout, which asks again.
+ */
+function fitSignature(box) {
+  const { key: boxKey, text, width, maxHeight, fontFamily, maxSize, minSize, shrink } = box;
+  const key = JSON.stringify([boxKey, text ?? '', width, maxHeight, fontFamily, maxSize, minSize, shrink]);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+/**
+ * The layout of each box of a card whose text is fitted by size (see fittedTextBoxes), by its
+ * signature (see fitSignature), without measuring it.
+ * @param {object} model CardRenderModel
+ * @returns {{ key: 'desc' | 'pendDesc', signature: string }[]}
+ */
+export function textFitLayouts(model) {
+  return fittedTextBoxes(model).map((box) => ({ key: box.key, signature: fitSignature(box) }));
+}
+
+/**
+ * A card's choice to print a box without the lines it loses, as kept in its <box>Accepted (which
+ * lists one for each layout and measure it was made for, space-separated): the box's layout (see
+ * fitSignature) and what it loses there, as measured by the fonts that print it: its lines, the
+ * lines left off and the characters on them, spaces aside (omitted). With the text, these say
+ * which text is left off; the choice stands for no other.
+ */
+export function fitApproval(signature, { lines, lost, omitted }) {
+  return `${signature}/${lines}/${lost}/${omitted}`;
+}
+
+// The layout a choice made by fitApproval was made for
+export function fitApprovalLayout(approval) {
+  return approval.split('/')[0];
+}
+
+// The choices a card holds to print a box ('desc' or 'pendDesc') without its last lines
+export function fitApprovals(model, boxKey) {
+  return String(model?.[`${boxKey}Accepted`] ?? '').split(' ').filter(Boolean);
+}
+
+// The characters, spaces aside, on the lines of a layout that do not print: lines from `shown`
+// up to the last one with text (as omitted in measure_card_text in server/renderer.py)
+function omittedCharacters(lines, shown, count) {
+  let omitted = 0;
+  for (const line of lines.slice(shown, count)) {
+    for (const ch of line.text) if (!/\s/u.test(ch)) omitted++;
+  }
+  return omitted;
+}
+
+/**
+ * How the text of each box fitted by size (see fittedTextBoxes) prints on a card, measured with
+ * the card fonts exactly as the card is drawn: the size it prints at and whether with tighter lines
+ * (tight, see layoutFittedBox), the lines it wraps to (up to the last one with text), how many of
+ * those are left off and the characters on them (omitted), how many lines the box holds at its
+ * largest size and at its smallest, and the card's choices for it: shrink, and accepted when it
+ * is to print without the lines it loses, these very lines of this very layout (approval, see
+ * fitApproval: copies of a card with another errata choice have their own). The browser's fonts
+ * measure close to, not exactly as, the server's (see measure_card_text in server/renderer.py).
+ * @param {object} model CardRenderModel
+ * @returns {Promise<{ key: 'desc' | 'pendDesc', size: number, tight: boolean, maxSize: number,
+ *   minSize: number, lines: number, lost: number, omitted: number, capacityFull: number,
+ *   capacityMin: number, shrink: boolean, signature: string, approval: string,
+ *   accepted: boolean }[]>}
+ */
+export async function measureCardText(model) {
+  await ensureFontsLoaded();
+  // Not the glyph probe's context: probing a glyph changes that one's font mid-measure
+  measureCtx ||= document.createElement('canvas').getContext('2d');
+  const ctx = measureCtx;
+  return fittedTextBoxes(model).map((box) => {
+    const { y, maxHeight, maxSize, minSize, lineHeightRatio } = box;
+    const layout = layoutFittedBox(ctx, box);
+    const lines = linesWithText(layout.lines);
+    // Above the smallest size the whole text must fit the box; at the smallest, lines print while
+    // they end at most 4 px below it (as layoutFittedText)
+    let capacityFull = 0;
+    while ((capacityFull + 1) * maxSize * lineHeightRatio <= maxHeight) capacityFull++;
+    let capacityMin = 0;
+    while (!(y + capacityMin * (minSize * lineHeightRatio) + minSize > y + maxHeight + 4)) capacityMin++;
+    const signature = fitSignature(box);
+    const lost = Math.max(0, lines - layout.shown);
+    const omitted = omittedCharacters(layout.lines, layout.shown, lines);
+    const approval = fitApproval(signature, { lines, lost, omitted });
+    return {
+      key: box.key,
+      size: layout.size,
+      tight: layout.tight,
+      maxSize,
+      minSize,
+      lines,
+      lost,
+      omitted,
+      capacityFull,
+      capacityMin,
+      shrink: box.shrink,
+      signature,
+      approval,
+      accepted: fitApprovals(model, box.key).includes(approval),
+    };
+  });
+}
+
+/**
+ * Renders a complete CardRenderModel onto the given HTMLCanvasElement. The canvas keeps what it
+ * shows until the new card is drawn, in one go.
+ * @param {HTMLCanvasElement} canvas
+ * @param {object} model CardRenderModel
+ * @param {{ text: string, mode: 'none' | 'bottom' | 'diagonal', effectLogo?: boolean }} watermark
+ */
+export async function renderCard(canvas, model, watermark = { text: '', mode: 'none', effectLogo: false }) {
+  const draw = await prepareCard(model, watermark);
+  draw(canvas);
 }

@@ -1,0 +1,716 @@
+{
+  "44052075": {
+    "name": "Ancient Gear Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "22493812": {
+    "name": "Army Ant Token",
+    "attribute": "EARTH",
+    "level": 4,
+    "atk": 500,
+    "def": 1200
+  },
+  "85771020": {
+    "name": "Asmo Token",
+    "attribute": "DARK",
+    "level": 5,
+    "atk": 1800,
+    "def": 1300
+  },
+  "44586427": {
+    "name": "Batteryman Token",
+    "attribute": "LIGHT",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "10389143": {
+    "name": "Battle Eagle Token",
+    "attribute": "WIND",
+    "level": 6,
+    "atk": 2000,
+    "def": 0
+  },
+  "67284108": {
+    "name": "Black Sheep Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "9925983": {
+    "name": "Blackwing - Black Crest Token",
+    "attribute": "DARK",
+    "level": 2,
+    "atk": 0,
+    "def": 800
+  },
+  "48115278": {
+    "name": "Block Token",
+    "attribute": "EARTH",
+    "level": 4,
+    "atk": 1000,
+    "def": 1500
+  },
+  "82340057": {
+    "name": "Ceremonial Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "7392746": {
+    "name": "Chewbone Jr. Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 100,
+    "def": 300
+  },
+  "56597273": {
+    "name": "Cloudian Token",
+    "attribute": "WATER",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "27450401": {
+    "name": "Compass Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "55326323": {
+    "name": "Crystron Token",
+    "attribute": "WATER",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "29491335": {
+    "name": "DOG Fighter Token",
+    "attribute": "DARK",
+    "level": 6,
+    "atk": 2000,
+    "def": 2400
+  },
+  "8198621": {
+    "name": "Dark Soul Token",
+    "attribute": "DARK",
+    "level": "?",
+    "atk": "?",
+    "def": 0
+  },
+  "84816245": {
+    "name": "Data Acorn Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "23331401": {
+    "name": "Data Token",
+    "attribute": "LIGHT",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "85771021": {
+    "name": "Deus Token",
+    "attribute": "DARK",
+    "level": 3,
+    "atk": 1200,
+    "def": 1200
+  },
+  "89907228": {
+    "name": "Divine Dragon Token",
+    "attribute": "WATER",
+    "level": 10,
+    "atk": 3300,
+    "def": 3000
+  },
+  "46173680": {
+    "name": "Doomsday Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "53855410": {
+    "name": "Doppel Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 400,
+    "def": 400
+  },
+  "28355719": {
+    "name": "Double Dude Token",
+    "attribute": "DARK",
+    "level": 4,
+    "atk": 1000,
+    "def": 1000
+  },
+  "69868556": {
+    "name": "Dragon Lord Token",
+    "attribute": "LIGHT",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "28053764": {
+    "name": "Dragonoid Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 300,
+    "def": 300
+  },
+  "40844553": {
+    "name": "Einherjar Token",
+    "attribute": "EARTH",
+    "level": 4,
+    "atk": 1000,
+    "def": 1000
+  },
+  "44330099": {
+    "name": "Emissary of Darkness Token",
+    "attribute": "LIGHT",
+    "level": 7,
+    "atk": "?",
+    "def": "?"
+  },
+  "82556059": {
+    "name": "Engine Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 200,
+    "def": 200
+  },
+  "64382840": {
+    "name": "Eva Token",
+    "attribute": "DARK",
+    "level": 2,
+    "atk": 500,
+    "def": 500
+  },
+  "75524093": {
+    "name": "Evil Token",
+    "attribute": "DARK",
+    "level": 7,
+    "atk": 2500,
+    "def": 2500
+  },
+  "98596597": {
+    "name": "Fireball Token",
+    "attribute": "FIRE",
+    "level": 1,
+    "atk": 100,
+    "def": 100
+  },
+  "15341822": {
+    "name": "Fluff Token",
+    "attribute": "WIND",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "27198002": {
+    "name": "Fox Token",
+    "attribute": "FIRE",
+    "level": 2,
+    "atk": 500,
+    "def": 500
+  },
+  "35268888": {
+    "name": "Ghost Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "93912846": {
+    "name": "Gift Fiend Token",
+    "attribute": "DARK",
+    "level": 3,
+    "atk": 1500,
+    "def": 1500
+  },
+  "75732623": {
+    "name": "Grinder Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "11050416": {
+    "name": "Hippo Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "82994510": {
+    "name": "Horseytail Token",
+    "attribute": "WIND",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "66661679": {
+    "name": "Ice Coffin Token",
+    "attribute": "WATER",
+    "level": 1,
+    "atk": 1000,
+    "def": 0
+  },
+  "34822851": {
+    "name": "Infernoid Token",
+    "attribute": "FIRE",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "91512836": {
+    "name": "Insect Monster Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 100,
+    "def": 100
+  },
+  "30069399": {
+    "name": "Ivy Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "48411997": {
+    "name": "Jurrac Token",
+    "attribute": "FIRE",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "39972130": {
+    "name": "Kagemusha Raccoon Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": "?",
+    "def": 0
+  },
+  "176393": {
+    "name": "Koa'ki Meiru Token",
+    "attribute": "EARTH",
+    "level": 4,
+    "atk": 1800,
+    "def": 1800
+  },
+  "40703223": {
+    "name": "Kuriboh Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 300,
+    "def": 200
+  },
+  "60764582": {
+    "name": "Lamb Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "47658965": {
+    "name": "Laval Token",
+    "attribute": "FIRE",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "62543394": {
+    "name": "Lekunga Token",
+    "attribute": "WATER",
+    "level": 2,
+    "atk": 700,
+    "def": 700
+  },
+  "74983882": {
+    "name": "Maize Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "42671152": {
+    "name": "Malus Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": "?",
+    "def": "?"
+  },
+  "904186": {
+    "name": "Mecha Phantom Beast Token",
+    "attribute": "WIND",
+    "level": 3,
+    "atk": 0,
+    "def": 0
+  },
+  "49808197": {
+    "name": "Metabo Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "24874631": {
+    "name": "Metal Fiend Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "54537490": {
+    "name": "Mini Mare Mare Token",
+    "attribute": "WATER",
+    "level": 1,
+    "atk": 300,
+    "def": 200
+  },
+  "97452818": {
+    "name": "Moon Token",
+    "attribute": "LIGHT",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "35514097": {
+    "name": "Multi Token",
+    "attribute": "LIGHT",
+    "level": 4,
+    "atk": 1200,
+    "def": 1200
+  },
+  "74440056": {
+    "name": "Needle Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 500,
+    "def": 500
+  },
+  "42956964": {
+    "name": "Nightmare Archfiend Token",
+    "attribute": "DARK",
+    "level": 6,
+    "atk": 2000,
+    "def": 2000
+  },
+  "15394084": {
+    "name": "Nordic Beast Token",
+    "attribute": "EARTH",
+    "level": 3,
+    "atk": 0,
+    "def": 0
+  },
+  "14470846": {
+    "name": "Ojama Token",
+    "attribute": "LIGHT",
+    "level": 2,
+    "atk": 0,
+    "def": 1000
+  },
+  "83239740": {
+    "name": "Oyster Token",
+    "attribute": "WATER",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "2819436": {
+    "name": "Phantasm Spiral Token",
+    "attribute": "WATER",
+    "level": 8,
+    "atk": 2000,
+    "def": 2000
+  },
+  "69890968": {
+    "name": "Phantasm Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 1000,
+    "def": 1000
+  },
+  "93224849": {
+    "name": "Phantasmal Martyr Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "1426715": {
+    "name": "Phantom Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 500,
+    "def": 500
+  },
+  "17418745": {
+    "name": "Photon Token",
+    "attribute": "LIGHT",
+    "level": 4,
+    "atk": 2000,
+    "def": 0
+  },
+  "28062326": {
+    "name": "Plant Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 800,
+    "def": 500
+  },
+  "86801872": {
+    "name": "Poisonous Snake Token",
+    "attribute": "EARTH",
+    "level": 3,
+    "atk": 1200,
+    "def": 1200
+  },
+  "28674153": {
+    "name": "Radian Token",
+    "attribute": "DARK",
+    "level": 7,
+    "atk": 2800,
+    "def": 0
+  },
+  "31986289": {
+    "name": "Regenerating Rose Token",
+    "attribute": "DARK",
+    "level": 3,
+    "atk": 1200,
+    "def": 1200
+  },
+  "21179144": {
+    "name": "Reptilianne Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "51987572": {
+    "name": "Rockstone Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "71645243": {
+    "name": "Rose Token",
+    "attribute": "DARK",
+    "level": 2,
+    "atk": 800,
+    "def": 800
+  },
+  "93104633": {
+    "name": "Security Token",
+    "attribute": "LIGHT",
+    "level": 4,
+    "atk": 2000,
+    "def": 2000
+  },
+  "38041941": {
+    "name": "Seed Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "73915052": {
+    "name": "Sheep Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "25415053": {
+    "name": "Shinobird Token",
+    "attribute": "WIND",
+    "level": 4,
+    "atk": 1500,
+    "def": 1500
+  },
+  "60406592": {
+    "name": "Sinister Seed Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 100,
+    "def": 100
+  },
+  "70391589": {
+    "name": "Siphon Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "52340445": {
+    "name": "Sky Striker Ace Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "12958920": {
+    "name": "Skyblaster Token",
+    "attribute": "DARK",
+    "level": 4,
+    "atk": 500,
+    "def": 500
+  },
+  "21770261": {
+    "name": "Slime Token",
+    "attribute": "WATER",
+    "level": 1,
+    "atk": 500,
+    "def": 500
+  },
+  "82324106": {
+    "name": "Soul Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "56051649": {
+    "name": "Spider Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 100,
+    "def": 100
+  },
+  "44689689": {
+    "name": "Spinos Token",
+    "attribute": "FIRE",
+    "level": 1,
+    "atk": 300,
+    "def": 0
+  },
+  "9047461": {
+    "name": "Steam Token",
+    "attribute": "WIND",
+    "level": 1,
+    "atk": 100,
+    "def": 100
+  },
+  "62125439": {
+    "name": "Synchron Token",
+    "attribute": "EARTH",
+    "level": 2,
+    "atk": 1000,
+    "def": 0
+  },
+  "16946850": {
+    "name": "Synthetic Seraphim Token",
+    "attribute": "LIGHT",
+    "level": 1,
+    "atk": 300,
+    "def": 300
+  },
+  "14089429": {
+    "name": "Thunder Option Token",
+    "attribute": "LIGHT",
+    "level": 4,
+    "atk": 1500,
+    "def": 1500
+  },
+  "75119041": {
+    "name": "Tindangle Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "59160189": {
+    "name": "Torment Token",
+    "attribute": "DARK",
+    "level": 3,
+    "atk": 1000,
+    "def": 1000
+  },
+  "75622825": {
+    "name": "Tricky Token",
+    "attribute": "WIND",
+    "level": 5,
+    "atk": 2000,
+    "def": 1200
+  },
+  "67949764": {
+    "name": "Umbral Horror Mirage Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": "?",
+    "def": 0
+  },
+  "90884404": {
+    "name": "Utchatzimime Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "13536607": {
+    "name": "V-LAN Token",
+    "attribute": "LIGHT",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "9929399": {
+    "name": "Vague Shadow Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "22404676": {
+    "name": "Vassal Token",
+    "attribute": "LIGHT",
+    "level": 1,
+    "atk": 800,
+    "def": 1000
+  },
+  "12965762": {
+    "name": "Wicked Plant Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 800,
+    "def": 800
+  },
+  "65810490": {
+    "name": "Wicked Token",
+    "attribute": "DARK",
+    "level": 4,
+    "atk": 1000,
+    "def": 1000
+  },
+  "68815402": {
+    "name": "Wild Fire Token",
+    "attribute": "FIRE",
+    "level": 3,
+    "atk": 1000,
+    "def": 1000
+  },
+  "46647145": {
+    "name": "World Legacy Token",
+    "attribute": "DARK",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  },
+  "43140792": {
+    "name": "Worm Token",
+    "attribute": "EARTH",
+    "level": 1,
+    "atk": 0,
+    "def": 0
+  }
+}

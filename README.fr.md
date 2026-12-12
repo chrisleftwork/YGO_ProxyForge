@@ -33,17 +33,26 @@
 
 - **🌐 5 langues supportées (`IT`, `EN`, `FR`, `DE`, `PT`) :** basculez instantanément toute l'interface et les cartes déjà chargées vers le français (ou toute autre langue).
 - **🧠 Résolution intelligente multilingue :** collez une liste mélangée (`3 Dragon Blanc aux Yeux Bleus`, `2 Stardust Dragon`, `1 46986414`) et obtenez **toutes vos cartes traduites dans votre langue cible** via **YGOPRODeck v7**.
-- **🏷️ Traduction complète de la carte :** Types/Sous-types, en-têtes (`[Carte Magie]`, `[Carte Piège]`), attributs (`TÉNÈBRES`, `LUMIÈRE`, `MAGIE`, `PIÈGE`), accents et petites capitales.
+- **🏷️ Traduction complète de la carte :** Types/Sous-types, en-têtes (`[Carte Magie]`, `[Carte Piège]`), attributs (`TÉNÈBRES`, `LUMIÈRE`, `MAGIE`, `PIÈGE`) et accents. Noms, lignes de Type et en-têtes s'impriment tels qu'ils sont écrits : majuscules en pleine hauteur, autres lettres en petites capitales, sans changement de casse.
 
 ---
 
 ## ✨ Fonctionnalités clés
 
-- **🎯 Format Edison (Pré-Xyz) :** les 7 cadres classiques (*Normal, Effet, Rituel, Fusion, Synchro, Magie, Piège*).
-- **📥 Import multi-format :** texte libre, fichiers **`.ydk`** (glisser-déposer) et liens **`ydke://`**.
-- **🎨 Moteur Canvas 5 couches (`813 × 1185 px`) :** texte justifié avec mise à l'échelle automatique, gestion des quantités, artworks alternatifs/personnalisés et filigrane proxy.
+- **🎯 Format Edison d'abord (Pré-Xyz) :** construit autour des 7 cadres de l'ère Edison (*Normal, Effet, Rituel, Fusion, Synchro, Magie, Piège*), dessine aussi les cartes Xyz, Pendule, Lien, Jeton, Compétence et Dieux Égyptiens.
+- **📥 Import multi-format :** texte libre, fichiers **`.ydk`** (glisser-déposer) et liens **`ydke://`**, avec ou sans le side deck, en remplaçant la liste actuelle ou en ajoutant les cartes à la suite.
+- **🖼️ Choix des illustrations :** toutes les illustrations de chaque carte sont chargées. Pour les cartes qui en ont plusieurs, choisissez **Standard**, **Alternative** ou **Demander**, qui ouvre une fenêtre avec une miniature de chaque illustration.
+- **🎨 Moteur Canvas 5 couches (`813 × 1185 px`) :** texte justifié avec mise à l'échelle automatique, gestion des quantités, artworks alternatifs/personnalisés, duplication des cartes (⧉) et filigrane proxy.
+- **📏 Texte qui ne tient pas :** les textes longs rétrécissent pas à pas, jusqu'à 13 px (11 px dans l'effet Pendule). Sous les cadres **Texte d'effet** et **Effet Pendule**, ✎ et le créateur de cartes indiquent combien de lignes tiennent. Un texte encore trop long à la plus petite taille fait passer cette ligne en ambre et propose **Réduire pour ajuster** (lignes plus serrées, lettres de la même taille) ou **Imprimer sans ces lignes** (la question revient quand le texte ou la mise en page change) ; **Annuler ce choix** revient en arrière. Une carte qui perd des lignes sans choix affiche ⚠ sur sa vignette, et **Générer et Télécharger PDF** liste d'abord ces cartes : modifiez-en une, réduisez-les, imprimez-les sans ces lignes ou annulez.
+- **📝 Options de texte :** les cartes Magie en anglais peuvent dire « Magic », comme les anciennes cartes. Les Monstres Normaux n'ont pas « Normal » sur leur ligne de Type (le cadre jaune le montre déjà), sauf si vous cochez l'option qui le remet.
+- **✏️ Éditeur et créateur de cartes :** ✎, ou un clic sur la carte elle-même, ouvre une fenêtre de modification avec aperçu en direct (nom, ligne de Type, textes, ATK/DEF, Attribut, Niveau/Rang, Échelles Pendule, Flèches Lien et Classe Lien, icône Magie/Piège) ; chaque champ a son bouton Rétablir et les modifications s'appliquent à chaque copie et au PDF. La ligne de Type des monstres a des cases pour le Type, l'Invocation, Pendule, la Capacité, Syntoniseur et Effet/Normal, avec les mots de la langue choisie ; vous pouvez toujours écrire la ligne à la main. **+ Carte personnalisée** crée une carte de zéro dans tout cadre que l'application dessine, plus Dark Synchro et Légendaire, avec votre illustration. Les cases de la ligne de Type ne proposent que les mots du type de carte choisi, et la ligne s'adapte quand vous changez de type. Une carte qui a plusieurs illustrations a un sélecteur `‹ 1/N ›` dans le créateur pour en choisir une. **+ Jeton Monstre** et **+ Jeton non-Monstre** ajoutent des Jetons vierges. ⧉ ajoute à nouveau une carte avec une autre de ses illustrations, et les doublons gardent des illustrations différentes, pour imprimer plusieurs illustrations d'une même carte ; il peut aussi ouvrir le créateur à partir de cette carte, avec son texte, ses modifications et son illustration.
 - **🔖 Code de Set (`GPRX-FR001`, ...)** avec registre JSON persistant et synchronisation Google Sheets optionnelle.
-- **🖨️ Export PDF (`jsPDF`) :** grille **3×3** centrée sur **A4 / Letter**, traits de coupe et dos **recto/verso en miroir**.
+- **🏅 Édition, code de set et passcode :** le panneau Filigrane Proxy règle l'édition que chaque carte imprime sous son illustration (*1st Edition* avec son « st » en exposant, *LIMITED EDITION*, *SPEED DUEL*, *DUEL TERMINAL* ou votre propre texte) et si le code de set et le passcode sont les originaux, masqués ou votre propre texte. Dans ✎, une carte peut choisir les siens, ainsi que son propre texte de filigrane ou aucun. Les cartes Pendule les impriment là où les impriment les vraies cartes Pendule.
+- **🖨️ Export PDF (`jsPDF`) :** grille centrée avec autant de cartes que la feuille en contient (**A5** à **A2**, **Letter**, **Legal**, **Tabloid**), curseurs d'échelle (70–130 %) et d'espacement (0–10 mm), traits de coupe, fond perdu, bordure de coupe en option (0,5 ou 1 mm), marge de sécurité de l'imprimante de 10 mm en option (désactivée par défaut) et dos **recto/verso en miroir**, à choisir parmi les miniatures de neuf dos (TCG, OCG, Coréen, Proxy Forge, Classique, Original, Master Duel, Hiéroglyphes, Anime) ou votre propre image.
+- **👁️ Aperçu avant impression :** le sélecteur **Cartes / Aperçu avant impression** montre les feuilles que le PDF imprimera, chaque recto suivi de son verso en miroir quand un dos est choisi.
+- **✂️ Siser Print & Cut (expérimental) :** marques de repérage Siser en option dans le PDF et fichier de découpe SVG avec les contours des cartes, pour découper la feuille imprimée avec Leonardo Design Studio (étapes dans le [README anglais](./README.en.md)).
+- **🌗 Thèmes de couleur :** le menu des thèmes de la barre d'outils passe l'interface de Proxy Forge (par défaut) à Duel Disk, Millénium, Table de Duel, Classeur ou Original. Les cartes et les PDF restent identiques avec chaque thème.
+- **💾 Paramètres enregistrés :** **Enregistrer les paramètres**, en bas de la barre latérale, garde les paramètres de la barre latérale pour votre prochaine visite, et télécharger un PDF ou un fichier de découpe les enregistre aussi. Ils restent dans votre navigateur, pour l'adresse où vous avez ouvert l'app, et n'en sortent jamais. Avec la version locale, **Générer et Télécharger PDF** envoie les cartes (leur texte, leurs modifications et les illustrations importées), le dos et les options du PDF au backend Python qui tourne sur votre ordinateur, et c'est lui qui crée le PDF ; l'app en ligne le crée dans votre navigateur. **Revenir aux paramètres enregistrés** et **Rétablir les paramètres par défaut** annulent vos changements. Un dos importé n'est pas conservé.
 
 ---
 
@@ -53,7 +62,7 @@ Vous avez repéré un bug ou une traduction manquante ? **Ouvrez une Issue sur G
 
 👉 **[Signaler un Bug sur GitHub](https://github.com/GregorioCavulla/YGO_ProxyForge/issues)**
 
-Pour l'instant, le générateur se concentre sur le **format Edison** (car c'est le format auquel je joue !), mais selon l'intérêt de la communauté et le soutien volontaire au développement open-source, je pourrais envisager d'ajouter les formats plus récents (**Xyz, Pendule, Lien**).
+Le générateur est construit autour du **format Edison** (car c'est le format auquel je joue !). Il dessine désormais aussi les cartes **Xyz, Pendule, Lien, Compétence et Dieux Égyptiens** : si l'une d'elles s'imprime mal, ouvrez une issue.
 
 <div align="center">
 
@@ -73,5 +82,5 @@ Pour les grands decks (**plus de 54 cartes**), la génération PDF dans le navig
 
 ## ⚖️ Mentions Légales & Fair Use
 
-Projet fan-made non officiel destiné exclusivement au **playtest amical et hors tournoi** (`PROXY - NOT FOR TOURNAMENT USE`). Non affilié à Konami Digital Entertainment, Studio Dice, Shueisha ou Kazuki Takahashi. Données et illustrations issues de l'[API publique YGOPRODeck](https://ygoprodeck.com/api-guide/). Code source original sous [licence MIT](./LICENSE).
+Projet fan-made non officiel destiné exclusivement au **playtest amical et hors tournoi** (`PROXY - NOT FOR TOURNAMENT USE`). Non affilié à Konami Digital Entertainment, Studio Dice, Shueisha ou Kazuki Takahashi. Données et illustrations issues de l'[API publique YGOPRODeck](https://ygoprodeck.com/api-guide/). L'application et ses téléchargements incluent deux petites tables tirées du texte des cartes : `token_stats.json` (Attribut, Niveau, ATK et DEF de 102 Jetons, lus dans le texte des cartes de YGOPRODeck par `tools/gen_token_stats.py`) et `edison_errata.json` (le texte anglais d'avant errata de 90 cartes). Les dos de cartes officiels TCG, OCG et coréen viennent de [Yugipedia](https://yugipedia.com) ; les dos Master Duel, hiéroglyphes et anime viennent du projet [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy). Code source original sous [licence MIT](./LICENSE).
 

@@ -1,12 +1,13 @@
 <!DOCTYPE html>
-<html lang="it">
+<html lang="en">
 
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YGO Edison Proxy Forge</title>
   <link id="favicon-link" rel="icon" type="image/png" href="./assets/LogoLight.png" />
-  <link rel="stylesheet" href="./css/style.css?v=4" />
+  <script>try { const theme = localStorage.getItem('gprx_theme'); if (theme) document.documentElement.dataset.theme = theme; } catch {}</script>
+  <link rel="stylesheet" href="./css/style.css?v=6" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
   <script type="module" src="./js/app.js"></script>
 </head>
@@ -24,9 +25,9 @@
         </div>
         <div class="lang-picker">
           <label for="lang-select" class="sr-only" data-i18n="langLabel">Lingua</label>
-          <select id="lang-select" aria-label="Lingua">
-            <option value="it" selected>IT</option>
-            <option value="en">EN</option>
+          <select id="lang-select">
+            <option value="it">IT</option>
+            <option value="en" selected>EN</option>
             <option value="fr">FR</option>
             <option value="de">DE</option>
             <option value="pt">PT</option>
@@ -44,12 +45,56 @@
           <input id="ydk-file-input" type="file" accept=".ydk,.txt" hidden />
         </div>
 
+        <div class="form-group checkbox-group">
+          <label for="include-side-toggle">
+            <input id="include-side-toggle" type="checkbox" checked />
+            <span data-i18n="includeSideLabel">Include the side deck</span>
+          </label>
+          <label for="replace-list-toggle">
+            <input id="replace-list-toggle" type="checkbox" checked />
+            <span data-i18n="replaceListLabel">Replace the current list</span>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <span id="art-pref-label" class="edit-field-label" data-i18n="artPrefLabel">Cards with other artworks</span>
+          <div id="art-pref-picker" class="edit-chip-picker" role="radiogroup" aria-labelledby="art-pref-label">
+            <label class="edit-chip">
+              <input type="radio" name="art-pref" value="standard" />
+              <span class="edit-chip-label" data-i18n="artPrefStandard">Standard</span>
+            </label>
+            <label class="edit-chip">
+              <input type="radio" name="art-pref" value="alternate" />
+              <span class="edit-chip-label" data-i18n="artPrefAlternate">Alternate</span>
+            </label>
+            <label class="edit-chip">
+              <input type="radio" name="art-pref" value="ask" checked />
+              <span class="edit-chip-label" data-i18n="artPrefAsk">Ask</span>
+            </label>
+          </div>
+        </div>
+
         <div class="btn-row">
           <button id="load-deck-btn" type="button" class="btn btn-primary" data-i18n="loadDeckBtn">
             Carica Deck
           </button>
           <button id="clear-deck-btn" type="button" class="btn btn-secondary" data-i18n="clearDeckBtn">
             Svuota
+          </button>
+        </div>
+
+        <div class="token-btn-grid">
+          <button id="add-monster-token-btn" type="button" class="btn btn-secondary" data-i18n="addMonsterTokenBtn">
+            + Monster Token
+          </button>
+          <button id="add-nonmonster-token-btn" type="button" class="btn btn-secondary" data-i18n="addNonMonsterTokenBtn">
+            + Non-monster Token
+          </button>
+          <button id="add-custom-card-btn" type="button" class="btn btn-secondary" data-i18n="addCustomCardBtn">
+            + Custom Card
+          </button>
+          <button id="refetch-token-stats-btn" type="button" class="btn btn-secondary" data-i18n="refetchTokenStatsBtn">
+            Refetch Token Stats
           </button>
         </div>
 
@@ -60,6 +105,20 @@
           </label>
           <button id="open-errata-modal-btn" type="button" class="link-btn" data-i18n="suggestErrataLink">Manca un testo
             pre-errata? Suggeriscilo su GitHub</button>
+        </div>
+
+        <div class="form-group checkbox-group">
+          <label for="magic-wording-toggle">
+            <input id="magic-wording-toggle" type="checkbox" />
+            <span data-i18n="magicWordingLabel">Spell cards say "Magic" instead of "Spell"</span>
+          </label>
+        </div>
+
+        <div class="form-group checkbox-group">
+          <label for="show-normal-toggle">
+            <input id="show-normal-toggle" type="checkbox" />
+            <span data-i18n="showNormalLabel">Normal monsters say "Normal" on their type line</span>
+          </label>
         </div>
 
         <div id="progress-container" class="progress-wrap" hidden>
@@ -88,18 +147,100 @@
             <span data-i18n="watermarkEffectLogoLabel">Logo in trasparenza nel box effetto</span>
           </label>
         </div>
+        <!-- Edition, set code and passcode of every card; the text box shows for Custom text -->
+        <div class="form-group">
+          <label id="edition-label" for="edition-choice" data-i18n="editionLabel">Edition</label>
+          <select id="edition-choice">
+            <option value="none" selected data-i18n="editionNone">None</option>
+            <option value="1st Edition">1st Edition</option>
+            <option value="LIMITED EDITION">LIMITED EDITION</option>
+            <option value="SPEED DUEL">SPEED DUEL</option>
+            <option value="DUEL TERMINAL">DUEL TERMINAL</option>
+            <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+          </select>
+          <input id="edition-custom" type="text" aria-labelledby="edition-label" hidden />
+        </div>
+        <div class="form-group">
+          <label id="set-code-label" for="set-code-choice" data-i18n="setCodeLabel">Set code</label>
+          <select id="set-code-choice">
+            <option value="original" selected data-i18n="cardTextOriginal">Original</option>
+            <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+            <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+          </select>
+          <input id="set-code-custom" type="text" aria-labelledby="set-code-label" hidden />
+        </div>
+        <div class="form-group">
+          <label id="passcode-label" for="passcode-choice" data-i18n="passcodeLabel">Passcode</label>
+          <select id="passcode-choice">
+            <option value="original" selected data-i18n="cardTextOriginal">Original</option>
+            <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+            <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+          </select>
+          <input id="passcode-custom" type="text" aria-labelledby="passcode-label" hidden />
+        </div>
       </section>
 
       <section class="panel">
         <h2 data-i18n="backTitle">Retro Carta</h2>
         <div class="form-group">
-          <label for="back-mode" data-i18n="backModeLabel">Tipo retro</label>
-          <select id="back-mode">
-            <option value="proxyforge" data-i18n="backProxyForge">Proxy Forge (con Logo)</option>
-            <option value="classic" data-i18n="backClassic">YGO Classico</option>
-            <option value="none" selected data-i18n="backNone">Nessuno (solo fronte)</option>
-            <option value="custom" data-i18n="backCustom">Immagine personalizzata</option>
-          </select>
+          <span id="back-mode-label" class="edit-field-label" data-i18n="backModeLabel">Tipo retro</span>
+          <div id="back-mode-picker" class="edit-chip-picker" role="radiogroup" aria-labelledby="back-mode-label">
+            <div class="edit-chip-picker edit-chip-thumbs">
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="tcg" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_TCG.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backTcg">TCG (Konami)</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="ocg" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_OCG.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backOcg">OCG (giapponese)</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="kr" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_KR.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backKr">Coreano</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="proxyforge" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_hd_ProxyForge.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backProxyForge">Proxy Forge (con Logo)</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="classic" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_hd.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backClassic">YGO Classico</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="og" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_OG.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backOg">YGO Originale</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="masterduel" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_MasterDuel.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backMasterDuel">Master Duel</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="hieroglyphs" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_Hieroglyphs.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backHieroglyphs">Geroglifici</span>
+              </label>
+              <label class="edit-chip">
+                <input type="radio" name="back-mode" value="anime" />
+                <img src="./assets/backs/thumbs/Back_card_yugioh_Anime.webp" alt="" loading="lazy" />
+                <span class="edit-chip-label" data-i18n="backAnime">Anime</span>
+              </label>
+            </div>
+            <label class="edit-chip">
+              <input type="radio" name="back-mode" value="none" checked />
+              <span class="edit-chip-label" data-i18n="backNone">Nessuno (solo fronte)</span>
+            </label>
+            <label class="edit-chip">
+              <input type="radio" name="back-mode" value="custom" />
+              <span class="edit-chip-label" data-i18n="backCustom">Immagine personalizzata</span>
+            </label>
+          </div>
         </div>
         <div id="back-upload-group" class="form-group" hidden>
           <label for="back-file-input" data-i18n="backUploadLabel">Carica retro</label>
@@ -109,40 +250,78 @@
 
       <section class="panel">
         <h2 data-i18n="pdfTitle">Impostazioni PDF</h2>
-        <div class="form-grid-2">
-          <div class="form-group">
-            <label for="pdf-format" data-i18n="pdfFormatLabel">Formato foglio</label>
-            <select id="pdf-format">
-              <option value="a4" selected>A4 (210×297 mm)</option>
-              <option value="letter">Letter (215.9×279.4 mm)</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label for="pdf-scale" data-i18n="pdfScaleLabel">Scala (%)</label>
-            <input id="pdf-scale" type="number" min="80" max="115" step="0.5" value="100" />
-          </div>
+        <div class="form-group">
+          <label for="pdf-format" data-i18n="pdfFormatLabel">Formato foglio</label>
+          <select id="pdf-format">
+            <option value="a5">A5 (148×210 mm)</option>
+            <option value="a4" selected>A4 (210×297 mm)</option>
+            <option value="letter">Letter (215.9×279.4 mm)</option>
+            <option value="legal">Legal (215.9×355.6 mm)</option>
+            <option value="a3">A3 (297×420 mm)</option>
+            <option value="tabloid">Tabloid (279.4×431.8 mm)</option>
+            <option value="a2">A2 (420×594 mm)</option>
+          </select>
         </div>
-        <div class="form-grid-2">
-          <div class="form-group">
+        <div class="form-group">
+          <div class="edit-field-head">
+            <label for="pdf-scale" data-i18n="pdfScaleLabel">Scala (%)</label>
+            <output id="pdf-scale-value" for="pdf-scale">100%</output>
+          </div>
+          <input id="pdf-scale" type="range" min="70" max="130" step="1" value="100" />
+        </div>
+        <div class="form-group">
+          <div class="edit-field-head">
             <label for="pdf-gap" data-i18n="pdfGapLabel">Spazio tra carte (mm)</label>
-            <input id="pdf-gap" type="number" min="0" max="10" step="0.5" value="1" />
+            <output id="pdf-gap-value" for="pdf-gap">1 mm</output>
           </div>
-          <div class="form-group checkbox-group">
-            <label for="pdf-crop-marks">
-              <input id="pdf-crop-marks" type="checkbox" checked />
-              <span data-i18n="pdfCropMarksLabel">Crocini di taglio agli angoli</span>
-            </label>
+          <input id="pdf-gap" type="range" min="0" max="10" step="0.5" value="1" />
+        </div>
+        <div class="form-group">
+          <div class="edit-field-head">
+            <label for="pdf-cut-border" data-i18n="pdfCutBorderLabel">Bordo di taglio (mm)</label>
+            <output id="pdf-cut-border-value" for="pdf-cut-border">0 mm</output>
           </div>
+          <input id="pdf-cut-border" type="range" min="0" max="1" step="0.5" value="0" />
         </div>
         <div class="form-group checkbox-group">
+          <label for="pdf-crop-marks">
+            <input id="pdf-crop-marks" type="checkbox" checked />
+            <span data-i18n="pdfCropMarksLabel">Crocini di taglio agli angoli</span>
+          </label>
           <label for="pdf-bleed">
             <input id="pdf-bleed" type="checkbox" checked />
             <span data-i18n="pdfBleedLabel">Bleed tipografico (+0,5 mm per lato)</span>
+          </label>
+          <label for="pdf-safety-margin">
+            <input id="pdf-safety-margin" type="checkbox" />
+            <span data-i18n="pdfSafetyMarginLabel">Margine di sicurezza stampante (10 mm)</span>
+          </label>
+          <label for="pdf-registration-marks">
+            <input id="pdf-registration-marks" type="checkbox" />
+            <span data-i18n="pdfRegistrationMarksLabel">Segni di registro Siser Print &amp; Cut</span>
           </label>
         </div>
 
         <button id="export-pdf-btn" type="button" class="btn btn-accent btn-full" disabled data-i18n="exportPdfBtn">
           Genera e Scarica PDF
+        </button>
+        <button id="export-cut-file-btn" type="button" class="btn btn-secondary btn-full" data-i18n="exportCutFileBtn">
+          Scarica file di taglio (SVG)
+        </button>
+      </section>
+
+      <section class="panel">
+        <h2 data-i18n="settingsTitle">Settings</h2>
+        <button id="save-settings-btn" type="button" class="btn btn-secondary" data-i18n="saveSettingsBtn">
+          Save settings
+        </button>
+        <button id="reset-saved-settings-btn" type="button" class="btn btn-secondary" hidden
+          data-i18n="resetSavedSettingsBtn">
+          Reset to saved
+        </button>
+        <button id="reset-default-settings-btn" type="button" class="btn btn-secondary" hidden
+          data-i18n="resetDefaultSettingsBtn">
+          Reset to defaults
         </button>
       </section>
     </aside>
@@ -158,7 +337,29 @@
           <a href="https://github.com/GregorioCavulla/YGO_ProxyForge/issues/new" target="_blank"
             rel="noopener noreferrer" class="toolbar-link toolbar-link-bug" data-i18n="reportBugBtn">Segnala un Bug</a>
         </div>
-        <span id="total-cards-badge" class="badge">0 carte</span>
+        <span id="view-switch-label" class="sr-only" data-i18n="viewSwitchLabel">Vista</span>
+        <div id="view-switch" class="edit-chip-picker" role="radiogroup" aria-labelledby="view-switch-label">
+          <label class="edit-chip">
+            <input type="radio" name="view" value="cards" checked />
+            <span class="edit-chip-label" data-i18n="viewCards">Carte</span>
+          </label>
+          <label class="edit-chip">
+            <input type="radio" name="view" value="print" />
+            <span class="edit-chip-label" data-i18n="viewPrintPreview">Anteprima di stampa</span>
+          </label>
+        </div>
+        <div class="toolbar-end">
+          <label for="theme-select" class="sr-only" data-i18n="themeLabel">Tema</label>
+          <select id="theme-select">
+            <option value="">Proxy Forge</option>
+            <option value="duel-disk">Duel Disk</option>
+            <option value="millennium" data-i18n="themeMillennium">Millennio</option>
+            <option value="duel-table" data-i18n="themeDuelTable">Tavolo da Duello</option>
+            <option value="binder" data-i18n="themeBinder">Raccoglitore</option>
+            <option value="original" data-i18n="themeOriginal">Originale</option>
+          </select>
+          <span id="total-cards-badge" class="badge">0 carte</span>
+        </div>
       </div>
 
       <div id="large-deck-warning" class="large-deck-warning" role="alert" hidden>
@@ -168,14 +369,24 @@
           rel="noopener noreferrer" class="large-deck-warning-link" data-i18n="largeDeckWarningLink">Scarica Release Locale</a>
       </div>
 
-      <div id="preview-empty" class="preview-empty">
-        <h2 data-i18n="previewEmptyTitle">Nessuna carta caricata</h2>
-        <p data-i18n="previewEmptyDesc">
-          Incolla una decklist, un link ydke:// o carica un file .ydk nella barra laterale per generare le proxy.
-        </p>
-      </div>
+      <!-- The cards or the print preview; dimmed under a spinner while cards load or a PDF is made -->
+      <div id="preview-content" class="preview-content">
+        <div id="preview-empty" class="preview-empty">
+          <h2 data-i18n="previewEmptyTitle">Nessuna carta caricata</h2>
+          <p data-i18n="previewEmptyDesc">
+            Incolla una decklist, un link ydke:// o carica un file .ydk nella barra laterale per generare le proxy.
+          </p>
+        </div>
 
-      <div id="preview-grid" class="preview-grid"></div>
+        <div id="preview-grid" class="preview-grid"></div>
+        <div id="print-preview" class="print-preview" hidden></div>
+        <div id="preview-busy" class="preview-busy" hidden>
+          <div class="preview-busy-inner">
+            <img src="./assets/LogoLight.png" alt="" class="brand-logo busy-logo" width="96" height="96" />
+            <p id="preview-busy-text" class="preview-busy-text"></p>
+          </div>
+        </div>
+      </div>
 
       <footer class="app-footer">
         <div class="footer-links">
@@ -193,11 +404,13 @@
     </main>
   </div>
 
-  <dialog id="errata-modal" class="modal">
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <dialog id="errata-modal" class="modal" aria-labelledby="errata-title">
     <form id="errata-form" class="modal-card" method="dialog">
       <div class="modal-header">
-        <h2 data-i18n="errataModalTitle">Suggerisci Testo Pre-Errata Edison</h2>
-        <button id="errata-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+        <h2 id="errata-title" data-i18n="errataModalTitle">Suggerisci Testo Pre-Errata Edison</h2>
+        <button id="errata-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
       </div>
 
       <div class="form-group">
@@ -237,6 +450,418 @@
         </button>
         <button id="errata-submit-btn" type="submit" class="btn btn-primary" data-i18n="errataSubmitBtn">
           Apri Issue su GitHub
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="art-chooser-modal" class="modal" aria-labelledby="art-chooser-title">
+    <form id="art-chooser-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 id="art-chooser-title" data-i18n="artChooserTitle">Choose artworks</h2>
+        <button id="art-chooser-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
+      </div>
+      <p class="modal-hint" data-i18n="artChooserHint">
+        These cards have other artworks. Pick the one to print for each (‹ › on the card changes it later).
+      </p>
+      <!-- One row per card, filled by js/art_chooser.js -->
+      <div id="art-chooser-list" class="art-chooser-list"></div>
+      <div class="btn-row">
+        <button type="submit" class="btn btn-primary" data-i18n="artChooserDoneBtn">Done</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="duplicate-modal" class="modal" aria-labelledby="duplicate-title">
+    <form id="duplicate-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 id="duplicate-title" data-i18n="duplicateTitle">Duplicate card</h2>
+        <button id="duplicate-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
+      </div>
+      <div class="art-chooser-list">
+        <div class="form-group">
+          <h3 id="duplicate-name" class="art-chooser-name"></h3>
+          <!-- The artworks the duplicate can take, filled by js/duplicate_card.js -->
+          <div id="duplicate-art-picker" class="edit-chip-picker edit-chip-thumbs" role="radiogroup"
+            aria-labelledby="duplicate-name"></div>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button id="duplicate-custom-btn" type="button" class="btn btn-secondary" data-i18n="duplicateCustomBtn">
+          Make a custom card
+        </button>
+        <button type="submit" class="btn btn-primary" data-i18n="duplicateAddBtn">Add with this artwork</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Asked before a Replace import that loaded some cards while the card service failed for others -->
+  <dialog id="replace-confirm-modal" class="modal" aria-labelledby="replace-confirm-title"
+    aria-describedby="replace-confirm-counts">
+    <form id="replace-confirm-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 id="replace-confirm-title" data-i18n="replaceConfirmTitle">Some cards did not load</h2>
+        <button id="replace-confirm-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
+      </div>
+      <!-- The counts, written by js/app.js when the dialog opens -->
+      <p id="replace-confirm-counts" class="replace-confirm-counts"></p>
+      <p class="modal-hint" data-i18n="replaceConfirmQuestion">
+        Replace the current list with the cards that loaded? Cancel keeps the list, its edits and its photos as they are.
+      </p>
+      <div class="btn-row">
+        <button id="replace-confirm-cancel-btn" type="button" class="btn btn-secondary" data-i18n="errataCancelBtn"
+          autofocus>
+          Cancel
+        </button>
+        <button type="submit" class="btn btn-primary" data-i18n="replaceConfirmBtn">Replace the list</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Asked at Export PDF while cards have text that loses lines with no choice for it (js/app.js) -->
+  <dialog id="text-fit-modal" class="modal" aria-labelledby="text-fit-title" aria-describedby="text-fit-hint">
+    <form id="text-fit-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 id="text-fit-title" data-i18n="fitExportTitle">Some card text does not fit</h2>
+        <button id="text-fit-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
+      </div>
+      <p id="text-fit-hint" class="modal-hint" data-i18n="fitExportBody">
+        These cards have more text than their box holds, even at the smallest size. Choose what the PDF prints.
+      </p>
+      <!-- One row per card and box, written by js/app.js when the dialog opens -->
+      <ul id="text-fit-list" class="text-fit-list"></ul>
+      <div class="btn-row">
+        <button id="text-fit-cancel-btn" type="button" class="btn btn-secondary" data-i18n="errataCancelBtn" autofocus>
+          Cancel
+        </button>
+        <button id="text-fit-accept-btn" type="button" class="btn btn-secondary" data-i18n="fitAcceptBtn">
+          Print without these lines
+        </button>
+        <button id="text-fit-shrink-btn" type="submit" class="btn btn-primary" data-i18n="fitShrinkBtn">
+          Shrink to fit
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="card-edit-modal" class="modal" aria-labelledby="card-edit-title">
+    <form id="card-edit-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 id="card-edit-title" data-i18n="editModalTitle">Edit Card</h2>
+        <button id="card-edit-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
+      </div>
+      <p class="modal-hint" data-i18n="editModalHint">Changes apply to every copy of this card.</p>
+
+      <div class="card-edit-layout">
+        <div class="card-edit-preview">
+          <canvas id="card-edit-preview-canvas" class="proxy-canvas" width="813" height="1185"
+            aria-hidden="true"></canvas>
+          <!-- Custom cards only: the card type with the artwork's upload and reset, and for Legendary
+               whether it prints ATK and DEF -->
+          <div id="card-edit-custom" class="form-group card-edit-custom" hidden>
+            <label for="card-edit-card-type" data-i18n="customTypeLabel">Card Type</label>
+            <div class="card-edit-type-row">
+              <select id="card-edit-card-type"></select>
+              <button id="card-edit-art-upload" type="button" class="btn-mini btn-upload-art">🖼</button>
+              <input id="card-edit-art-input" type="file" accept="image/*" hidden />
+              <button id="card-edit-art-reset" type="button" class="btn-mini btn-reset-art">↺</button>
+            </div>
+            <!-- A card with several artworks (made from a card): ‹ n/N › steps through them -->
+            <div id="card-edit-art-switch" class="art-group" hidden>
+              <button id="card-edit-art-prev" type="button" class="btn-mini">‹</button>
+              <span id="card-edit-art-label" class="art-label"></span>
+              <button id="card-edit-art-next" type="button" class="btn-mini">›</button>
+            </div>
+            <div id="card-edit-legendary-stats-box">
+              <label class="edit-check" for="card-edit-legendary-stats">
+                <input id="card-edit-legendary-stats" type="checkbox" />
+                <span><span data-i18n="editAtkLabel">ATK</span> / <span data-i18n="editDefLabel">DEF</span></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-edit-fields">
+          <!-- Each field: data-edit-field ties it to its Reset (data-reset-field); js/card_edit.js
+               hides the fields a card does not print -->
+          <div class="form-group edit-field" data-edit-field="name">
+            <div class="edit-field-head">
+              <label for="card-edit-name" data-i18n="editNameLabel">Name</label>
+              <button type="button" class="btn-field-reset" data-reset-field="name"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <input id="card-edit-name" type="text" />
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="typeLine">
+            <div class="edit-field-head">
+              <label for="card-edit-typeline" data-i18n="editTypeLineLabel">Type line</label>
+              <button type="button" class="btn-field-reset" data-reset-field="typeLine"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <!-- Monster type lines: one slot per part, in print order. The slots only read and
+                 write the text box below, which stays free to edit -->
+            <div id="card-edit-type-slots" class="edit-type-slots">
+              <label>
+                <span data-i18n="editTypeSlotType">Type</span>
+                <input id="card-edit-type-race" type="text" list="card-edit-type-races" />
+              </label>
+              <datalist id="card-edit-type-races"></datalist>
+              <label><span>Summon</span><select></select></label>
+              <label><span>Pendulum</span><select></select></label>
+              <label><span>Ability</span><select></select></label>
+              <label><span>Tuner</span><select></select></label>
+              <label><span>Effect / Normal</span><select></select></label>
+              <p id="card-edit-type-custom" class="edit-hint" data-i18n="editTypeLineCustom" hidden>
+                Custom line: the slots turn back on when the text fits them.</p>
+            </div>
+            <input id="card-edit-typeline" type="text" />
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="attribute">
+            <div class="edit-field-head">
+              <span id="card-edit-attribute-label" class="edit-field-label"
+                data-i18n="editAttributeLabel">Attribute</span>
+              <button type="button" class="btn-field-reset" data-reset-field="attribute"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <div id="card-edit-attribute" class="edit-chip-picker" role="radiogroup"
+              aria-labelledby="card-edit-attribute-label"></div>
+          </div>
+
+          <div class="edit-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="level">
+              <div class="edit-field-head">
+                <label id="card-edit-level-label" for="card-edit-level">Level</label>
+                <button type="button" class="btn-field-reset" data-reset-field="level"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <input id="card-edit-level" type="number" min="0" max="12" step="1" data-edit-key="level" />
+            </div>
+
+            <div class="form-group edit-field" data-edit-field="levelSide">
+              <div class="edit-field-head">
+                <span id="card-edit-level-side-label" class="edit-field-label"
+                  data-i18n="editLevelSideLabel">Star side</span>
+                <button type="button" class="btn-field-reset" data-reset-field="levelSide"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <div id="card-edit-level-side" class="edit-chip-picker" role="radiogroup"
+                aria-labelledby="card-edit-level-side-label">
+                <label class="edit-chip">
+                  <input type="radio" name="card-edit-level-side" value="left" />
+                  <span class="edit-chip-label" data-i18n="editPendScaleLeftLabel">Left</span>
+                </label>
+                <label class="edit-chip">
+                  <input type="radio" name="card-edit-level-side" value="right" />
+                  <span class="edit-chip-label" data-i18n="editPendScaleRightLabel">Right</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="form-group edit-field" data-edit-field="pendScale">
+              <div class="edit-field-head">
+                <label for="card-edit-scale" data-i18n="editPendScaleLabel">Pendulum Scale</label>
+                <button type="button" class="btn-field-reset" data-reset-field="pendScale"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <div id="card-edit-scale-both">
+                <input id="card-edit-scale" type="number" min="0" max="13" step="1"
+                  data-edit-key="pendScaleLeft" />
+              </div>
+              <div id="card-edit-scale-sides" class="edit-scale-sides" hidden>
+                <label class="edit-inline-input">
+                  <span data-i18n="editPendScaleLeftLabel">Left</span>
+                  <input id="card-edit-scale-left" type="number" min="0" max="13" step="1"
+                    data-edit-key="pendScaleLeft" />
+                </label>
+                <label class="edit-inline-input">
+                  <span data-i18n="editPendScaleRightLabel">Right</span>
+                  <input id="card-edit-scale-right" type="number" min="0" max="13" step="1"
+                    data-edit-key="pendScaleRight" />
+                </label>
+              </div>
+              <label class="edit-check" for="card-edit-scale-split">
+                <input id="card-edit-scale-split" type="checkbox" />
+                <span data-i18n="editPendScaleSplitLabel">Different left and right Scales</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="edit-row edit-link-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="linkArrows">
+              <div class="edit-field-head">
+                <span id="card-edit-arrows-label" class="edit-field-label"
+                  data-i18n="editLinkArrowsLabel">Link Arrows</span>
+                <button type="button" class="btn-field-reset" data-reset-field="linkArrows"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <div id="card-edit-arrows" class="link-arrow-grid" role="group"
+                aria-labelledby="card-edit-arrows-label"></div>
+              <p id="card-edit-arrows-hint" class="edit-hint"></p>
+            </div>
+
+            <div class="form-group edit-field" data-edit-field="linkRating">
+              <div class="edit-field-head">
+                <label for="card-edit-link-rating" data-i18n="editLinkRatingLabel">Link Rating</label>
+                <button type="button" class="btn-field-reset" data-reset-field="linkRating"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <input id="card-edit-link-rating" type="number" min="1" max="8" step="1"
+                data-edit-key="linkRating" />
+            </div>
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="spellTrapIcon">
+            <div class="edit-field-head">
+              <span id="card-edit-icon-label" class="edit-field-label" data-i18n="editIconLabel">Icon</span>
+              <button type="button" class="btn-field-reset" data-reset-field="spellTrapIcon"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <div id="card-edit-icon" class="edit-chip-picker" role="radiogroup"
+              aria-labelledby="card-edit-icon-label"></div>
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="pendDesc">
+            <div class="edit-field-head">
+              <label for="card-edit-pend" data-i18n="editPendDescLabel">Pendulum effect</label>
+              <button type="button" class="btn-field-reset" data-reset-field="pendDesc"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <textarea id="card-edit-pend" rows="3"></textarea>
+            <!-- What fits in the box, and the choices when it does not (js/card_edit.js) -->
+            <div id="card-edit-pend-fit" class="edit-fit" data-fit-box="pendDesc" hidden>
+              <p class="edit-hint" aria-live="polite"></p>
+              <button type="button" class="edit-fit-btn" data-fit-action="shrink"
+                data-i18n="fitShrinkBtn">Shrink to fit</button>
+              <button type="button" class="edit-fit-btn" data-fit-action="accept"
+                data-i18n="fitAcceptBtn">Print without these lines</button>
+              <button type="button" class="edit-fit-btn" data-fit-action="undo" data-i18n="fitUndoBtn">Undo</button>
+            </div>
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="desc">
+            <div class="edit-field-head">
+              <label for="card-edit-desc" data-i18n="editDescLabel">Effect text</label>
+              <button type="button" class="btn-field-reset" data-reset-field="desc"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <textarea id="card-edit-desc" rows="7"></textarea>
+            <!-- What fits in the box, and the choices when it does not (js/card_edit.js) -->
+            <div id="card-edit-desc-fit" class="edit-fit" data-fit-box="desc" hidden>
+              <p class="edit-hint" aria-live="polite"></p>
+              <button type="button" class="edit-fit-btn" data-fit-action="shrink"
+                data-i18n="fitShrinkBtn">Shrink to fit</button>
+              <button type="button" class="edit-fit-btn" data-fit-action="accept"
+                data-i18n="fitAcceptBtn">Print without these lines</button>
+              <button type="button" class="edit-fit-btn" data-fit-action="undo" data-i18n="fitUndoBtn">Undo</button>
+            </div>
+          </div>
+
+          <div class="edit-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="atk">
+              <div class="edit-field-head">
+                <label for="card-edit-atk" data-i18n="editAtkLabel">ATK</label>
+                <button type="button" class="btn-field-reset" data-reset-field="atk"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <input id="card-edit-atk" type="text" />
+            </div>
+            <div class="form-group edit-field" data-edit-field="def">
+              <div class="edit-field-head">
+                <label for="card-edit-def" data-i18n="editDefLabel">DEF</label>
+                <button type="button" class="btn-field-reset" data-reset-field="def"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <input id="card-edit-def" type="text" />
+            </div>
+          </div>
+
+          <!-- Texts chosen in the sidebar: "As in the sidebar", or the card's own choice; the text
+               box shows for Custom text -->
+          <div class="edit-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="edition">
+              <div class="edit-field-head">
+                <label id="card-edit-edition-label" for="card-edit-edition"
+                  data-i18n="editionLabel">Edition</label>
+                <button type="button" class="btn-field-reset" data-reset-field="edition"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <select id="card-edit-edition">
+                <option value="" data-i18n="editAsInSidebar">As in the sidebar</option>
+                <option value="none" data-i18n="editionNone">None</option>
+                <option value="1st Edition">1st Edition</option>
+                <option value="LIMITED EDITION">LIMITED EDITION</option>
+                <option value="SPEED DUEL">SPEED DUEL</option>
+                <option value="DUEL TERMINAL">DUEL TERMINAL</option>
+                <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+              </select>
+              <input id="card-edit-edition-custom" type="text"
+                aria-labelledby="card-edit-edition-label" hidden />
+            </div>
+            <div class="form-group edit-field" data-edit-field="setCode">
+              <div class="edit-field-head">
+                <label id="card-edit-set-code-label" for="card-edit-set-code"
+                  data-i18n="setCodeLabel">Set code</label>
+                <button type="button" class="btn-field-reset" data-reset-field="setCode"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <select id="card-edit-set-code">
+                <option value="" data-i18n="editAsInSidebar">As in the sidebar</option>
+                <option value="original" data-i18n="cardTextOriginal">Original</option>
+                <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+                <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+              </select>
+              <input id="card-edit-set-code-custom" type="text"
+                aria-labelledby="card-edit-set-code-label" hidden />
+            </div>
+          </div>
+
+          <div class="edit-row" data-edit-row>
+            <div class="form-group edit-field" data-edit-field="passcode">
+              <div class="edit-field-head">
+                <label id="card-edit-passcode-label" for="card-edit-passcode"
+                  data-i18n="passcodeLabel">Passcode</label>
+                <button type="button" class="btn-field-reset" data-reset-field="passcode"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <select id="card-edit-passcode">
+                <option value="" data-i18n="editAsInSidebar">As in the sidebar</option>
+                <option value="original" data-i18n="cardTextOriginal">Original</option>
+                <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+                <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+              </select>
+              <input id="card-edit-passcode-custom" type="text"
+                aria-labelledby="card-edit-passcode-label" hidden />
+            </div>
+            <div class="form-group edit-field" data-edit-field="watermarkText">
+              <div class="edit-field-head">
+                <label id="card-edit-watermark-label" for="card-edit-watermark"
+                  data-i18n="watermarkTextLabel">Watermark text</label>
+                <button type="button" class="btn-field-reset" data-reset-field="watermarkText"
+                  data-i18n="editFieldReset">Reset</button>
+              </div>
+              <select id="card-edit-watermark">
+                <option value="" data-i18n="editAsInSidebar">As in the sidebar</option>
+                <option value="hidden" data-i18n="cardTextHidden">Hidden</option>
+                <option value="custom" data-i18n="cardTextCustom">Custom text</option>
+              </select>
+              <input id="card-edit-watermark-custom" type="text"
+                aria-labelledby="card-edit-watermark-label" hidden />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="btn-row card-edit-actions">
+        <button id="card-edit-restore-btn" type="button" class="btn btn-reset-edits" data-i18n="editRestoreBtn">
+          Reset all edits
+        </button>
+        <button id="card-edit-cancel-btn" type="button" class="btn btn-secondary" data-i18n="errataCancelBtn">
+          Cancel
+        </button>
+        <button id="card-edit-save-btn" type="submit" class="btn btn-primary" data-i18n="editSaveBtn">
+          Save
         </button>
       </div>
     </form>

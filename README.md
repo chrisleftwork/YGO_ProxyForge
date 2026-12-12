@@ -31,22 +31,31 @@ Vuoi testare al tavolo mazzi Edison (*Alanera*, *Vayu Turbo*, *Frog Monarch*, *Q
 
 ## 🌍 Progettato Multilingua fin dalle basi
 
-A differenza della maggior parte dei generatori bloccati sul solo inglese, **YGO Edison Proxy Forge** gestisce **5 lingue (`IT` default, `EN`, `FR`, `DE`, `PT`)** in ogni singolo dettaglio della carta:
+A differenza della maggior parte dei generatori bloccati sul solo inglese, **YGO Edison Proxy Forge** gestisce **5 lingue (`EN` default, `IT`, `FR`, `DE`, `PT`)** in ogni singolo dettaglio della carta:
 
 - **🌐 Cambio lingua istantaneo:** passa in un clic tutta l'interfaccia e le carte caricate tra **Italiano, Inglese, Francese, Tedesco e Portoghese** senza ricaricare la pagina.
 - **🧠 Ricerca intelligente cross-lingua:** incolla una lista mista (es. `3 Drago Bianco Occhi Blu`, `2 Stardust Dragon`, `1 46986414`, `1 Force de Miroir`) e il client **YGOPRODeck v7** risolve automaticamente ogni carta restituendola **nella lingua che hai selezionato**.
 - **🏷️ Localizzazione completa:** traduce automaticamente Tipi e Sottotipi (`[Bestia Alata / Effetto]`, `[Spellcaster / Synchro]`), intestazioni Magia/Trappola (`[Carta Magia]`, `[Carte Piège]`, `[Zauberkarte]`) e sovrappone il nome dell'Attributo nella lingua corretta (`OSCURITÀ`, `DARK`, `TÉNÈBRES`, `FINSTERNIS`, `TREVAS`).
-- **🔤 Accenti e Maiuscoletto fedeli:** supporto completo ai caratteri accentati (`à è é ì ò ù â ê î ô û ä ö ü ç ã õ...`) e regole di maiuscoletto specifiche per articoli e preposizioni in tutte e 5 le lingue.
+- **🔤 Accenti e maiuscole fedeli:** supporto completo ai caratteri accentati (`à è é ì ò ù â ê î ô û ä ö ü ç ã õ...`). Nomi, righe del tipo e intestazioni Magia/Trappola si stampano esattamente come sono scritti: maiuscole a piena altezza, ogni altra lettera in maiuscoletto, senza cambiare maiuscole e minuscole.
 
 ---
 
 ## ✨ Funzionalità principali
 
-- **🎯 Focus Formato Edison (Pre-Xyz):** supporta tutti e 7 i frame classici (*Normale, Effetto, Rituale, Fusione, Synchro, Magia, Trappola*).
-- **📥 Import multiformato:** liste testuali (con quantità e selettore artwork `[1]`, `[2]`), file **`.ydk`** (drag & drop o file picker) e link **`ydke://`**.
-- **🎨 Motore Canvas a 5 Layer (`813 × 1185 px`):** testo effetto giustificato con auto-scaling progressivo, controlli per singola carta (`−`/`+`, cambio artwork `‹ 1/N ›`, upload artwork locale) e watermark personalizzabile.
+- **🎯 Formato Edison prima di tutto (Pre-Xyz):** costruito attorno ai 7 frame dell'era Edison (*Normale, Effetto, Rituale, Fusione, Synchro, Magia, Trappola*), disegna anche carte Xyz, Pendulum, Link, Segna-Mostro, Abilità (Skill) e Divinità Egizie.
+- **📥 Import multiformato:** liste testuali (con quantità e selettore artwork `[1]`, `[2]`), file **`.ydk`** (drag & drop o file picker) e link **`ydke://`**. Opzioni di import: includere o escludere il side deck, e sostituire la lista attuale o aggiungere le nuove carte in coda.
+- **🖼️ Scelta degli artwork:** vengono caricati tutti gli artwork di ogni carta. Per le carte che ne hanno più di uno scegli **Standard**, **Alternativo** o **Chiedi**, che apre una finestra con una miniatura di ogni artwork.
+- **🎨 Motore Canvas a 5 Layer (`813 × 1185 px`):** testo effetto giustificato con auto-scaling progressivo, controlli per singola carta (`−`/`+`, cambio artwork `‹ 1/N ›`, upload artwork locale, ✎ per modificare la carta, ⧉ per duplicarla) e watermark personalizzabile.
+- **📏 Testo che non entra:** i testi lunghi si riducono passo passo fino a 13 px (11 px nell'effetto Pendulum). Sotto i riquadri **Testo effetto** ed **Effetto Pendulum**, ✎ e il creatore di carte dicono quante righe entrano. Se il testo è troppo lungo anche alla dimensione più piccola, quella riga diventa ambra e propone **Riduci per adattare** (righe più ravvicinate, lettere della stessa grandezza) o **Stampa senza queste righe** (richiesto di nuovo quando cambiano il testo o l'impaginazione); **Annulla scelta** torna indietro. Una carta che perde righe senza una scelta mostra ⚠ sulla sua miniatura, e **Genera e Scarica PDF** elenca prima quelle carte: modificane una, riducile, stampale senza quelle righe oppure annulla.
+- **📝 Opzioni di testo:** le carte Magia in inglese possono dire "Magic", come le carte più vecchie. I Mostri Normali non riportano "Normale" nella riga del tipo (il frame giallo lo mostra già), a meno che non attivi l'opzione che lo rimette.
+- **✏️ Editor e creatore di carte:** ✎, o un clic sulla carta stessa, apre una finestra di modifica con anteprima dal vivo per nome, riga del tipo, testo effetto e Pendulum, ATK/DEF, Attributo, Livello/Rango, Scale Pendulum, Frecce Link e Valore Link, e icona Magia/Trappola. Le modifiche valgono per ogni copia e per il PDF, e ogni campo ha il suo ripristino. La riga del tipo dei mostri ha caselle per Tipo, Evocazione, Pendulum, Abilità, Tuner ed Effetto/Normale, con le parole della lingua scelta; puoi comunque scriverla a mano. **+ Carta personalizzata** crea una carta da zero in qualsiasi frame disegnato dall'app, più Dark Synchro e Leggendaria, con il tuo artwork. Le caselle della riga del tipo offrono solo le parole del tipo di carta scelto, e la riga si adatta quando cambi tipo. Se la carta ha più artwork, il creatore ha un selettore `‹ 1/N ›` per sceglierlo. **+ Segna-Mostro** e **+ Segna-Mostro (non mostro)** aggiungono Segna-Mostri vuoti. ⧉ aggiunge di nuovo una carta con un altro dei suoi artwork, e i duplicati tengono artwork diversi, così un mazzo può stampare più artwork della stessa carta; può anche aprire il creatore partendo da quella carta, con testo, modifiche e artwork.
 - **🔖 Codice Set distintivo (`GPRX-IT001`, `GPRX-EN001`, ...):** numerazione incrementale per carta unica salvata in `localStorage` / `catalog.json` con sync opzionale su Google Sheets.
-- **🖨️ Export PDF pronto per la stampa (`jsPDF`):** griglia **3×3** su **A4** o **Letter** (`59 × 86 mm`), crocini di taglio, fronti PNG lossless e retro duplex **specchiato orizzontalmente**.
+- **🏅 Edizione, codice set e passcode:** il pannello Watermark Proxy imposta l'edizione che ogni carta stampa sotto l'artwork (*1st Edition* con la "st" in apice, *LIMITED EDITION*, *SPEED DUEL*, *DUEL TERMINAL* o un tuo testo) e se codice set e passcode sono quelli originali, nascosti o un tuo testo. In ✎ una carta può scegliere i propri, e un proprio testo del watermark o nessuno. Le carte Pendulum li stampano dove li stampano le vere carte Pendulum.
+- **🖨️ Export PDF pronto per la stampa (`jsPDF`):** griglia centrata con tutte le carte che entrano nel foglio (da **A5** ad **A2**, **Letter**, **Legal**, **Tabloid**), carte da `59 × 86 mm`, cursori per scala (70–130%) e spazio tra carte (0–10 mm), crocini di taglio, bleed tipografico, bordo di taglio opzionale (0,5 o 1 mm), margine di sicurezza stampante opzionale di 10 mm (disattivato di default), fronti PNG lossless e retro duplex **specchiato orizzontalmente**: scegli tra le miniature di nove retri (TCG, OCG, Coreano, Proxy Forge, Classico, Originale, Master Duel, Geroglifici, Anime) o carica il tuo.
+- **👁️ Anteprima di stampa:** il selettore **Carte / Anteprima di stampa** mostra i fogli che il PDF stamperà, ogni fronte seguito dal suo retro specchiato quando hai scelto un retro.
+- **✂️ Siser Print & Cut (sperimentale):** segni di registro Siser opzionali nel PDF e un file di taglio SVG con i contorni delle carte, per tagliare il foglio stampato con Leonardo Design Studio (vedi sotto).
+- **🌗 Temi colore:** il menu dei temi nella barra in alto cambia i colori dell'interfaccia tra Proxy Forge (default), Duel Disk, Millennio, Tavolo da Duello, Raccoglitore e Originale. Carte e PDF restano uguali con ogni tema.
+- **💾 Impostazioni salvate:** **Salva impostazioni**, in fondo alla barra laterale, conserva le impostazioni della barra laterale per la visita successiva, e anche scaricare un PDF o un file di taglio le salva. Restano nel tuo browser, per l'indirizzo da cui hai aperto l'app, e non ne escono mai. Con la versione locale (vedi sotto), **Genera e Scarica PDF** invia le carte (testo, modifiche ed eventuali artwork caricati), il retro e le opzioni del PDF al backend Python in esecuzione sul tuo computer, che crea il PDF; l'app online lo crea nel browser. **Torna alle impostazioni salvate** e **Ripristina le impostazioni predefinite** annullano le modifiche. Un retro caricato non viene conservato.
 
 ---
 
@@ -57,8 +66,8 @@ Hai trovato un bug di impaginazione, una traduzione mancante o un problema con u
 👉 **[Segnala un Bug o Richiedi una Funzione su GitHub](https://github.com/GregorioCavulla/YGO_ProxyForge/issues)**
 
 ### 🔮 Roadmap & Supporto Volontario
-Al momento il generatore è limitato volutamente al **formato Edison (Pre-Xyz)** perché **è il formato a cui gioco personalmente**!  
-Tuttavia, se ci sarà interesse dalla community (e un supporto volontario allo sviluppo), potrei valutare di ampliare in futuro il renderer open-source anche ai **formati e meccaniche più recenti (Xyz, Pendulum, Link)**.
+Il generatore è costruito attorno al **formato Edison (Pre-Xyz)** perché **è il formato a cui gioco personalmente**!  
+Ora disegna anche carte **Xyz, Pendulum, Link, Abilità (Skill) e Divinità Egizie**. Se una di queste si stampa male, apri una issue.
 
 > *Nota: eventuali donazioni volontarie future servono esclusivamente a sostenere il tempo di sviluppo e manutenzione del software open-source, mai alla vendita di carte, proxy o asset protetti da copyright.*
 
@@ -94,10 +103,27 @@ chmod +x start-local.sh
 
 ---
 
+## ✂️ Siser Print & Cut (Sperimentale)
+
+Stampa il PDF con la tua stampante, poi taglia le carte con un plotter Siser in **Leonardo Design Studio (LDS)**. Il PDF riporta una copia dei *Page Marks* di LDS per la fotocamera del plotter, e il file di taglio contiene i contorni delle carte nella loro posizione sul foglio.
+
+1. Attiva **Segni di registro Siser Print & Cut**, lascia attivo il **Bleed tipografico** e uno **Spazio tra carte** di almeno 1 mm. Scarica il PDF e il file di taglio senza cambiare impostazioni nel frattempo.
+2. Stampa il PDF a dimensioni reali (100%), con la stampa senza bordi disattivata.
+3. In LDS crea una pagina dello stesso formato e attiva **Print and Cut Job** con **Page Marks**.
+4. Importa il file di taglio come **Artwork Only** (*Editable Artwork* nel manuale di LDS 1.1.8), non come Print and Cut né come Cut only.
+5. Posiziona l'importazione a X 0, Y 0, oppure centrala sulla pagina. Elimina il contorno della pagina e imposta i contorni delle carte su **Cut**.
+6. Carica il foglio stampato e taglia. Lo stesso lavoro vale per ogni foglio del PDF.
+7. Prova prima su carta comune. Se i tagli sono spostati, esegui la calibrazione del plotter.
+
+> *Questa procedura è sperimentale e non è supportata da Siser. Le misure dei segni vengono dal progetto [MTGProxyPrinter-Siser](https://github.com/bigntazt/MTGProxyPrinter-Siser/blob/siser-dev/doc/architecture/siser-page-marks.md) di bigntazt, i cui fogli con questi segni sono stati tagliati come un foglio stampato da LDS su Letter (Siser Juliet, LDS 1.1.31); anche un foglio A4 con la grafica in orizzontale è stato tagliato in modo pulito. Gli altri formati, l'A4 verticale e il Siser Romeo non sono stati provati. Il Juliet legge i segni su una larghezza massima di 282 mm, quindi i fogli A3 e A2 non sono adatti.*
+
+---
+
 ## ⚖️ Note Legali e Fair Use
 
 - **Progetto Fan-Made non ufficiale:** **YGO Edison Proxy Forge** è uno strumento open-source indipendente e gratuito creato unicamente per **playtesting amichevole, cube e prototipazione mazzi**. Non è affiliato, approvato o sponsorizzato da Konami Digital Entertainment, Konami Group Corporation, Studio Dice, Shueisha o Kazuki Takahashi.
-- **Marchi e Dati Carte:** *Yu-Gi-Oh!* e tutti i relativi nomi, meccaniche e artwork appartengono ai rispettivi titolari dei diritti. I dati e le immagini delle carte vengono caricati dinamicamente dall'API pubblica [YGOPRODeck](https://ygoprodeck.com/api-guide/) e non vengono ridistribuiti come dataset dal sito.
+- **Marchi e Dati Carte:** *Yu-Gi-Oh!* e tutti i relativi nomi, meccaniche e artwork appartengono ai rispettivi titolari dei diritti. I dati e le immagini delle carte vengono caricati dinamicamente dall'API pubblica [YGOPRODeck](https://ygoprodeck.com/api-guide/). L'app e i suoi download includono due piccole tabelle ricavate dal testo delle carte: `token_stats.json` (Attributo, Livello, ATK e DEF di 102 Segna-Mostri, letti dal testo delle carte di YGOPRODeck da `tools/gen_token_stats.py`) e `edison_errata.json` (il testo inglese pre-errata di 90 carte).
+- **Crediti dei dorsi:** le immagini ufficiali dei dorsi TCG, OCG e coreano provengono da [Yugipedia](https://yugipedia.com). I dorsi Master Duel, geroglifici e anime provengono dal progetto [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy).
 - **Uso non commerciale e divieto nei tornei:** le stampe generate riportano il watermark `PROXY - NOT FOR TOURNAMENT USE` e il codice set custom `GPRX`. Non vendere, scambiare o utilizzare mai proxy in tornei ufficiali sanzionati.
 - **Licenza Codice:** il codice sorgente originale è rilasciato sotto [Licenza MIT](./LICENSE). Asset, template e font di terze parti restano soggetti ai diritti dei rispettivi proprietari; per qualsiasi segnalazione, apri una issue su GitHub e verrà gestita tempestivamente.
 

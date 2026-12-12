@@ -20,6 +20,7 @@ const FRAME_FILES = {
   'token-no-stats': 'frames/Card-token-no-stats.webp',
   'dark-synchro': 'frames/Card-dark-synchro.webp',
   legendary: 'frames/Card-legendary.webp',
+  'legendary-stats': 'frames/Card-legendary-stats.webp',
   obelisk: 'frames/Card-obelisk.webp',
   slifer: 'frames/Card-slifer.webp',
   ra: 'frames/Card-ra.webp',
@@ -68,6 +69,7 @@ const ATTRIBUTE_FILES = {
 const ICON_FILES = {
   level: 'icons/Level1_Star.png',
   rank: 'icons/Rank1_Star.png',
+  'dark-synchro': 'icons/DarkSynchro1_Star.png',
   'quick-play': 'icons/Quick-Play.webp',
   continuous: 'icons/Continuous.webp',
   equip: 'icons/Equip.webp',
@@ -76,9 +78,16 @@ const ICON_FILES = {
   counter: 'icons/Counter.webp',
 };
 
-const BACK_FILES = {
+export const BACK_FILES = {
+  tcg: 'backs/Back_card_yugioh_TCG.webp',
+  ocg: 'backs/Back_card_yugioh_OCG.webp',
+  kr: 'backs/Back_card_yugioh_KR.webp',
   proxyforge: 'backs/Back_card_yugioh_hd_ProxyForge.webp',
   classic: 'backs/Back_card_yugioh_hd.webp',
+  og: 'backs/Back_card_yugioh_OG.webp',
+  masterduel: 'backs/Back_card_yugioh_MasterDuel.webp',
+  hieroglyphs: 'backs/Back_card_yugioh_Hieroglyphs.webp',
+  anime: 'backs/Back_card_yugioh_Anime.webp',
 };
 
 const FONT_FILES = {
@@ -86,8 +95,13 @@ const FONT_FILES = {
   YGOSmallCapsBold: 'fonts/card-type-bold.ttf',
   YGOEffect: 'fonts/card-effect.ttf',
   YGOLoreItalic: 'fonts/card-lore-italic.ttf',
-  YGOEdition: 'fonts/card-edition.ttf',
+  // Passcode, set code and bottom watermark
+  YGOSmallPrint: 'fonts/card-pack-and-serial-and-watermark_fontStoneSerifITCProMedium.OTF',
+  // Edition texts; SPEED DUEL and DUEL TERMINAL in the second
+  YGOEdition: 'fonts/1st-Edition-and-LIMITEDEDITION_font-StoneSerifITCProSemiBd.OTF',
+  YGOEditionWide: 'fonts/speed-duel-and-DUEL-TERMINAL_FONT-Copperplate-Gothic-Std-31-BC.ttf',
   YGOPendulumScale: 'fonts/Pendulum-Scale-text_MatrixBoldSmallCaps.ttf',
+  YGOAttribute: 'fonts/Attribute-text-StoneSerifITCProBold.OTF',
 };
 
 const imageCache = new Map();
@@ -216,14 +230,19 @@ function loadImageSafe(url, useCors = false) {
     if (useCors && !url.startsWith('blob:') && !url.startsWith('data:')) {
       img.crossOrigin = 'anonymous';
     }
+    // Kept only while this load is still the one asked for: a photo let go of meanwhile (see
+    // releaseObjectUrl) is not put back
+    const current = () => pendingLoads.get(cacheKey) === promise;
     img.onload = () => {
-      imageCache.set(cacheKey, img);
-      pendingLoads.delete(cacheKey);
+      if (current()) {
+        imageCache.set(cacheKey, img);
+        pendingLoads.delete(cacheKey);
+      }
       resolve(img);
     };
     img.onerror = () => {
       console.warn(`[Assets] Missing or failed to load asset: ${url}`);
-      pendingLoads.delete(cacheKey);
+      if (current()) pendingLoads.delete(cacheKey);
       resolve(null);
     };
     img.src = url;
@@ -231,6 +250,18 @@ function loadImageSafe(url, useCors = false) {
 
   pendingLoads.set(cacheKey, promise);
   return promise;
+}
+
+/**
+ * Lets go of an object URL (blob:) nothing uses any more, such as a photo that was replaced or
+ * removed: revokes it and forgets its image, so the image does not stay for the rest of the
+ * session. A load of it still running ends for whoever waits for it, but is not kept.
+ */
+export function releaseObjectUrl(url) {
+  if (!url) return;
+  URL.revokeObjectURL(url);
+  imageCache.delete(url);
+  pendingLoads.delete(url);
 }
 
 /**
@@ -287,6 +318,18 @@ export async function getAttributeImage(attribute) {
   const rel = ATTRIBUTE_FILES[key];
   if (!rel) return null;
   return loadImageSafe(`${ASSET_BASE_URL}/${rel}`);
+}
+
+/** URL of an Attribute orb, for showing it in the page (null if unknown). */
+export function getAttributeAssetUrl(attribute) {
+  const rel = ATTRIBUTE_FILES[(attribute || '').toUpperCase()];
+  return rel ? `${ASSET_BASE_URL}/${rel}` : null;
+}
+
+/** URL of a Level/Rank star or Spell/Trap icon, for showing it in the page (null if unknown). */
+export function getIconAssetUrl(iconKey) {
+  const rel = ICON_FILES[iconKey];
+  return rel ? `${ASSET_BASE_URL}/${rel}` : null;
 }
 
 export async function getIconImage(iconKey) {
@@ -347,13 +390,14 @@ export function ensureFontsLoaded() {
 }
 
 /**
- * Preloads all core templates, attributes, icons, card back, and Web Fonts.
+ * Preloads all core templates, attributes, icons, and Web Fonts. Card backs are left out:
+ * getBackImage loads the chosen one when a printed sheet needs it, and the back picker shows
+ * the small copies in assets/backs/thumbs.
  */
 export async function preloadCoreAssets() {
   const urls = [
     ...Object.values(ATTRIBUTE_FILES),
     ...Object.values(ICON_FILES),
-    ...Object.values(BACK_FILES),
   ].map((rel) => `${ASSET_BASE_URL}/${rel}`);
 
   await Promise.all([

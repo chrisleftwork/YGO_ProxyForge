@@ -28,5 +28,7 @@ build/
 # Local prompt / scratch notes
 prompt.md
 
-# Local backup of the original frame images (already in git history)
+# Local backups of the original frame, attribute and icon images (already in git history)
 assets/frames/old original repo frames/
+assets/attributes/old original repo attributes/
+assets/icons/old original repo icons/
