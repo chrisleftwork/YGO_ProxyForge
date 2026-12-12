@@ -21,10 +21,9 @@ permissions:
   contents: read
 
 env:
-  # Source-only assets: generator inputs and a frame template. They stay in the repository but not in any download.
+  # Source-only assets: a frame template that stays in the repository but not in any download.
+  # Every font in assets/fonts ships in every runtime download, so no font belongs on this list.
   RUNTIME_EXCLUDES: |
-    assets/fonts/Link-Scale-rog2_sans_serif_std_b_by_hammerbro101_dd8d7hb.otf
-    assets/fonts/card-title-alt.ttf
     assets/frames/Card-Full-Transparent_Background.webp
   # Every package the native builds install, at one tested version, for Python 3.12 on Windows x64 and macOS arm64.
   # The app versions are the ones in the tested local environment; the build tools were resolved for both platforms.
