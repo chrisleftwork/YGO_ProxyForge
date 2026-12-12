@@ -5,6 +5,7 @@ import hashlib
 import io
 import math
 import threading
+import unicodedata
 from collections import deque
 from functools import lru_cache
 from pathlib import Path
@@ -286,22 +287,60 @@ def _draw_cover_image(
 
 
 def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
+    """Wraps text into lines at its line breaks and max_width. A word wider than a whole line
+    starts a line of its own and is broken between characters, without a hyphen (see
+    _break_word) (mirrors wrapText in js/renderer.js)."""
     lines: list[str] = []
     for paragraph in (text or "").replace("\r\n", "\n").split("\n"):
         words = paragraph.split()
         if not words:
             lines.append("")
             continue
-        current = words[0]
-        for word in words[1:]:
-            candidate = f"{current} {word}"
-            if _text_length(draw, candidate, font) <= max_width:
-                current = candidate
-            else:
+        current = ""
+        for i, word in enumerate(words):
+            if i:
+                candidate = f"{current} {word}"
+                if _text_length(draw, candidate, font) <= max_width:
+                    current = candidate
+                    continue
                 lines.append(current)
-                current = word
+            *pieces, current = _break_word(draw, word, font, max_width)
+            lines.extend(pieces)
         lines.append(current)
     return lines
+
+
+def _word_characters(word: str) -> list[str]:
+    """The characters of a word, in order, as the places it can be broken between: a mark typed
+    after its letter (a combining accent, a variation selector) and a zero-width joiner stay with
+    the character before them, and the character after a joiner with the joiner (mirrors
+    wordCharacters in js/renderer.js)."""
+    chars: list[str] = []
+    joined = False
+    for ch in word:
+        if chars and (joined or ch == "\u200d" or unicodedata.category(ch).startswith("M")):
+            chars[-1] += ch
+        else:
+            chars.append(ch)
+        joined = ch == "\u200d"
+    return chars
+
+
+def _break_word(draw: ImageDraw.ImageDraw, word: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
+    """Splits a word into the pieces it prints on, one line each: the whole word when it fits
+    max_width, else as many characters as fit on each line (at least one), without a hyphen
+    (mirrors breakWord in js/renderer.js)."""
+    if _text_length(draw, word, font) <= max_width:
+        return [word]
+    pieces: list[str] = []
+    piece = ""
+    for chars in _word_characters(word):
+        if piece and _text_length(draw, piece + chars, font) > max_width:
+            pieces.append(piece)
+            piece = ""
+        piece += chars
+    pieces.append(piece)
+    return pieces
 
 
 _LINE_BREAKS_AS_SPACES = str.maketrans({"\t": " ", "\n": " ", "\f": " ", "\r": " "})

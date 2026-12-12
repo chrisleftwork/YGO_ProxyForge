@@ -368,15 +368,14 @@ function isGlyphSupported(primaryFamily, ch) {
 function measureTextWithAccents(ctx, text) {
   const primary = extractPrimaryFamily(ctx.font);
   let total = 0;
-  for (const ch of text) {
-    const spec = ACCENT_MAP[ch];
-    if (spec && !isGlyphSupported(primary, ch)) {
-      total += ctx.measureText(spec.base).width;
-    } else {
-      total += ctx.measureText(ch).width;
-    }
-  }
+  for (const ch of text) total += charWidth(ctx, primary, ch);
   return total;
+}
+
+// The width of one character as measureTextWithAccents counts it
+function charWidth(ctx, primary, ch) {
+  const spec = ACCENT_MAP[ch];
+  return ctx.measureText(spec && !isGlyphSupported(primary, ch) ? spec.base : ch).width;
 }
 
 /**
@@ -702,8 +701,10 @@ function drawImageCover(ctx, img, dx, dy, dWidth, dHeight, alignTop = false) {
 }
 
 /**
- * Wraps text into lines respecting explicit newlines and maxWidth.
+ * Wraps text into lines respecting explicit newlines and maxWidth. A word wider than a whole line
+ * starts a line of its own and is broken between characters, without a hyphen (see breakWord).
  * Returns { text: string, isLastInParagraph: boolean }[] for justified layout.
+ * (mirrors _wrap_text in server/renderer.py)
  */
 function wrapText(ctx, text, maxWidth) {
   const paragraphs = String(text || '').replace(/\r\n/g, '\n').split('\n');
@@ -715,16 +716,20 @@ function wrapText(ctx, text, maxWidth) {
       continue;
     }
     const words = para.split(/\s+/);
-    let currentLine = words[0] || '';
+    let currentLine = '';
 
-    for (let i = 1; i < words.length; i++) {
-      const testLine = `${currentLine} ${words[i]}`;
-      if (measureTextWithAccents(ctx, testLine) <= maxWidth) {
-        currentLine = testLine;
-      } else {
+    for (let i = 0; i < words.length; i++) {
+      if (i > 0) {
+        const testLine = `${currentLine} ${words[i]}`;
+        if (measureTextWithAccents(ctx, testLine) <= maxWidth) {
+          currentLine = testLine;
+          continue;
+        }
         lines.push({ text: currentLine, isLastInParagraph: false });
-        currentLine = words[i];
       }
+      const pieces = breakWord(ctx, words[i], maxWidth);
+      currentLine = pieces.pop();
+      for (const piece of pieces) lines.push({ text: piece, isLastInParagraph: false });
     }
     if (currentLine) {
       lines.push({ text: currentLine, isLastInParagraph: true });
@@ -732,6 +737,50 @@ function wrapText(ctx, text, maxWidth) {
   }
 
   return lines;
+}
+
+/**
+ * The characters of a word, in order, as the places it can be broken between: a mark typed after
+ * its letter (a combining accent, a variation selector) and a zero-width joiner stay with the
+ * character before them, and the character after a joiner with the joiner (mirrors
+ * _word_characters in server/renderer.py).
+ */
+function wordCharacters(word) {
+  const chars = [];
+  let joined = false;
+  for (const ch of word) {
+    if (chars.length > 0 && (joined || ch === '\u200d' || /\p{M}/u.test(ch))) chars[chars.length - 1] += ch;
+    else chars.push(ch);
+    joined = ch === '\u200d';
+  }
+  return chars;
+}
+
+/**
+ * Splits a word into the pieces it prints on, one line each: the whole word when it fits
+ * maxWidth, else as many characters as fit on each line (at least one), without a hyphen. Each
+ * piece is measured as measureTextWithAccents measures it (mirrors _break_word in
+ * server/renderer.py).
+ */
+function breakWord(ctx, word, maxWidth) {
+  const primary = extractPrimaryFamily(ctx.font);
+  const pieces = [];
+  let piece = '';
+  let width = 0;
+  for (const chars of wordCharacters(word)) {
+    let test = width;
+    for (const ch of chars) test += charWidth(ctx, primary, ch);
+    if (piece && test > maxWidth) {
+      pieces.push(piece);
+      piece = '';
+      test = 0;
+      for (const ch of chars) test += charWidth(ctx, primary, ch);
+    }
+    piece += chars;
+    width = test;
+  }
+  pieces.push(piece);
+  return pieces;
 }
 
 /**
