@@ -13,9 +13,13 @@ const BATCH_DELAY_MS = 120;
 const NAME_BATCH_SIZE = 20;
 
 const memoryCache = new Map();
-// The card each name lookup gave, by language and name, so a name looked up again gives the same
-// card with its artworks in the same order (the card cache by ID can hold another order since)
+// What each name lookup gave ({ card, untranslated }), by language and name, so a name looked up
+// again gives the same card with its artworks in the same order (the card cache by ID can hold
+// another order since). A lookup the card service failed for is not kept, so it is tried again.
 const nameCache = new Map();
+// The cards a lookup of one name answered, by language and name: the artworks of a card loaded by
+// name, in that answer's order (see fetchAllArtworks)
+const artworkCache = new Map();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -156,20 +160,38 @@ async function fetchByIds(ids, lang, failures) {
  * 2. If 400/404 and lang !== 'en', try exact name in English to get ID, then fetch ID in active language
  * 3. If still not found, try fuzzy name (fname) in active lang then English
  * A name looked up again in the same language gives the card it gave the first time.
- * @returns {Promise<object|null>} the card, or null when every lookup answered that no card matches
+ * @returns {Promise<{ card: object, untranslated: boolean }|null>} the card, or null when every
+ *   lookup answered that no card matches. untranslated: the card was found by its English name and
+ *   has no text in lang, so it is the English card (never stored as the card in lang).
  * @throws the error of the first lookup the service failed (offline, 429, 5xx): whether the card
- *   exists is then unknown, so a later fallback cannot call it missing
+ *   exists, or has text in lang, is then unknown, so a later fallback cannot call it missing and
+ *   the English card does not stand in for it
  */
 async function fetchByName(name, lang) {
   const cacheKey = `${lang}:${name.toLowerCase()}`;
   if (nameCache.has(cacheKey)) return nameCache.get(cacheKey);
-  const card = await lookUpName(name, lang);
-  if (card) nameCache.set(cacheKey, card);
-  return card;
+  const found = await lookUpName(name, lang);
+  if (found) nameCache.set(cacheKey, found);
+  return found;
+}
+
+/**
+ * The card in lang of a card found by its English name: looked up by its passcode. With no text
+ * in lang, the English card, marked untranslated. The service failing for the lookup in lang is
+ * thrown: the English card is not a translation, and nothing is kept, so a later lookup retries.
+ */
+async function inLanguage(englishCard, lang) {
+  const failures = new Map();
+  const [localized] = await fetchByIds([englishCard.id], lang, failures);
+  if (localized) return { card: localized, untranslated: false };
+  const error = failures.get(String(englishCard.id));
+  if (error) throw error;
+  return { card: englishCard, untranslated: true };
 }
 
 async function lookUpName(name, lang) {
   const encoded = encodeURIComponent(name);
+  const found = (card) => ({ card, untranslated: false });
 
   // 1. Direct query in target language
   try {
@@ -177,7 +199,7 @@ async function lookUpName(name, lang) {
     if (Array.isArray(json.data) && json.data[0]) {
       const card = json.data[0];
       writeLocalCache(lang, card);
-      return card;
+      return found(card);
     }
   } catch (err) {
     if (!isNoMatch(err)) throw err;
@@ -185,20 +207,15 @@ async function lookUpName(name, lang) {
 
   // 2. Fallback: query in English (no language param) to resolve ID, then fetch localized by ID
   if (lang !== 'en') {
+    let english = null;
     try {
       const enJson = await fetchJson(`${API_BASE}?name=${encoded}`);
-      if (Array.isArray(enJson.data) && enJson.data[0]) {
-        const cardId = enJson.data[0].id;
-        const localized = await fetchByIds([cardId], lang);
-        if (localized[0]) return localized[0];
-        // If localized unavailable, return English fallback
-        writeLocalCache(lang, enJson.data[0]);
-        return enJson.data[0];
-      }
+      if (Array.isArray(enJson.data)) english = enJson.data[0] ?? null;
     } catch (err) {
       // No English card of that name: continue to the fuzzy fallback
       if (!isNoMatch(err)) throw err;
     }
+    if (english) return inLanguage(english, lang);
   }
 
   // 3. Fuzzy fallback (fname)
@@ -207,22 +224,19 @@ async function lookUpName(name, lang) {
     if (Array.isArray(fnameJson.data) && fnameJson.data[0]) {
       const card = fnameJson.data[0];
       writeLocalCache(lang, card);
-      return card;
+      return found(card);
     }
   } catch (err) {
     if (!isNoMatch(err)) throw err;
     if (lang !== 'en') {
+      let english = null;
       try {
         const enFname = await fetchJson(`${API_BASE}?fname=${encoded}`);
-        if (Array.isArray(enFname.data) && enFname.data[0]) {
-          const cardId = enFname.data[0].id;
-          const localized = await fetchByIds([cardId], lang);
-          if (localized[0]) return localized[0];
-          return enFname.data[0];
-        }
+        if (Array.isArray(enFname.data)) english = enFname.data[0] ?? null;
       } catch (enErr) {
         if (!isNoMatch(enErr)) throw enErr;
       }
+      if (english) return inLanguage(english, lang);
     }
   }
 
@@ -249,8 +263,10 @@ function withArtworkFirst(card, passcode) {
  * @param {string} lang
  * @param {(done: number, total: number) => void} [onProgress]
  * @returns {Promise<{ resolved: Array<{ entry: object, cardJson: object }>, notFound: string[],
- *   failed: Array<{ query: string, error: Error }> }>} failed: the entries of notFound whose
- *   lookup failed because the service did, which says nothing about whether the card exists
+ *   failed: Array<{ query: string, error: Error }>, untranslated: string[] }>} failed: the entries
+ *   of notFound whose lookup failed because the service did, which says nothing about whether the
+ *   card exists; untranslated: the names in resolved found only by their English name, whose card
+ *   has no text in lang and is the English card
  */
 export async function resolveDeckCards(entries, lang, onProgress) {
   const idEntries = entries.filter((e) => e.isId);
@@ -266,6 +282,7 @@ export async function resolveDeckCards(entries, lang, onProgress) {
   const resolvedMap = new Map();
   const notFound = [];
   const failed = [];
+  const untranslated = [];
   const failures = new Map();
 
   // Batch fetch all ID entries
@@ -302,14 +319,15 @@ export async function resolveDeckCards(entries, lang, onProgress) {
   // for is not loaded, like a passcode it failed for, and the other names keep loading.
   for (let i = 0; i < nameEntries.length; i++) {
     const entry = nameEntries[i];
-    let card = null;
+    let found = null;
     try {
-      card = await fetchByName(entry.query, lang);
+      found = await fetchByName(entry.query, lang);
     } catch (error) {
       failed.push({ query: entry.query, error });
     }
-    if (card) {
-      resolvedMap.set(entry, card);
+    if (found) {
+      resolvedMap.set(entry, found.card);
+      if (found.untranslated) untranslated.push(entry.query);
     } else {
       notFound.push(entry.query);
     }
@@ -328,15 +346,34 @@ export async function resolveDeckCards(entries, lang, onProgress) {
     }
   }
 
-  return { resolved, notFound, failed };
+  return { resolved, notFound, failed, untranslated };
+}
+
+/**
+ * The cards a lookup of `name` alone answers in lang, or null when the lookup fails. Answers are
+ * kept, so the same name gives the same artworks in the same order again.
+ */
+async function cardsOfName(name, lang) {
+  const cacheKey = `${lang}:${name.toLowerCase()}`;
+  if (artworkCache.has(cacheKey)) return artworkCache.get(cacheKey);
+  try {
+    const json = await fetchJson(`${API_BASE}?name=${encodeURIComponent(name)}${buildLangParam(lang)}`);
+    const cards = Array.isArray(json.data) ? json.data : [];
+    artworkCache.set(cacheKey, cards);
+    return cards;
+  } catch (err) {
+    console.warn('Artwork lookup failed:', err);
+    return null;
+  }
 }
 
 /**
  * Gives cards loaded by passcode, and cards with a single image, their full list of artworks,
  * looked up by name. A card loaded by passcode shows that passcode's artwork first, then the others
- * by passcode. A card loaded by name keeps the API's order, the same as a lookup by name that
- * answers every artwork, so "[N]" means the same artwork however the card was found. A failed
- * lookup leaves a card as it was.
+ * by passcode. A card loaded by name keeps the API's order for a lookup of its name alone, the
+ * same as a lookup by name that answers every artwork, so "[N]" means the same artwork however the
+ * card was found and whatever else is loaded with it (a lookup of several names can answer
+ * another order). A failed lookup leaves a card as it was.
  * @param {Array<{ entry: object, cardJson: object }>} resolved from resolveDeckCards
  * @param {string} lang
  * @returns {Promise<object[]>} the card of each resolved entry, in the same order
@@ -349,25 +386,46 @@ export async function fetchAllArtworks(resolved, lang) {
   const toLookUp = resolved.filter(needsLookUp);
   const names = [...new Set(toLookUp.map((r) => r.cardJson.name))];
   const enriched = new Map();
+  // Cards loaded by name that have more artworks: their order comes from their name alone
+  const byName = new Map();
 
   for (let i = 0; i < names.length; i += NAME_BATCH_SIZE) {
     const batch = names.slice(i, i + NAME_BATCH_SIZE);
     try {
       const query = encodeURIComponent(batch.join('|'));
       const json = await fetchJson(`${API_BASE}?name=${query}${buildLangParam(lang)}`);
+      // A lookup of one name is that name's own answer
+      if (batch.length === 1 && Array.isArray(json.data)) {
+        artworkCache.set(`${lang}:${batch[0].toLowerCase()}`, json.data);
+      }
       for (const r of toLookUp) {
         const own = ownPasscode(r);
         if (!batch.includes(r.cardJson.name) || enriched.has(keyOf(r))) continue;
         const match = json.data.find((c) => c.card_images.some((img) => img.id === own));
         if (!match || match.card_images.length < 2) continue;
-        const images = r.entry.isId ? withArtworkFirst(match, own).card_images : match.card_images;
-        enriched.set(keyOf(r), { ...r.cardJson, card_images: images });
+        if (r.entry.isId) {
+          const images = withArtworkFirst(match, own).card_images;
+          enriched.set(keyOf(r), { ...r.cardJson, card_images: images });
+        } else {
+          byName.set(keyOf(r), r);
+        }
       }
     } catch (err) {
       console.warn('Artwork lookup failed:', err);
     }
     if (i + NAME_BATCH_SIZE < names.length) {
       await sleep(BATCH_DELAY_MS);
+    }
+  }
+
+  for (const r of byName.values()) {
+    const own = ownPasscode(r);
+    const cached = artworkCache.has(`${lang}:${r.cardJson.name.toLowerCase()}`);
+    if (!cached) await sleep(80);
+    const cards = await cardsOfName(r.cardJson.name, lang);
+    const match = cards?.find((c) => c.card_images?.some((img) => img.id === own));
+    if (match && match.card_images.length > 1) {
+      enriched.set(keyOf(r), { ...r.cardJson, card_images: match.card_images });
     }
   }
 
