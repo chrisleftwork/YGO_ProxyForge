@@ -23,6 +23,36 @@ import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
 import { initTheme } from './theme.js';
 import { initSettings, nextSettingsOrder, readSettings, saveSettings } from './settings.js';
 
+/**
+ * The cards' edits by key (see editKeyOf), a Map that also counts its changes: revision(key)
+ * changes each time the key's edits are saved, reset or cleared, even back to edits it had before.
+ */
+class CardEdits extends Map {
+  #changed = new Map();
+  #cleared = 0;
+  #count = 0;
+
+  set(key, edits) {
+    this.#changed.set(key, ++this.#count);
+    return super.set(key, edits);
+  }
+
+  delete(key) {
+    this.#changed.set(key, ++this.#count);
+    return super.delete(key);
+  }
+
+  clear() {
+    this.#changed.clear();
+    this.#cleared = ++this.#count;
+    super.clear();
+  }
+
+  revision(key) {
+    return Math.max(this.#changed.get(key) ?? 0, this.#cleared);
+  }
+}
+
 const state = {
   lang: 'en',
   useEdisonErrata: true,
@@ -60,7 +90,7 @@ const state = {
   deck: [],
   // Card ID -> the model fields the user edited ({ name, desc, attribute, level, linkArrows, ... },
   // only those that differ from the generated model); applies to every copy of that card
-  textOverrides: new Map(),
+  textOverrides: new CardEdits(),
   // An import or a language refresh is running (see syncBusyControls)
   isLoading: false,
   hasPythonBackend: false,
@@ -536,8 +566,9 @@ async function tokenStatsForExport() {
 /**
  * Everything Export PDF prints and the settings it saves, as they are when it is clicked: the
  * settings, the sidebar's card settings, the print options, the back, and each tile with its
- * quantity, card, edits and photo. Changes made while the PDF is being made are not in it. A photo
- * is read at once, so a photo replaced or removed since is still printed.
+ * quantity, card, edits (with their key and revision, see CardEdits) and photo. Changes made while
+ * the PDF is being made are not in it. A photo is read at once, so a photo replaced or removed
+ * since is still printed.
  */
 function takeExportSnapshot() {
   return {
@@ -549,9 +580,28 @@ function takeExportSnapshot() {
       const photo = readPhoto(item);
       // Waited for when the cards are made (see exportItems): unread if the export ends first
       photo.catch(() => {});
-      return { item, qty: item.qty, input: tileInput(item), photo };
+      const key = editKeyOf(item);
+      const revision = state.textOverrides.revision(key);
+      return { item, qty: item.qty, input: tileInput(item), key, revision, photo };
     }),
   };
+}
+
+/**
+ * Whether a snapshot's tile (see takeExportSnapshot) still shows the card it was taken from: the
+ * tile is still in the list, with the same card, errata choice and sidebar card settings, and its
+ * edits have not been saved, reset or cleared since (even back to the same edits).
+ */
+function isTileUnchanged(snapshot, tile) {
+  const { item, input, key, revision } = tile;
+  return (
+    state.deck.includes(item) &&
+    JSON.stringify(cardView()) === JSON.stringify(snapshot.view) &&
+    item.cardJson === input.cardJson &&
+    item.useEdisonErrata === input.useEdisonErrata &&
+    editKeyOf(item) === key &&
+    state.textOverrides.revision(key) === revision
+  );
 }
 
 /**
@@ -590,7 +640,7 @@ function exportItems(snapshot, urls) {
 async function unsettledTextFit(snapshot, viaServer, extra = new Map()) {
   const cards = await Promise.all(
     snapshot.tiles.map(async (tile) => {
-      const key = editKeyOf(tile.item);
+      const { key } = tile;
       const input = extra.has(key) ? { ...tile.input, edits: { ...tile.input.edits, ...extra.get(key) } } : tile.input;
       const { model } = await buildModel(input, snapshot.view);
       // A card whose text cannot be measured is printed as it is rather than holding up the PDF
@@ -669,8 +719,12 @@ function askTextFit(pending, again) {
  * Before a PDF is made from a snapshot, asks about the cards whose text loses lines with no choice
  * for it (see askTextFit). Shrink to fit tightens their lines, and asks again about the ones that
  * still lose lines; Print without these lines prints them as they are, for as long as their text
- * and layout stay the same. The choices are kept with the cards' edits, and the snapshot prints
- * them, only once the PDF goes ahead: Cancel changes no card. A card's Edit cancels and opens it.
+ * and layout stay the same. Only once the PDF goes ahead (Cancel changes no card; a card's Edit
+ * cancels and opens it), the snapshot prints each card with the edits it had at the click and the
+ * choices made for it. The choices are also kept with the card's edits, but only if the card is
+ * still in the list as it was at the click (see isTileUnchanged): a card cleared, removed or
+ * loaded again, or edits saved or reset meanwhile, keep what was done to them, and are asked
+ * about again next time.
  * viaServer: the PDF is made by the local server (see unsettledTextFit).
  * @returns {Promise<boolean>} whether the PDF goes ahead
  */
@@ -686,10 +740,10 @@ async function settleTextFit(snapshot, viaServer) {
     if (pending.length > 0) answer = await askTextFit(pending, true);
   }
   if (answer === 'accept') {
-    for (const { key, box, signature } of pending) {
+    for (const { key, tile, box, signature } of pending) {
       // Copies of a card with another layout (another errata choice) each keep their own
       const field = `${box}Accepted`;
-      const kept = choices.get(key)?.[field] ?? state.textOverrides.get(key)?.[field];
+      const kept = choices.get(key)?.[field] ?? tile.input.edits?.[field];
       const signatures = new Set(String(kept ?? '').split(' ').filter(Boolean)).add(signature);
       choose(key, { [field]: [...signatures].join(' ') });
     }
@@ -699,13 +753,15 @@ async function settleTextFit(snapshot, viaServer) {
     if (item) openCardEditDialog(item);
     return false;
   }
-  for (const [key, edits] of choices) {
-    const kept = { ...state.textOverrides.get(key), ...edits };
-    state.textOverrides.set(key, kept);
-    for (const tile of snapshot.tiles) {
-      if (editKeyOf(tile.item) === key) tile.input = { ...tile.input, edits: kept };
+  for (const [key, chosen] of choices) {
+    const tiles = snapshot.tiles.filter((tile) => tile.key === key);
+    // Copies of a card share their edits, so the edits are kept if any copy is still as it was
+    const keep = tiles.some((tile) => isTileUnchanged(snapshot, tile));
+    for (const tile of tiles) tile.input = { ...tile.input, edits: { ...tile.input.edits, ...chosen } };
+    if (keep) {
+      state.textOverrides.set(key, { ...state.textOverrides.get(key), ...chosen });
+      rerenderItemsWithId(key);
     }
-    rerenderItemsWithId(key);
   }
   return true;
 }
