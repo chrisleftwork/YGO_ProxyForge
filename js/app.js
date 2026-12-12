@@ -61,11 +61,21 @@ const state = {
   // Card ID -> the model fields the user edited ({ name, desc, attribute, level, linkArrows, ... },
   // only those that differ from the generated model); applies to every copy of that card
   textOverrides: new Map(),
+  // An import or a language refresh is running (see syncBusyControls)
   isLoading: false,
   hasPythonBackend: false,
 };
 
 let uidCounter = 1;
+
+// An import is running, from reading a file to drawing its last tile. There is one at a time.
+let importing = false;
+// Each language change takes the next revision, and only the latest revision's refresh may change
+// the deck. refreshingRevision is that revision while its refresh runs, else 0.
+let langRevision = 0;
+let refreshingRevision = 0;
+
+const isBusy = () => importing || refreshingRevision !== 0;
 
 // Blank Tokens and custom cards are made in the app: they have no online data, and only Clear
 // removes them
@@ -183,11 +193,26 @@ function setProgress(done, total) {
   setStatus(t(state.lang, 'loadingStatus', { done, total }), 'info');
 }
 
+/**
+ * Load, Clear, Export PDF, the drop zone and the file picker are unavailable while an import or a
+ * language refresh runs, until both have ended. The language picker stays available.
+ */
+function syncBusyControls() {
+  const busy = isBusy();
+  state.isLoading = busy;
+  dom.loadDeckBtn.disabled = busy;
+  dom.clearDeckBtn.disabled = busy;
+  dom.exportPdfBtn.disabled = busy || state.deck.length === 0;
+  dom.ydkFileInput.disabled = busy;
+  dom.ydkDropzone.classList.toggle('is-busy', busy);
+  dom.ydkDropzone.setAttribute('aria-disabled', String(busy));
+}
+
 function updateTotalBadge() {
   const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
   dom.totalCardsBadge.textContent = t(state.lang, 'totalCardsBadge', { count: totalCopies });
   dom.previewEmpty.hidden = state.deck.length > 0;
-  dom.exportPdfBtn.disabled = state.deck.length === 0 || state.isLoading;
+  dom.exportPdfBtn.disabled = state.deck.length === 0 || isBusy();
 
   if (dom.largeDeckWarning && dom.largeDeckWarningText) {
     const showLargeWarning = totalCopies > 54 && !state.hasPythonBackend;
@@ -635,8 +660,35 @@ function renderPreviewGrid() {
 }
 
 async function handleLoadDeck() {
-  // One load at a time: a .ydk can still be dropped while the Load button is disabled
-  if (state.isLoading) return;
+  // One import at a time, and none during a language refresh (Load is disabled then too)
+  if (isBusy()) return;
+  await runImport(loadDeck);
+}
+
+/**
+ * Runs an import from start to end. Nothing else can start an import, Clear the deck or export it
+ * until the import has ended, whichever way it ends.
+ */
+async function runImport(work) {
+  importing = true;
+  syncBusyControls();
+  try {
+    await work();
+  } catch (err) {
+    console.error(err);
+    setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
+  } finally {
+    importing = false;
+    dom.progressContainer.hidden = true;
+    syncBusyControls();
+    updateTotalBadge();
+  }
+}
+
+/**
+ * Loads the list in the deck input, replacing the list or adding to it. Run by runImport.
+ */
+async function loadDeck() {
   const raw = dom.deckTextarea.value.trim();
   if (!raw) {
     setStatus(t(state.lang, 'errorEmptyInput'), 'error');
@@ -658,92 +710,112 @@ async function handleLoadDeck() {
   }
   const replaceList = dom.replaceListToggle.checked;
   const artPref = dom.artPrefPicker.querySelector('input:checked').value;
+  let lang = state.lang;
 
-  state.isLoading = true;
-  dom.loadDeckBtn.disabled = true;
-  dom.exportPdfBtn.disabled = true;
+  const { resolved, notFound, failed } = await resolveDeckCards(entries, lang, setProgress);
+  if (resolved.length === 0 && (failed.length > 0 || replaceList)) {
+    // Nothing loaded: the list, its edits and its photos stay as they are. A failed service
+    // is an error in either mode; unknown cards would otherwise replace the list with nothing.
+    const message = failed.length > 0
+      ? t(state.lang, 'errorGeneric', { msg: failed[0].error.message })
+      : t(state.lang, 'errorNotFound', { cards: notFound.join(', ') });
+    setStatus(message, 'error');
+    return;
+  }
+  const cards = await fetchAllArtworks(resolved, lang);
 
-  try {
-    const { resolved, notFound, failed } = await resolveDeckCards(entries, state.lang, setProgress);
-    if (resolved.length === 0 && (failed.length > 0 || replaceList)) {
-      // Nothing loaded: the list, its edits and its photos stay as they are. A failed service
-      // is an error in either mode; unknown cards would otherwise replace the list with nothing.
-      const message = failed.length > 0
-        ? t(state.lang, 'errorGeneric', { msg: failed[0].error.message })
-        : t(state.lang, 'errorNotFound', { cards: notFound.join(', ') });
-      setStatus(message, 'error');
-      return;
+  const newItems = resolved.map(({ entry }, i) => ({
+    uid: uidCounter++,
+    cardJson: cards[i],
+    qty: entry.qty,
+    artIndex: entry.artIndex,
+    useEdisonErrata: null,
+    customArtUrl: null,
+    model: null,
+    canvas: null,
+    errataBtn: null,
+  }));
+
+  // Pick artworks before any new tile is drawn, so each is drawn once. A "[N]" in the
+  // decklist already chose one.
+  const multiArt = newItems.filter(
+    (item, i) => !resolved[i].entry.explicitArt && item.cardJson.card_images?.length > 1
+  );
+  if (artPref === 'alternate') {
+    for (const item of multiArt) item.artIndex = 1;
+  } else if (artPref === 'ask' && multiArt.length > 0) {
+    await openArtChooser(multiArt);
+  }
+
+  // The language changed while the cards were loading: they take the one chosen last (the
+  // cards already in the list are looked up again by that language change itself)
+  while (lang !== state.lang) {
+    lang = state.lang;
+    swapInTranslations(newItems, await lookUpTranslations(newItems, lang, setProgress));
+  }
+
+  if (replaceList) {
+    // Blank Tokens and custom cards stay; revoke the old custom art of everything else
+    const kept = state.deck.filter((old) => isMadeHere(old.cardJson));
+    for (const old of state.deck) {
+      if (old.customArtUrl && !isMadeHere(old.cardJson)) URL.revokeObjectURL(old.customArtUrl);
     }
-    const cards = await fetchAllArtworks(resolved, state.lang);
-
-    const newItems = resolved.map(({ entry }, i) => ({
-      uid: uidCounter++,
-      cardJson: cards[i],
-      qty: entry.qty,
-      artIndex: entry.artIndex,
-      useEdisonErrata: null,
-      customArtUrl: null,
-      model: null,
-      canvas: null,
-      errataBtn: null,
-    }));
-
-    // Pick artworks before any new tile is drawn, so each is drawn once. A "[N]" in the
-    // decklist already chose one.
-    const multiArt = newItems.filter(
-      (item, i) => !resolved[i].entry.explicitArt && item.cardJson.card_images?.length > 1
-    );
-    if (artPref === 'alternate') {
-      for (const item of multiArt) item.artIndex = 1;
-    } else if (artPref === 'ask' && multiArt.length > 0) {
-      await openArtChooser(multiArt);
+    state.deck = [...newItems, ...kept];
+    renderPreviewGrid();
+    await rerenderAllCards();
+  } else {
+    // Append: the cards already in the list keep their tiles; only the new ones are drawn
+    state.deck.push(...newItems);
+    for (const item of newItems) {
+      dom.previewGrid.appendChild(createCardElement(item));
     }
-
-    if (replaceList) {
-      // Blank Tokens and custom cards stay; revoke the old custom art of everything else
-      const kept = state.deck.filter((old) => isMadeHere(old.cardJson));
-      for (const old of state.deck) {
-        if (old.customArtUrl && !isMadeHere(old.cardJson)) URL.revokeObjectURL(old.customArtUrl);
-      }
-      state.deck = [...newItems, ...kept];
-      renderPreviewGrid();
-      await rerenderAllCards();
-    } else {
-      // Append: the cards already in the list keep their tiles; only the new ones are drawn
-      state.deck.push(...newItems);
-      for (const item of newItems) {
-        dom.previewGrid.appendChild(createCardElement(item));
-      }
-      updateTotalBadge();
-      await Promise.all(newItems.map((item) => renderDeckItem(item)));
-    }
-
-    const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
-    if (notFound.length > 0) {
-      setStatus(
-        `${t(state.lang, 'loadedSummary', {
-          unique: state.deck.length,
-          copies: totalCopies,
-        })} ${t(state.lang, 'errorNotFound', { cards: notFound.join(', ') })}`,
-        'warn'
-      );
-    } else {
-      setStatus(
-        t(state.lang, 'loadedSummary', {
-          unique: state.deck.length,
-          copies: totalCopies,
-        }),
-        'success'
-      );
-    }
-  } catch (err) {
-    console.error(err);
-    setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
-  } finally {
-    state.isLoading = false;
-    dom.loadDeckBtn.disabled = false;
-    dom.progressContainer.hidden = true;
     updateTotalBadge();
+    await Promise.all(newItems.map((item) => renderDeckItem(item)));
+  }
+
+  const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
+  if (notFound.length > 0) {
+    setStatus(
+      `${t(state.lang, 'loadedSummary', {
+        unique: state.deck.length,
+        copies: totalCopies,
+      })} ${t(state.lang, 'errorNotFound', { cards: notFound.join(', ') })}`,
+      'warn'
+    );
+  } else {
+    setStatus(
+      t(state.lang, 'loadedSummary', {
+        unique: state.deck.length,
+        copies: totalCopies,
+      }),
+      'success'
+    );
+  }
+}
+
+/**
+ * Looks up the online data of items' cards (not Blank Tokens or custom cards) in lang.
+ * @returns {Promise<Map<string, object>>} the cards found, by card ID
+ */
+async function lookUpTranslations(items, lang, onProgress) {
+  const idEntries = items.filter((item) => !isMadeHere(item.cardJson)).map((item) => ({
+    query: String(item.cardJson.id),
+    isId: true,
+    qty: item.qty,
+    artIndex: item.artIndex,
+  }));
+  const { resolved } = await resolveDeckCards(idEntries, lang, onProgress);
+  return new Map(resolved.map((r) => [String(r.cardJson.id), r.cardJson]));
+}
+
+/**
+ * Gives items the looked-up data of their cards, keeping the artworks each card was loaded with
+ * (and their order), so artIndex still points at the chosen one.
+ */
+function swapInTranslations(items, byId) {
+  for (const item of items) {
+    const updated = byId.get(String(item.cardJson.id));
+    if (updated) item.cardJson = { ...updated, card_images: item.cardJson.card_images };
   }
 }
 
@@ -751,30 +823,36 @@ async function handleLanguageChange(newLang) {
   if (!SUPPORTED_LANGS.includes(newLang)) return;
   state.lang = newLang;
   applyTranslations();
+  await refreshDeckLanguage();
+}
 
-  if (state.deck.length === 0) return;
+/**
+ * Looks the deck's cards up again in the language chosen now and redraws the deck. A later
+ * language change takes over: this refresh then changes nothing. A refresh started during an
+ * import leaves the progress bar and the status line to the import.
+ */
+async function refreshDeckLanguage() {
+  const revision = ++langRevision;
+  // Started during an import: the import's status line and progress bar stay its own
+  const quiet = importing;
+  const lang = state.lang;
+  if (state.deck.length === 0) {
+    // Nothing to look up; an older refresh still running is out of date
+    refreshingRevision = 0;
+    syncBusyControls();
+    return;
+  }
 
-  // Re-fetch deck cards in the new language by their IDs
-  state.isLoading = true;
-  dom.exportPdfBtn.disabled = true;
+  refreshingRevision = revision;
+  syncBusyControls();
+  const isCurrent = () => revision === langRevision;
   try {
     // Blank Tokens and custom cards have no online data; they re-render in the new language below
-    const idEntries = state.deck.filter((item) => !isMadeHere(item.cardJson)).map((item) => ({
-      query: String(item.cardJson.id),
-      isId: true,
-      qty: item.qty,
-      artIndex: item.artIndex,
-    }));
-    const { resolved } = await resolveDeckCards(idEntries, state.lang, setProgress);
-    const byId = new Map(resolved.map((r) => [String(r.cardJson.id), r.cardJson]));
-
-    for (const item of state.deck) {
-      const updated = byId.get(String(item.cardJson.id));
-      // Keep the artworks the card was loaded with (and their order), so artIndex still points
-      // at the chosen one
-      if (updated) item.cardJson = { ...updated, card_images: item.cardJson.card_images };
-    }
+    const byId = await lookUpTranslations(state.deck, lang, quiet ? undefined : setProgress);
+    if (!isCurrent()) return;
+    swapInTranslations(state.deck, byId);
     await rerenderAllCards();
+    if (!isCurrent() || quiet) return;
     const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
     setStatus(
       t(state.lang, 'loadedSummary', { unique: state.deck.length, copies: totalCopies }),
@@ -782,22 +860,37 @@ async function handleLanguageChange(newLang) {
     );
   } catch (err) {
     console.error(err);
-    setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
+    if (isCurrent() && !quiet) {
+      setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
+    }
   } finally {
-    state.isLoading = false;
-    dom.progressContainer.hidden = true;
-    updateTotalBadge();
+    if (isCurrent()) {
+      refreshingRevision = 0;
+      if (!quiet) dom.progressContainer.hidden = true;
+      syncBusyControls();
+      updateTotalBadge();
+    }
   }
 }
 
-function handleYdkFile(file) {
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    dom.deckTextarea.value = String(reader.result || '');
-    handleLoadDeck();
-  };
-  reader.readAsText(file);
+/**
+ * Reads a dropped or picked .ydk (or text) file into the deck input and loads it, as one import.
+ */
+async function handleYdkFile(file) {
+  if (!file || isBusy()) return;
+  await runImport(async () => {
+    dom.deckTextarea.value = await readFileText(file);
+    await loadDeck();
+  });
+}
+
+function readFileText(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(file);
+  });
 }
 
 function bindEvents() {
@@ -956,6 +1049,8 @@ function bindEvents() {
   initPrintPreview(state);
 
   dom.clearDeckBtn.addEventListener('click', () => {
+    // Not while an import or a language refresh runs: it would put cards back afterwards
+    if (isBusy()) return;
     for (const item of state.deck) {
       if (item.customArtUrl) URL.revokeObjectURL(item.customArtUrl);
     }
@@ -966,14 +1061,23 @@ function bindEvents() {
     setStatus('', 'info');
   });
 
-  // .ydk dropzone & file picker
-  dom.ydkDropzone.addEventListener('click', () => dom.ydkFileInput.click());
+  // .ydk dropzone & file picker: dimmed while an import or a language refresh runs, when a
+  // dropped file is ignored
+  dom.ydkDropzone.addEventListener('click', () => {
+    if (!isBusy()) dom.ydkFileInput.click();
+  });
   dom.ydkFileInput.addEventListener('change', (e) => {
     handleYdkFile(e.target.files?.[0]);
     e.target.value = '';
   });
   dom.ydkDropzone.addEventListener('dragover', (e) => {
+    // Always taken, so the drop below can turn a file away while busy instead of the browser
+    // opening it
     e.preventDefault();
+    if (isBusy()) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+      return;
+    }
     dom.ydkDropzone.classList.add('dragover');
   });
   dom.ydkDropzone.addEventListener('dragleave', () => {
@@ -1116,7 +1220,8 @@ function bindEvents() {
       console.error(err);
       setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
     } finally {
-      dom.exportPdfBtn.disabled = false;
+      // Still unavailable if an import or a language refresh started meanwhile
+      syncBusyControls();
     }
   });
   dom.exportCutFileBtn.addEventListener('click', () => {

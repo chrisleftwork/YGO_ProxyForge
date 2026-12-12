@@ -381,6 +381,16 @@ select:focus {
   color: var(--text-main);
 }
 
+/* Unavailable like a disabled button while an import or a language refresh runs */
+.dropzone.is-busy,
+.dropzone.is-busy:hover {
+  border-color: var(--border);
+  background: none;
+  color: var(--text-muted);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .btn-row {
   display: flex;
   gap: 8px;
