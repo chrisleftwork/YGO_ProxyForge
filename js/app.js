@@ -173,6 +173,10 @@ function applyTranslations() {
     el.setAttribute('placeholder', t(lang, key));
   });
 
+  document.querySelectorAll('[data-i18n-aria-label]').forEach((el) => {
+    el.setAttribute('aria-label', t(lang, el.getAttribute('data-i18n-aria-label')));
+  });
+
   updateTotalBadge();
 }
 
@@ -371,6 +375,20 @@ async function syncTextFitWarning(item, model) {
   item.fitWarning.hidden = !unsettled;
   item.fitWarning.title = tip;
   item.fitWarning.setAttribute('aria-label', tip);
+}
+
+// Writes a tile's tooltips and button names in the language chosen now
+function syncTileLabels(item) {
+  for (const [el, key, named] of item.tileLabels ?? []) {
+    el.title = t(state.lang, key);
+    if (named) el.setAttribute('aria-label', el.title);
+  }
+  syncCardErrataButton(item);
+  if (item.fitWarning) {
+    const tip = t(state.lang, 'fitTileWarning');
+    item.fitWarning.title = tip;
+    item.fitWarning.setAttribute('aria-label', tip);
+  }
 }
 
 function syncCardActionButtons(item) {
@@ -575,7 +593,9 @@ function askTextFit(pending, again) {
   const lang = state.lang;
   dom.textFitTitle.textContent = t(lang, again ? 'fitExportAgainTitle' : 'fitExportTitle');
   dom.textFitHint.textContent = t(lang, again ? 'fitExportAgainBody' : 'fitExportBody');
+  // Disabled as well as hidden, so no Enter or other submit of the form can answer Shrink again
   dom.textFitShrinkBtn.hidden = again;
+  dom.textFitShrinkBtn.disabled = again;
   dom.textFitList.replaceChildren(
     ...pending.map(({ tile, box, name, lost, lines }) => {
       const row = document.createElement('li');
@@ -862,7 +882,6 @@ function createCardElement(item) {
   minusBtn.type = 'button';
   minusBtn.className = 'btn-mini';
   minusBtn.textContent = '−';
-  minusBtn.title = t(state.lang, 'cardQtyMinusTooltip');
   minusBtn.addEventListener('click', () => {
     if (item.qty > 1) {
       item.qty--;
@@ -879,7 +898,6 @@ function createCardElement(item) {
   plusBtn.type = 'button';
   plusBtn.className = 'btn-mini';
   plusBtn.textContent = '+';
-  plusBtn.title = t(state.lang, 'cardQtyPlusTooltip');
   plusBtn.addEventListener('click', () => {
     item.qty++;
     qtySpan.textContent = String(item.qty);
@@ -949,15 +967,17 @@ function createCardElement(item) {
     await renderDeckItem(item);
   });
 
-  const uploadLabel = document.createElement('label');
-  uploadLabel.className = 'btn-mini btn-upload-art';
-  uploadLabel.title = t(state.lang, 'cardUploadArtTooltip');
-  uploadLabel.textContent = '🖼';
+  // A button, so the photo can be picked from the keyboard too; it opens the hidden file input
+  const uploadBtn = document.createElement('button');
+  uploadBtn.type = 'button';
+  uploadBtn.className = 'btn-mini btn-upload-art';
+  uploadBtn.textContent = '🖼';
 
   const uploadInput = document.createElement('input');
   uploadInput.type = 'file';
   uploadInput.accept = 'image/*';
   uploadInput.hidden = true;
+  uploadBtn.addEventListener('click', () => uploadInput.click());
   uploadInput.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -969,14 +989,11 @@ function createCardElement(item) {
     e.target.value = '';
     await renderDeckItem(item);
   });
-  uploadLabel.appendChild(uploadInput);
 
   const resetArtBtn = document.createElement('button');
   resetArtBtn.type = 'button';
   resetArtBtn.className = 'btn-mini btn-reset-art';
   resetArtBtn.textContent = '↺';
-  resetArtBtn.title = t(state.lang, 'cardResetArtTooltip');
-  resetArtBtn.setAttribute('aria-label', t(state.lang, 'cardResetArtTooltip'));
   resetArtBtn.hidden = !item.customArtUrl;
   item.resetArtBtn = resetArtBtn;
   resetArtBtn.addEventListener('click', async () => {
@@ -990,8 +1007,6 @@ function createCardElement(item) {
   editBtn.type = 'button';
   editBtn.className = 'btn-mini btn-edit-text';
   editBtn.textContent = '✎';
-  editBtn.title = t(state.lang, 'cardEditTooltip');
-  editBtn.setAttribute('aria-label', t(state.lang, 'cardEditTooltip'));
   item.editBtn = editBtn;
   editBtn.addEventListener('click', () => openCardEditDialog(item));
   // A click or tap on the card itself does the same
@@ -1002,15 +1017,12 @@ function createCardElement(item) {
   duplicateBtn.type = 'button';
   duplicateBtn.className = 'btn-mini';
   duplicateBtn.textContent = '⧉';
-  duplicateBtn.title = t(state.lang, 'cardDuplicateTooltip');
-  duplicateBtn.setAttribute('aria-label', duplicateBtn.title);
   duplicateBtn.addEventListener('click', () => duplicateCard(item));
 
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
   removeBtn.className = 'btn-mini btn-remove';
   removeBtn.textContent = '×';
-  removeBtn.title = t(state.lang, 'cardRemoveTooltip');
   removeBtn.addEventListener('click', () => {
     if (item.customArtUrl) {
       URL.revokeObjectURL(item.customArtUrl);
@@ -1020,7 +1032,19 @@ function createCardElement(item) {
     updateTotalBadge();
   });
 
-  actionsGroup.append(errataBtn, uploadLabel, editBtn, resetArtBtn, duplicateBtn, removeBtn);
+  // Their tooltips and names, written again when the language changes (see syncTileLabels)
+  item.tileLabels = [
+    [minusBtn, 'cardQtyMinusTooltip', false],
+    [plusBtn, 'cardQtyPlusTooltip', false],
+    [uploadBtn, 'cardUploadArtTooltip', true],
+    [resetArtBtn, 'cardResetArtTooltip', true],
+    [editBtn, 'cardEditTooltip', true],
+    [duplicateBtn, 'cardDuplicateTooltip', true],
+    [removeBtn, 'cardRemoveTooltip', false],
+  ];
+  syncTileLabels(item);
+
+  actionsGroup.append(errataBtn, uploadBtn, uploadInput, editBtn, resetArtBtn, duplicateBtn, removeBtn);
   controls.append(qtyGroup, artGroup, actionsGroup);
   cardEl.append(canvasWrap, controls);
 
@@ -1237,6 +1261,9 @@ async function handleLanguageChange(newLang) {
   if (!SUPPORTED_LANGS.includes(newLang)) return;
   state.lang = newLang;
   applyTranslations();
+  // The tiles there are now say what their buttons do in the new language, before their cards
+  // are looked up again
+  for (const item of state.deck) syncTileLabels(item);
   await refreshDeckLanguage();
 }
 
@@ -1489,7 +1516,7 @@ function bindEvents() {
   });
   document.getElementById('text-fit-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    closeTextFit('shrink');
+    if (!dom.textFitShrinkBtn.disabled) closeTextFit('shrink');
   });
   dom.textFitModal.addEventListener('close', () => {
     onTextFitClosed?.(dom.textFitModal.returnValue);

@@ -25,7 +25,7 @@
         </div>
         <div class="lang-picker">
           <label for="lang-select" class="sr-only" data-i18n="langLabel">Lingua</label>
-          <select id="lang-select" aria-label="Lingua">
+          <select id="lang-select">
             <option value="it">IT</option>
             <option value="en" selected>EN</option>
             <option value="fr">FR</option>
@@ -401,7 +401,7 @@
     <form id="errata-form" class="modal-card" method="dialog">
       <div class="modal-header">
         <h2 data-i18n="errataModalTitle">Suggerisci Testo Pre-Errata Edison</h2>
-        <button id="errata-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+        <button id="errata-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
       </div>
 
       <div class="form-group">
@@ -446,11 +446,11 @@
     </form>
   </dialog>
 
-  <dialog id="art-chooser-modal" class="modal">
+  <dialog id="art-chooser-modal" class="modal" aria-labelledby="art-chooser-title">
     <form id="art-chooser-form" class="modal-card" method="dialog">
       <div class="modal-header">
-        <h2 data-i18n="artChooserTitle">Choose artworks</h2>
-        <button id="art-chooser-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+        <h2 id="art-chooser-title" data-i18n="artChooserTitle">Choose artworks</h2>
+        <button id="art-chooser-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
       </div>
       <p class="modal-hint" data-i18n="artChooserHint">
         These cards have other artworks. Pick the one to print for each (‹ › on the card changes it later).
@@ -463,11 +463,11 @@
     </form>
   </dialog>
 
-  <dialog id="duplicate-modal" class="modal">
+  <dialog id="duplicate-modal" class="modal" aria-labelledby="duplicate-title">
     <form id="duplicate-form" class="modal-card" method="dialog">
       <div class="modal-header">
-        <h2 data-i18n="duplicateTitle">Duplicate card</h2>
-        <button id="duplicate-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+        <h2 id="duplicate-title" data-i18n="duplicateTitle">Duplicate card</h2>
+        <button id="duplicate-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
       </div>
       <div class="art-chooser-list">
         <div class="form-group">
@@ -492,7 +492,7 @@
     <form id="replace-confirm-form" class="modal-card" method="dialog">
       <div class="modal-header">
         <h2 id="replace-confirm-title" data-i18n="replaceConfirmTitle">Some cards did not load</h2>
-        <button id="replace-confirm-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+        <button id="replace-confirm-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
       </div>
       <!-- The counts, written by js/app.js when the dialog opens -->
       <p id="replace-confirm-counts" class="replace-confirm-counts"></p>
@@ -514,7 +514,7 @@
     <form id="text-fit-form" class="modal-card" method="dialog">
       <div class="modal-header">
         <h2 id="text-fit-title" data-i18n="fitExportTitle">Some card text does not fit</h2>
-        <button id="text-fit-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+        <button id="text-fit-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
       </div>
       <p id="text-fit-hint" class="modal-hint" data-i18n="fitExportBody">
         These cards have more text than their box holds, even at the smallest size. Choose what the PDF prints.
@@ -535,11 +535,11 @@
     </form>
   </dialog>
 
-  <dialog id="card-edit-modal" class="modal">
+  <dialog id="card-edit-modal" class="modal" aria-labelledby="card-edit-title">
     <form id="card-edit-form" class="modal-card" method="dialog">
       <div class="modal-header">
         <h2 id="card-edit-title" data-i18n="editModalTitle">Edit Card</h2>
-        <button id="card-edit-close-btn" type="button" class="btn-mini" aria-label="Close">×</button>
+        <button id="card-edit-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
       </div>
       <p class="modal-hint" data-i18n="editModalHint">Changes apply to every copy of this card.</p>
 
