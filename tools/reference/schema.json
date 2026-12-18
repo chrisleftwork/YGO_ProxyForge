@@ -1,0 +1,1403 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pf-reference/schema.json",
+  "title": "ProxyForge reference data (C02 v1 revision 2) internal schema 1",
+  "description": "Frozen by P11. Ledgers are UTF-8 JSON Lines, one physical record per line, no blank lines, keys sorted. tools/reference/assemble.py checks every record against the $defs below (subset: type, const, enum, pattern, required, properties, additionalProperties, items, minimum, maximum, minItems) and then applies the semantic checks named in each description. Card IDs and passcodes are always decimal strings, never numbers. Days are ISO Gregorian YYYY-MM-DD strings compared as calendar days without time zones.",
+  "x-schema": 1,
+  "x-files": {
+    "reference-history/sources/inventory.jsonl": "#/$defs/inventoryRecord (P11 Sonnet; exactly the 290 .conf files)",
+    "reference-history/sources/rows.jsonl": "#/$defs/rowRecord (P11 Sonnet)",
+    "reference-history/sources/pool-differences.jsonl": "#/$defs/poolCandidate (P11 Sonnet; 107 records)",
+    "reference-history/sources/comparisons.jsonl": "#/$defs/listComparison (P11 Sonnet; one per catalog list, proposals only)",
+    "reference-history/sources/anchors.jsonl": "#/$defs/anchorComparison (P11 Sonnet)",
+    "reference-history/sources/references.jsonl": "#/$defs/backupReference (P11 Sonnet; the five D10 backup links, never fetched)",
+    "reference-history/decisions/formats.jsonl": "#/$defs/formatDecision (P11 Opus)",
+    "reference-history/decisions/lists.jsonl": "#/$defs/listDecision or #/$defs/sourceDisposition (P11 Opus)",
+    "reference-history/decisions/exceptions.jsonl": "#/$defs/exceptionDecision (P11 Opus)",
+    "reference-history/decisions/review.json": "#/$defs/review (P11 Opus)",
+    "assets/reference/manifest.json": "#/$defs/manifest (assembler output)",
+    "assets/reference/index.json": "#/$defs/index (assembler output)",
+    "reference-history/decisions/releases.jsonl": "#/$defs/releaseRecord (P11 Opus; every published or handed-off pair)"
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,9}$",
+      "description": "Canonical decimal card or image ID: no sign, no leading zero."
+    },
+    "day": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Must also be a real Gregorian calendar day."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sourceId": {
+      "type": "string",
+      "pattern": "^(du|ygoprog|ygopro):[^#\\u0000-\\u001f]+$",
+      "description": "<prefix>:<collection-relative path without .conf>. du = duelistsunite-dot-org-banlist-creator, ygoprog = ygoprog-dot-com-BanlistBuilder, ygopro = 'ygopro banlists'. Unique; never contains '#'. Non-.conf inputs are pinned in review.json inputs as catalog:<file>, pools:<file>, packet:<file>."
+    },
+    "listId": {
+      "type": "string",
+      "pattern": "^(tcg|ocg)-[a-z0-9-]+:[0-9]{4}-[0-9]{2}-[0-9]{2}(~[a-z0-9-]+)?$",
+      "description": "Catalog banlist key, or a registered standalone/variant key with a ~suffix."
+    },
+    "formatId": {
+      "type": "string",
+      "pattern": "^(tcg|ocg)-[a-z0-9-]+$"
+    },
+    "region": {
+      "enum": [
+        "TCG",
+        "OCG"
+      ]
+    },
+    "reviewer": {
+      "type": "string",
+      "minLength": 1
+    },
+    "milestone": {
+      "enum": [
+        "B11a",
+        "B11b",
+        "B11c"
+      ]
+    },
+    "cite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "line"
+      ],
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "pattern": "^(du|ygoprog|ygopro|catalog|support|pools|packet):[^#\\u0000-\\u001f]+$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "inventoryRecord": {
+      "type": "object",
+      "required": [
+        "sourceId",
+        "collection",
+        "locator",
+        "sha256",
+        "bytes",
+        "encoding",
+        "title",
+        "region",
+        "family",
+        "ruleMode",
+        "variant",
+        "format",
+        "period",
+        "effectiveDate",
+        "archiveDate",
+        "startDate",
+        "endDate",
+        "cutoff",
+        "lists",
+        "unknown",
+        "counts",
+        "issues",
+        "disposition",
+        "rationale",
+        "predecessors",
+        "successors"
+      ],
+      "description": "One record per .conf file (290), sorted by sourceId. Missing, extra or duplicate files fail assembly. disposition, rationale, predecessors and successors are proposals; Opus decides in decisions/lists.jsonl. Further keys (origin, notes, knownLink, omittedWhitelistRows, ...) are documentation.",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/sourceId"
+        },
+        "collection": {
+          "enum": [
+            "du",
+            "ygoprog",
+            "ygopro"
+          ]
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Support-folder-relative path. Never absolute."
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "region": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "TCG",
+            "OCG",
+            null
+          ]
+        },
+        "family": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ruleMode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "variant": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "period": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effectiveDate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archiveDate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startDate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endDate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cutoff": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lists": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unknown": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Every null metadata field -> reason."
+        },
+        "counts": {
+          "type": "object"
+        },
+        "issues": {
+          "type": "array"
+        },
+        "disposition": {
+          "enum": [
+            "selected",
+            "corroborating",
+            "superseded",
+            "disputed",
+            "unsupported",
+            "unrelated",
+            "unresolved"
+          ]
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "predecessors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "successors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "rowRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "sha256",
+        "line",
+        "section",
+        "code",
+        "value",
+        "mode",
+        "canonicalId",
+        "match",
+        "conflict"
+      ],
+      "description": "One record per card line except unremarkable whitelist value-3 rows (counted in the inventory). Sorted by (sourceId, line). Duplicates stay visible; no last-row-wins. sha256 must equal the inventory sha256 of sourceId.",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/sourceId"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "section": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "description": "Raw code text exactly as in the source line."
+        },
+        "value": {
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "ordinary",
+            "whitelist",
+            "free",
+            "group",
+            "unsupported"
+          ]
+        },
+        "canonicalId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "match": {
+          "enum": [
+            "primary",
+            "alias",
+            "unknown",
+            "ambiguous"
+          ]
+        },
+        "conflict": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "poolCandidate": {
+      "type": "object",
+      "required": [
+        "formatId",
+        "side",
+        "code",
+        "canonicalId",
+        "match",
+        "finding",
+        "proposal"
+      ],
+      "description": "B11b: one record per raw-ID difference between a format-card-pools snapshot and catalog poolFormats (107). Proposals only.",
+      "properties": {
+        "formatId": {
+          "enum": [
+            "tcg-edison",
+            "tcg-goat",
+            "ocg-goat"
+          ]
+        },
+        "side": {
+          "enum": [
+            "raw",
+            "catalog"
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "canonicalId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "match": {
+          "enum": [
+            "primary",
+            "alias",
+            "unknown",
+            "ambiguous"
+          ]
+        },
+        "finding": {
+          "type": "string"
+        },
+        "proposal": {
+          "type": "string"
+        }
+      }
+    },
+    "formatDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decisionId",
+        "formatId",
+        "name",
+        "region",
+        "current",
+        "poolCutoff",
+        "banlistId",
+        "status",
+        "reason",
+        "domain",
+        "cited",
+        "corrections",
+        "reviewer",
+        "date",
+        "milestone"
+      ],
+      "description": "One per format context (128 at B11c). domain: complete = every resolved card not 'in' and not listed unknown is a reviewed 'out'; listed = only explicit out rows are out, all else unknown; none = no membership facts (status unsupported).",
+      "properties": {
+        "decisionId": {
+          "type": "string",
+          "pattern": "^F:"
+        },
+        "formatId": {
+          "$ref": "#/$defs/formatId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "region": {
+          "$ref": "#/$defs/region"
+        },
+        "current": {
+          "type": "boolean"
+        },
+        "poolCutoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/day"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "banlistId": {
+          "$ref": "#/$defs/listId"
+        },
+        "status": {
+          "enum": [
+            "supported",
+            "provisional",
+            "unsupported"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "domain": {
+          "enum": [
+            "complete",
+            "listed",
+            "none"
+          ]
+        },
+        "cited": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "corrections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reviewer": {
+          "$ref": "#/$defs/reviewer"
+        },
+        "date": {
+          "$ref": "#/$defs/day"
+        },
+        "milestone": {
+          "$ref": "#/$defs/milestone"
+        }
+      }
+    },
+    "listDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "decisionId",
+        "listId",
+        "name",
+        "region",
+        "effectiveDate",
+        "linkedFormatId",
+        "status",
+        "coverage",
+        "selected",
+        "basis",
+        "reason",
+        "cited",
+        "corrections",
+        "reviewer",
+        "date",
+        "milestone"
+      ],
+      "description": "One per list context. selected names the reviewed source list whose rows (after exceptions) form the independent map; basis says how the map was built. coverage complete means absence is a reviewed ordinary default (unrestricted).",
+      "properties": {
+        "kind": {
+          "const": "list"
+        },
+        "decisionId": {
+          "type": "string",
+          "pattern": "^L:"
+        },
+        "listId": {
+          "$ref": "#/$defs/listId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "region": {
+          "$ref": "#/$defs/region"
+        },
+        "effectiveDate": {
+          "$ref": "#/$defs/day"
+        },
+        "linkedFormatId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/formatId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "supported",
+            "provisional",
+            "unsupported"
+          ]
+        },
+        "coverage": {
+          "enum": [
+            "complete",
+            "partial",
+            "unsupported"
+          ]
+        },
+        "selected": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "sourceId"
+          ],
+          "properties": {
+            "sourceId": {
+              "$ref": "#/$defs/sourceId"
+            }
+          }
+        },
+        "basis": {
+          "enum": [
+            "source-rows",
+            "catalog-copyLimits-plus-review",
+            "none"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "cited": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "corrections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reviewer": {
+          "$ref": "#/$defs/reviewer"
+        },
+        "date": {
+          "$ref": "#/$defs/day"
+        },
+        "milestone": {
+          "$ref": "#/$defs/milestone"
+        }
+      }
+    },
+    "sourceDisposition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "decisionId",
+        "sourceId",
+        "sha256",
+        "disposition",
+        "contextIds",
+        "predecessor",
+        "successor",
+        "rationale",
+        "reviewer",
+        "date",
+        "milestone"
+      ],
+      "description": "Exactly one per inventoried .conf file covered by the milestone (290 at B11c).",
+      "properties": {
+        "kind": {
+          "const": "source"
+        },
+        "decisionId": {
+          "type": "string",
+          "pattern": "^S:"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/sourceId"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "disposition": {
+          "enum": [
+            "selected",
+            "corroborating",
+            "superseded",
+            "disputed",
+            "unsupported",
+            "unrelated",
+            "unresolved"
+          ]
+        },
+        "contextIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "predecessor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "successor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reviewer": {
+          "$ref": "#/$defs/reviewer"
+        },
+        "date": {
+          "$ref": "#/$defs/day"
+        },
+        "milestone": {
+          "$ref": "#/$defs/milestone"
+        }
+      }
+    },
+    "exceptionDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decisionId",
+        "kind",
+        "contextId",
+        "rawCode",
+        "canonicalId",
+        "value",
+        "resolution",
+        "reason",
+        "cited",
+        "reviewer",
+        "date",
+        "milestone"
+      ],
+      "description": "Row-level reviewed decisions. They override raw lines on rebuild; a raw line never overrides them. token-set (exactly one, contextId null) holds the reviewed sorted Token owner IDs; the assembler requires exact equality with the Token owners derived from reviewed type/frame pairs, so a count-preserving swap fails.",
+      "properties": {
+        "decisionId": {
+          "type": "string",
+          "pattern": "^X:"
+        },
+        "kind": {
+          "enum": [
+            "alias-pair",
+            "identity-quarantine",
+            "token-set",
+            "token-pair",
+            "pool-in",
+            "pool-out",
+            "pool-unknown",
+            "restriction-set",
+            "restriction-unknown",
+            "restriction-drop"
+          ]
+        },
+        "contextId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rawCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "canonicalId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "type": [
+            "integer",
+            "string",
+            "array",
+            "null"
+          ]
+        },
+        "resolution": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9.-]*$",
+          "description": "Stable locale-independent reason code carried into the runtime index."
+        },
+        "cited": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cite"
+          }
+        },
+        "reviewer": {
+          "$ref": "#/$defs/reviewer"
+        },
+        "date": {
+          "$ref": "#/$defs/day"
+        },
+        "milestone": {
+          "$ref": "#/$defs/milestone"
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "datasetId",
+        "datasetVersion",
+        "asOf",
+        "milestone",
+        "stage",
+        "inputs",
+        "ledgers",
+        "covered",
+        "tokenPairs",
+        "exceptionsAudit",
+        "signoff"
+      ],
+      "description": "Pins everything the assembler may read. Assembly stops before output on any missing, extra, stale (hash mismatch), unreviewed, duplicate or orphan input or decision.",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "datasetId": {
+          "const": "pf-reference"
+        },
+        "datasetVersion": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}\\.[a-z0-9.-]+$"
+        },
+        "asOf": {
+          "$ref": "#/$defs/day"
+        },
+        "milestone": {
+          "$ref": "#/$defs/milestone"
+        },
+        "stage": {
+          "enum": [
+            "installed",
+            "anchors"
+          ]
+        },
+        "inputs": {
+          "type": "object",
+          "description": "Key -> sha256 for every non-ledger input the assembler reads: catalog:<file> or support:<path> (under --support), pools:<file> (under --pools), packet:<file> (under --packet).",
+          "additionalProperties": {
+            "$ref": "#/$defs/sha256"
+          }
+        },
+        "ledgers": {
+          "type": "object",
+          "description": "History-relative ledger path -> sha256 of its exact bytes.",
+          "additionalProperties": {
+            "$ref": "#/$defs/sha256"
+          }
+        },
+        "covered": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sources",
+            "formats",
+            "lists"
+          ],
+          "properties": {
+            "sources": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/sourceId"
+              }
+            },
+            "formats": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/formatId"
+              }
+            },
+            "lists": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/listId"
+              }
+            }
+          }
+        },
+        "tokenPairs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "token",
+            "nonToken",
+            "evidence"
+          ],
+          "properties": {
+            "token": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "nonToken": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "evidence": {
+              "type": "string"
+            }
+          }
+        },
+        "exceptionsAudit": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The exceptions audit of the covered scope. Every assembly requires complete = true, including one with an empty exceptions file.",
+          "required": [
+            "complete",
+            "note"
+          ],
+          "properties": {
+            "complete": {
+              "type": "boolean",
+              "const": true
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        },
+        "signoff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reviewer",
+            "date",
+            "statement"
+          ],
+          "properties": {
+            "reviewer": {
+              "$ref": "#/$defs/reviewer"
+            },
+            "date": {
+              "$ref": "#/$defs/day"
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "version",
+        "datasetId",
+        "datasetVersion",
+        "asOf",
+        "sha256"
+      ],
+      "description": "C02 descriptor. sha256 covers the exact bytes of index.json in the same directory.",
+      "properties": {
+        "contract": {
+          "const": "C02"
+        },
+        "version": {
+          "const": 1
+        },
+        "datasetId": {
+          "const": "pf-reference"
+        },
+        "datasetVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asOf": {
+          "$ref": "#/$defs/day"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "version",
+        "datasetId",
+        "datasetVersion",
+        "asOf",
+        "schema",
+        "cards",
+        "tokens",
+        "days",
+        "release",
+        "formats",
+        "lists",
+        "evidence"
+      ],
+      "description": "Runtime payload, deterministic bytes: json.dumps(sort_keys=True, separators=(',',':'), ensure_ascii=False) + '\\n', UTF-8, no BOM. Ordinal = position in cards.ids. Bitsets are strict canonical base64 of ceil(n/8) bytes, bit i = byte[i>>3] & (1 << (i&7)), padding bits zero. Evidence references are indexes into evidence[]. Rejected on any duplicate key, unknown key, bad length, out-of-range ordinal or index, unsorted or duplicate ID, invalid day or reference.",
+      "properties": {
+        "contract": {
+          "const": "C02"
+        },
+        "version": {
+          "const": 1
+        },
+        "datasetId": {
+          "const": "pf-reference"
+        },
+        "datasetVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asOf": {
+          "$ref": "#/$defs/day"
+        },
+        "schema": {
+          "const": 1
+        },
+        "cards": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ids",
+            "aliases",
+            "ambiguous",
+            "noOwnImage"
+          ],
+          "properties": {
+            "ids": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "description": "Primary IDs, strictly increasing numeric order."
+            },
+            "aliases": {
+              "type": "array",
+              "description": "[imageId, ownerOrdinal] for image IDs that are not primaries and have exactly one owner; strictly increasing by numeric imageId.",
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "ambiguous": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "description": "Non-primary image IDs with more than one owner; strictly increasing; disjoint from aliases."
+            },
+            "noOwnImage": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "description": "Ordinals whose primary ID is not among their own images (artworkId null on a primary match); strictly increasing."
+            }
+          }
+        },
+        "tokens": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "covered",
+            "token",
+            "evidence"
+          ],
+          "properties": {
+            "covered": {
+              "type": "string",
+              "description": "Bitset: reviewed owner coverage."
+            },
+            "token": {
+              "type": "string",
+              "description": "Bitset: Token subset. Must be a subset of covered."
+            },
+            "evidence": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "days": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/day"
+          },
+          "description": "Distinct release days, strictly increasing."
+        },
+        "release": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "TCG",
+            "OCG"
+          ],
+          "properties": {
+            "TCG": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": -1
+              },
+              "description": "Per ordinal: index into days, or -1 for no reviewed release in this region."
+            },
+            "OCG": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": -1
+              }
+            }
+          }
+        },
+        "formats": {
+          "type": "array",
+          "description": "Sorted by id.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "region",
+              "current",
+              "poolCutoff",
+              "banlistId",
+              "status",
+              "evidence",
+              "domain",
+              "in",
+              "out",
+              "unknown"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/formatId"
+              },
+              "name": {
+                "type": "string"
+              },
+              "region": {
+                "$ref": "#/$defs/region"
+              },
+              "current": {
+                "type": "boolean"
+              },
+              "poolCutoff": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/day"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "banlistId": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "supported",
+                  "provisional",
+                  "unsupported"
+                ]
+              },
+              "evidence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "domain": {
+                "enum": [
+                  "complete",
+                  "listed",
+                  "none"
+                ]
+              },
+              "in": {
+                "type": "string",
+                "description": "Bitset of reviewed members."
+              },
+              "out": {
+                "type": "array",
+                "description": "[ordinal, reasonCode, evidenceIndex], strictly increasing ordinal; disjoint from in and unknown.",
+                "items": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              },
+              "unknown": {
+                "type": "array",
+                "description": "[ordinal, reasonCode, evidenceIndex], strictly increasing ordinal; disjoint from in.",
+                "items": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              }
+            }
+          }
+        },
+        "lists": {
+          "type": "array",
+          "description": "Sorted by id.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "region",
+              "effectiveDate",
+              "linkedFormatId",
+              "status",
+              "coverage",
+              "evidence",
+              "rows",
+              "unknown"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "region": {
+                "$ref": "#/$defs/region"
+              },
+              "effectiveDate": {
+                "$ref": "#/$defs/day"
+              },
+              "linkedFormatId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Must name a format of the same region whose banlistId is this list (reciprocal); null only for a reviewed standalone list."
+              },
+              "status": {
+                "enum": [
+                  "supported",
+                  "provisional",
+                  "unsupported"
+                ]
+              },
+              "coverage": {
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unsupported"
+                ]
+              },
+              "evidence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "rows": {
+                "type": "array",
+                "description": "[ordinal, limit 0..3, evidenceIndex, line|null], strictly increasing ordinal. 3 = explicit verified free row.",
+                "items": {
+                  "type": "array",
+                  "minItems": 4,
+                  "maxItems": 4
+                }
+              },
+              "unknown": {
+                "type": "array",
+                "description": "[ordinal, reasonCode, evidenceIndex], strictly increasing ordinal; disjoint from rows.",
+                "items": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              }
+            }
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "description": "Evidence/review records. id unique; strictly increasing by id.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "kind",
+              "status",
+              "locator",
+              "reason",
+              "corrections"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[^#\\u0000-\\u001f]+$"
+              },
+              "kind": {
+                "enum": [
+                  "source",
+                  "decision",
+                  "review"
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "locator": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "corrections": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "anchorComparison": {
+      "type": "object",
+      "description": "B11b anchor source comparisons. Read for review, not for assembly."
+    },
+    "listComparison": {
+      "type": "object",
+      "required": [
+        "listId",
+        "formatId",
+        "region",
+        "effectiveDate",
+        "selectedSource",
+        "sources",
+        "proposedListStatus",
+        "proposedCoverage",
+        "statusReason",
+        "recovered",
+        "disputed",
+        "rejected",
+        "flaggedOutsidePool"
+      ],
+      "description": "Per catalog list: source comparison and proposed status, coverage, selected source, recovered and disputed rows. Proposals only."
+    },
+    "backupReference": {
+      "type": "object",
+      "required": [
+        "url",
+        "formatId",
+        "role",
+        "fetched"
+      ],
+      "properties": {
+        "fetched": {
+          "const": false
+        },
+        "role": {
+          "const": "backup-only"
+        }
+      }
+    },
+    "releaseRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "datasetVersion",
+        "indexSha256",
+        "manifestSha256",
+        "milestone",
+        "stage",
+        "date",
+        "note"
+      ],
+      "description": "Registry of released pairs (decisions/releases.jsonl, a required ledger; empty only before the first release). The assembler refuses to emit different bytes under a registered datasetVersion, so a data change always needs a new datasetVersion.",
+      "properties": {
+        "datasetVersion": {
+          "type": "string"
+        },
+        "indexSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "manifestSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "milestone": {
+          "$ref": "#/$defs/milestone"
+        },
+        "stage": {
+          "enum": [
+            "installed",
+            "anchors",
+            "fixture"
+          ]
+        },
+        "date": {
+          "$ref": "#/$defs/day"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

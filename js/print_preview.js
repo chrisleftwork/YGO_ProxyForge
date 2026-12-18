@@ -3,7 +3,7 @@
  * its mirrored back sheet. Cards are drawn from their tiles at their trim size, without the bleed.
  */
 
-import { BACK_FILES, LosslessAssetError, getBackImage } from './assets.js';
+import { backSource, resolveSource, sourceGeneration } from './assets.js';
 import { t } from './i18n.js';
 import { CUT_BORDER_COLOR, computeLayout, registrationMarkRects } from './pdf.js';
 
@@ -12,7 +12,7 @@ const SHEET_WIDTH_PX = 1000;
 
 const dom = {};
 let state = null;
-// { tileShowsMode(item, assetMode), onLosslessError(err, assetMode) } (see initPrintPreview)
+// { tileShowsMode(item, assetMode, changing), tileBlocked(item) } (see initPrintPreview)
 let host = null;
 let showing = false;
 // Counts the times the view changes: sheets asked for before leaving the print preview are left
@@ -99,9 +99,32 @@ function drawSheet(figure, caption, layout, sources, isBack) {
 }
 
 /**
+ * Says what keeps the sheets from being current (null: nothing): shown above them, in words, while
+ * the print preview shows. A notice can stand beside current sheets (a Lo-Fi back) or explain why
+ * the sheets are missing or out of date.
+ */
+function showNotice(text) {
+  if (!dom.notice) return;
+  dom.notice.textContent = text ?? '';
+  dom.notice.hidden = !showing || !text;
+}
+
+/** Marks the sheets in the page as out of date (or current again): never the deck as it is now. */
+function markStale(stale) {
+  dom.sheets.classList.toggle('is-stale', stale);
+  for (const figure of dom.sheets.children) {
+    figure.classList.toggle('is-stale', stale);
+    if (stale) figure.setAttribute('aria-label', t(state.lang, 'qualitySheetsStale'));
+    else figure.removeAttribute('aria-label');
+  }
+}
+
+/**
  * Draws the sheets in the card images (Lo-Fi or Hi-Fi) chosen when it starts. Until every tile and
- * the back show them, the sheets drawn last stay: each tile drawn asks for a redraw (see
- * refreshPrintPreview), and the one after the last tile draws them all.
+ * the back show them, the sheets drawn last stay, marked out of date: each tile drawn asks for a
+ * redraw (see refreshPrintPreview), and the one after the last tile draws them all. A back whose
+ * Hi-Fi file fails is shown in Lo-Fi with a notice; a back or a card with no usable file leaves
+ * no current sheets, and the notice says why.
  */
 async function drawSheets() {
   const id = ++drawId;
@@ -114,25 +137,55 @@ async function drawSheets() {
   // the print preview, picking another back or a later drawing, even before the drawing that
   // replaces them has started
   const asked = () => showing && view === views && !isStale() && state.back.mode === mode;
+  const changing = sheetsMode !== null && sheetsMode !== assetMode;
+  const frontsReady = () => !host || state.deck.every((item) => host.tileShowsMode(item, assetMode, changing));
+  // A same-mode Retry keeps the previous whole sheets while their current fronts recover.
+  // Mark them stale before awaiting the back as well as when checking readiness afterwards.
+  if (!frontsReady()) markStale(true);
   let back = mode === 'custom' ? customImage : null;
-  if (Object.hasOwn(BACK_FILES, mode)) {
-    try {
-      back = await getBackImage(mode, assetMode);
-    } catch (err) {
-      if (!(err instanceof LosslessAssetError)) throw err;
-      // The sheets stay as they are. Only sheets still asked for switch to Lo-Fi, which draws
-      // them again
-      if (asked()) host?.onLosslessError?.(err, assetMode);
-      return;
-    }
+  let backNotice = null;
+  const backId = backSource(mode);
+  if (backId) {
+    const generation = sourceGeneration(backId);
+    const { image, result } = await resolveSource(backId, assetMode, 'view');
     // The sheets stay as they are until the drawing that replaces them
     if (!asked()) return;
+    if (sourceGeneration(backId) !== generation) {
+      markStale(true);
+      refreshPrintPreview();
+      return;
+    }
+    if (!image) {
+      markStale(true);
+      showNotice(t(state.lang, 'qualityBackUnavailable'));
+      return;
+    }
+    back = image;
+    if (result.failures.length > 0) backNotice = t(state.lang, 'qualityBackFallback');
+  }
+  const blocked = host?.tileBlocked ? state.deck.filter((item) => host.tileBlocked(item)) : [];
+  if (blocked.length > 0) {
+    const names = [...new Set(blocked.map((item) => item.model?.name ?? item.cardJson?.name ?? ''))];
+    markStale(true);
+    showNotice(t(state.lang, 'qualitySheetsBlocked', { names: names.join(', ') }));
+    return;
   }
   // While the sheets change to other card images, a tile not drawn yet is waited for too: they
   // change in one go, once every card and the back are there in those images
-  const changing = sheetsMode !== null && sheetsMode !== assetMode;
-  if (host && !state.deck.every((item) => host.tileShowsMode(item, assetMode, changing))) return;
+  if (!frontsReady()) {
+    markStale(true);
+    return;
+  }
   sheetsMode = assetMode;
+  const degradedFronts = state.deck.filter((item) =>
+    item.quality?.sources.some((source) =>
+      source.requested === assetMode && source.drawn === 'standard' &&
+      source.failures.some((failure) => failure.variant === 'lossless')
+    )
+  );
+  const names = [...new Set(degradedFronts.map((item) => item.model?.name ?? item.cardJson?.name ?? ''))];
+  const frontNotice = names.length ? t(state.lang, 'qualityFrontsFallback', { names: names.join(', ') }) : null;
+  showNotice([frontNotice, backNotice].filter(Boolean).join(' '));
 
   const layout = computeLayout(state.pdf);
   const perSheet = layout.cols * layout.rows;
@@ -164,6 +217,7 @@ async function drawSheets() {
       );
     }
   }
+  markStale(false);
 }
 
 /**
@@ -180,15 +234,21 @@ export function refreshPrintPreview() {
 /**
  * @param {object} appState The app's state: reads deck, pdf, back, lang and assetMode when drawing
  * @param {{ tileShowsMode: (item: object, assetMode: string, changing: boolean) => boolean,
- *   onLosslessError: (err: Error, assetMode: string) => void }} [options] tileShowsMode: whether a
- *   tile can be drawn on a sheet in that mode yet, `changing` while the sheets shown are in the
- *   other mode; onLosslessError: the back's lossless file failed for sheets still asked for
+ *   tileBlocked?: (item: object) => boolean }} [options] tileShowsMode: whether a tile can be drawn
+ *   on a sheet in that mode yet, `changing` while the sheets shown are in the other mode;
+ *   tileBlocked: whether a tile cannot be drawn at all (a source with no usable file)
  */
 export function initPrintPreview(appState, options = null) {
   state = appState;
   host = options;
   dom.grid = document.getElementById('preview-grid');
   dom.sheets = document.getElementById('print-preview');
+  // What keeps the sheets from being current, in words (see showNotice); never on a sheet
+  dom.notice = document.createElement('p');
+  dom.notice.className = 'print-preview-notice';
+  dom.notice.setAttribute('role', 'status');
+  dom.notice.hidden = true;
+  dom.sheets.before(dom.notice);
 
   document.getElementById('view-switch').addEventListener('change', (e) => {
     const next = e.target.value === 'print';
@@ -196,6 +256,7 @@ export function initPrintPreview(appState, options = null) {
     showing = next;
     dom.grid.hidden = showing;
     dom.sheets.hidden = !showing;
+    if (!showing) dom.notice.hidden = true;
     refreshPrintPreview();
   });
   // Every print setting and the back picker are in the sidebar

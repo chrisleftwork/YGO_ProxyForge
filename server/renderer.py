@@ -14,6 +14,7 @@ from typing import Any
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
+from . import assets
 from .config import (
     ARTWORK_CACHE_DIR,
     ASSETS_DIR,
@@ -27,8 +28,6 @@ from .config import (
     ICON_FILES,
     LINK_ARROW_ORDER,
     LosslessAssetsUnavailableError,
-    link_frame_path,
-    lossless_assets_available,
     normalize_asset_mode,
     resolve_asset_path,
 )
@@ -46,11 +45,20 @@ _FRAME_STYLES = {
     "skill": ("#111111", "#f0f0f0", "#f0f0f0"),
 }
 _DEFAULT_STYLE = ("#111111", "#111111", "#111111")
+# A styled monster's title background is independent of its semantic frame color.
+_COMPOSITION_TITLE_COLORS = {
+    "raviel": "#ffffff",
+    "uria": "#ffffff",
+    "hamon": "#ffffff",
+    "zarc": "#111111",
+    "rebirth": "#111111",
+}
 
 # Attribute orb and its label, matched to real card scans (mirrors LAYOUT_CONFIG.attribute in js/renderer.js)
 ATTR_X, ATTR_Y, ATTR_SIZE = 680, 53, 77
 ATTR_LABEL_OFFSET_Y = 14  # label centre below the orb's top edge
 ATTR_LABEL_FONT_SIZE = 12
+ATTR_LABEL_MAX_WIDTH = 80
 
 # Pendulum layout (813x1185 space), matching LAYOUT_CONFIG.pendulum in js/renderer.js
 _PEND_ART = (48, 210, 717, 533)  # top matched to real Pendulum scans
@@ -65,6 +73,322 @@ _PEND_EFFECT_MAX_H = 160
 # Every Link frame is identical there apart from the digit (mirrors LAYOUT_CONFIG.linkRating in js/renderer.js)
 _LINK_RATING_BOX = (710, 1074, 46, 42)
 
+# ---------------------------------------------------------------------------------------------
+# C05 v1 card composition, as the local server needs it: the composition fields of a model a page
+# sends (validate_composition_model), the C04 sources a front needs (composition_sources) and the
+# star geometry. Mirrors the C05 section of js/model.js; the two must give the same answers.
+# ---------------------------------------------------------------------------------------------
+
+LINK_MARKER_ORDER = LINK_ARROW_ORDER
+FRAME_STYLE_KEYS = ("auto", "raviel", "uria", "hamon", "zarc", "rebirth")
+BORDER_KEYS = ("normal", "foil", "platinum")
+EXTRA_ATTRIBUTE_KEYS = ("LAUGH", "MAGIC", "BOSS-1", "BOSS-2", "BOSS-3", "BOSS-START")
+ATTRIBUTE_KEYS = ("DARK", "LIGHT", "EARTH", "WATER", "FIRE", "WIND", "DIVINE", "SPELL", "TRAP") + EXTRA_ATTRIBUTE_KEYS
+SPELL_TRAP_ICON_KEYS = ("quick-play", "continuous", "equip", "field", "ritual", "counter")
+# The icons each category can print (SPELL_TRAP_ICONS_BY_CATEGORY in js/model.js): an icon its
+# category cannot take (a Field Trap) is a dormant choice and draws nothing
+SPELL_TRAP_ICONS_BY_CATEGORY = {
+    "spell": ("quick-play", "continuous", "equip", "field", "ritual"),
+    "trap": ("continuous", "counter"),
+}
+PENDULUM_SIZES = ("large", "medium", "small")
+PENDULUM_SIZE_OFFSETS = {"large": 0, "medium": 24, "small": 48}
+MAX_LEVEL = 13
+MAX_MANUAL_LINK_RATING = 8
+LINK_MARKER_RECTS = {
+    "TL": (55, 175, 100, 100),
+    "T": (323, 165, 170, 80),
+    "TR": (655, 175, 100, 100),
+    "L": (45, 442, 70, 170),
+    "R": (700, 442, 70, 170),
+    "BL": (55, 775, 100, 100),
+    "B": (323, 810, 170, 80),
+    "BR": (655, 775, 100, 100),
+}
+REQUIRED_ASSET_UNAVAILABLE = "required_asset_unavailable"
+
+
+class CompositionModelError(ValueError):
+    """A model whose composition fields break C05 (a bad request): field is the model key, reason one
+    of 'type', 'range', 'not-integer', 'duplicate', 'order', 'overlap', 'rating-zero-lit',
+    'rating-with-lit'."""
+
+    def __init__(self, field: str, reason: str):
+        super().__init__(f"Invalid composition value for {field}: {reason}")
+        self.field = field
+        self.reason = reason
+
+
+class RequiredSourceUnavailableError(RuntimeError):
+    """A source a front needs (C04 assetId) is not in the installed inventory or cannot be used. The
+    card is not drawn: nothing (no Effect frame, blank frame or other finish) stands in for it."""
+
+    code = REQUIRED_ASSET_UNAVAILABLE
+
+    def __init__(self, asset_id: str, reason: str = "missing"):
+        super().__init__(f"Required card image {asset_id} is unavailable ({reason}).")
+        self.asset_id = asset_id
+        self.reason = reason
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _markers(value: Any, field: str) -> list[str]:
+    """A marker array of a model: known codes, no repeats, in C05 order (legacy None is empty)."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)) or any(c not in LINK_MARKER_ORDER for c in value):
+        raise CompositionModelError(field, "type")
+    if len(set(value)) != len(value):
+        raise CompositionModelError(field, "duplicate")
+    ordered = [c for c in LINK_MARKER_ORDER if c in value]
+    if ordered != list(value):
+        raise CompositionModelError(field, "order")
+    return ordered
+
+
+def _check_choice(model: dict[str, Any], key: str, allowed) -> None:
+    """A choice field: absent or null keeps its legacy default, anything else must be allowed."""
+    value = model.get(key)
+    if value is not None and value not in allowed:
+        raise CompositionModelError(key, "range")
+
+
+def validate_composition_model(model: dict[str, Any]) -> None:
+    """Checks the composition fields of a rendered model (C05 v1) before anything is drawn. A field a
+    model leaves out keeps its legacy meaning (Auto style, normal border, no hidden markers, large
+    Pendulum box), so models from older pages draw as before. Level, Rank and Pendulum Scales are
+    integers 0..13 or absent; Link markers are known codes in order, lit and hidden disjoint; with no
+    lit marker the rating is 0, with any it is 1..8.
+
+    Raises CompositionModelError (a ValueError) naming the field."""
+    if not isinstance(model, dict):
+        raise CompositionModelError("model", "type")
+    frame = model.get("frameType")
+    category = model.get("cardCategory")
+    if category is not None and category not in ("monster", "spell", "trap", "skill", "token"):
+        raise CompositionModelError("cardCategory", "range")
+    if frame is not None:
+        if not isinstance(frame, str):
+            raise CompositionModelError("frameType", "type")
+        if frame != "link" and (frame not in FRAME_FILES or "/" in frame):
+            raise CompositionModelError("frameType", "range")
+        expected_category = (
+            "spell" if frame in ("spell", "spell-icon") else
+            "trap" if frame in ("trap", "trap-icon") else
+            "skill" if frame == "skill" else
+            "token" if frame == "token-no-stats" else "monster"
+        )
+        if category is not None and category != expected_category:
+            raise CompositionModelError("cardCategory", "range")
+    for key in ("isPendulum", "isNormalMonster"):
+        if model.get(key) is not None and not isinstance(model[key], bool):
+            raise CompositionModelError(key, "type")
+    if frame is not None:
+        if model.get("isPendulum") is not None and model["isPendulum"] != frame.startswith("pendulum-"):
+            raise CompositionModelError("isPendulum", "range")
+        if model.get("isNormalMonster") is True and frame not in ("normal", "pendulum-normal"):
+            raise CompositionModelError("isNormalMonster", "range")
+    _check_choice(model, "levelStyle", ("level", "rank"))
+    if frame is not None and model.get("levelStyle") is not None:
+        expected_level = "rank" if frame in ("xyz", "pendulum-xyz") else "level"
+        if model["levelStyle"] != expected_level:
+            raise CompositionModelError("levelStyle", "range")
+    _check_choice(model, "frameStyle", FRAME_STYLE_KEYS)
+    _check_choice(model, "border", BORDER_KEYS)
+    _check_choice(model, "levelSide", ("left", "right"))
+    _check_choice(model, "pendulumSize", PENDULUM_SIZES)
+    attribute = model.get("attribute")
+    if attribute not in (None, ""):
+        if not isinstance(attribute, str):
+            raise CompositionModelError("attribute", "type")
+        if attribute.upper() not in ATTRIBUTE_KEYS:
+            raise CompositionModelError("attribute", "range")
+    for key in ("level", "pendScaleLeft", "pendScaleRight", "pendScale"):
+        value = model.get(key)
+        if value is None:
+            continue
+        if not _is_int(value):
+            raise CompositionModelError(key, "not-integer" if isinstance(value, float) else "type")
+        if not 0 <= value <= MAX_LEVEL:
+            raise CompositionModelError(key, "range")
+    icon = model.get("spellTrapIcon")
+    if icon not in (None, "") and icon not in SPELL_TRAP_ICON_KEYS:
+        raise CompositionModelError("spellTrapIcon", "range")
+    for key in ("atk", "def"):
+        value = model.get(key)
+        if value is not None and not isinstance(value, str) and not _is_int(value) and not (
+            isinstance(value, float) and math.isfinite(value)
+        ):
+            raise CompositionModelError(key, "type")
+    lit = _markers(model.get("linkArrows"), "linkArrows")
+    hidden = _markers(model.get("hiddenLinkArrows"), "hiddenLinkArrows")
+    if frame != "link":
+        if lit or hidden or model.get("linkRating") is not None:
+            field = "linkArrows" if lit else "hiddenLinkArrows" if hidden else "linkRating"
+            raise CompositionModelError(field, "range")
+        return
+    if set(lit) & set(hidden):
+        raise CompositionModelError("hiddenLinkArrows", "overlap")
+    rating = model.get("linkRating")
+    if rating is None and lit and not hidden:
+        return  # legacy model: the frame prints its own count
+    if not _is_int(rating):
+        raise CompositionModelError("linkRating", "not-integer")
+    if not lit and rating != 0:
+        raise CompositionModelError("linkRating", "rating-zero-lit")
+    if lit and rating == 0:
+        raise CompositionModelError("linkRating", "rating-with-lit")
+    if lit and not 1 <= rating <= MAX_MANUAL_LINK_RATING:
+        raise CompositionModelError("linkRating", "range")
+
+
+def pendulum_geometry(size: str | None = None) -> dict[str, tuple[int, int, int, int]]:
+    """The C05 art and Pendulum Effect boxes, matching pendulumGeometry in js/model.js."""
+    d = PENDULUM_SIZE_OFFSETS.get(size, 0)
+    ax, ay, aw, ah = _PEND_ART
+    tx, ty, tw, th = _PEND_TEXT
+    return {"art": (ax, ay, aw, ah + d), "pendDesc": (tx, ty + d, tw, th - d)}
+
+
+def star_rects(model: dict[str, Any]) -> list[tuple[int, int, int, int]]:
+    """The Level/Rank star rectangles a model prints (C05): none for null or 0, at most 13, right to
+    left from x=684, or left to right from x=83 for Rank and a left Dark Synchro (starRects in
+    js/model.js)."""
+    if model.get("cardCategory") != "monster" or model.get("frameType") == "link":
+        return []
+    level = model.get("level")
+    if not _is_int(level) or level < 1:
+        return []
+    n = min(level, MAX_LEVEL)
+    from_left = model.get("levelStyle") == "rank" or model.get("levelSide") == "left"
+    return [((83 + 51 * i) if from_left else (684 - 51 * i), 148, 46, 46) for i in range(n)]
+
+
+def link_draw_mode(model: dict[str, Any]) -> str | None:
+    """'baked' (stock frame for the lit set, donor for a manual rating), 'layered' (marker-free base,
+    a sprite per visible marker and the independent digit: hidden markers, zero lit or a frame style),
+    or None for other frames (linkDrawMode in js/model.js)."""
+    if model.get("frameType") != "link":
+        return None
+    lit = [c for c in LINK_MARKER_ORDER if c in (model.get("linkArrows") or ())]
+    hidden = [c for c in LINK_MARKER_ORDER if c in (model.get("hiddenLinkArrows") or ())]
+    style = model.get("frameStyle") or "auto"
+    return "baked" if lit and not hidden and style == "auto" else "layered"
+
+
+def _link_rating_of(model: dict[str, Any], lit: list[str]) -> int:
+    rating = model.get("linkRating")
+    if not lit:
+        return 0
+    return rating if _is_int(rating) and 1 <= rating <= MAX_MANUAL_LINK_RATING else len(lit)
+
+
+def link_rating_donor_codes(model: dict[str, Any]) -> list[str] | None:
+    """The marker codes of the stock frame whose digit a baked Link with a manual rating borrows."""
+    if link_draw_mode(model) != "baked":
+        return None
+    lit = [c for c in LINK_MARKER_ORDER if c in (model.get("linkArrows") or ())]
+    rating = _link_rating_of(model, lit)
+    return None if rating == len(lit) else list(LINK_MARKER_ORDER[:rating])
+
+
+def frame_source_id(model: dict[str, Any]) -> str:
+    """The frame surface source of a model (frameSourceId in js/model.js)."""
+    frame_type = model.get("frameType") or "effect"
+    category = model.get("cardCategory")
+    style = (model.get("frameStyle") or "auto") if category == "monster" else "auto"
+    link = link_draw_mode(model)
+    size = model.get("pendulumSize") or "large"
+    is_pendulum = bool(model.get("isPendulum"))
+    if style != "auto":
+        layout = "link" if link else "pendulum" if is_pendulum else "monster"
+        suffix = f"/{size}" if is_pendulum and size != "large" else ""
+        return f"frame:style/{style}/{layout}{suffix}"
+    if link == "baked":
+        return "frame:link/" + "-".join(c for c in LINK_MARKER_ORDER if c in model.get("linkArrows"))
+    if link == "layered":
+        return "frame:link/base"
+    if is_pendulum and size != "large":
+        return f"frame:{frame_type}/{size}"
+    return f"frame:{frame_type}"
+
+
+def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The draw plan of a model (compositionDrawPlan in js/model.js): the source of every pass and
+    where it goes. Hidden markers, zero stars, no attribute and the normal border draw nothing."""
+    validate_composition_model(model)
+    link = link_draw_mode(model)
+    lit = [c for c in LINK_MARKER_ORDER if c in (model.get("linkArrows") or ())]
+    hidden = [c for c in LINK_MARKER_ORDER if c in (model.get("hiddenLinkArrows") or ())]
+    markers = []
+    digit = None
+    if link == "layered":
+        for code in LINK_MARKER_ORDER:
+            if code in hidden:
+                continue
+            state = "on" if code in lit else "off"
+            markers.append({"code": code, "state": state, "assetId": f"marker:link/{code}/{state}",
+                            "rect": LINK_MARKER_RECTS[code]})
+        digit = {"assetId": f"icon:link-rating/{_link_rating_of(model, lit)}", "rect": _LINK_RATING_BOX}
+    donor = link_rating_donor_codes(model)
+    attribute = str(model.get("attribute") or "").upper()
+    stars = star_rects(model)
+    if not stars:
+        star_id = None
+    elif model.get("frameType") == "dark-synchro":
+        star_id = "icon:dark-synchro"
+    else:
+        star_id = "icon:rank" if model.get("levelStyle") == "rank" else "icon:level"
+    icon = model.get("spellTrapIcon")
+    fits = icon in SPELL_TRAP_ICONS_BY_CATEGORY.get(model.get("cardCategory"), ())
+    border = model.get("border") or "normal"
+    return {
+        "frame": frame_source_id(model),
+        "donor": {"assetId": "frame:link/" + "-".join(donor), "rect": _LINK_RATING_BOX} if donor else None,
+        "markers": markers,
+        "digit": digit,
+        "border": None if border == "normal" else f"border:{border}",
+        "attribute": {"assetId": f"attribute:{attribute}", "rect": (ATTR_X, ATTR_Y, ATTR_SIZE, ATTR_SIZE)}
+        if attribute in ATTRIBUTE_KEYS
+        else None,
+        "stars": {"assetId": star_id, "rects": stars} if star_id else None,
+        "spellTrapIcon": f"icon:{icon}" if fits else None,
+        "logo": "logo:effect" if (watermark or {}).get("effectLogo") else None,
+    }
+
+
+def composition_source_entries(model: dict[str, Any], watermark: dict[str, Any] | None = None) -> list[tuple[str, str]]:
+    """The C04 sources a front needs with the part each one is, (asset ID, role), in requirement
+    order, each once (compositionSourceEntries in js/model.js). Roles: frame, donor, marker, digit,
+    border, attribute, stars, icon (Spell/Trap) and logo."""
+    plan = composition_draw_plan(model, watermark)
+    entries = [
+        (plan["frame"], "frame"),
+        (plan["donor"] and plan["donor"]["assetId"], "donor"),
+        *((m["assetId"], "marker") for m in plan["markers"]),
+        (plan["digit"] and plan["digit"]["assetId"], "digit"),
+        (plan["border"], "border"),
+        (plan["attribute"] and plan["attribute"]["assetId"], "attribute"),
+        (plan["stars"] and plan["stars"]["assetId"], "stars"),
+        (plan["spellTrapIcon"], "icon"),
+        (plan["logo"], "logo"),
+    ]
+    out: dict[str, str] = {}
+    for asset_id, role in entries:
+        if asset_id and asset_id not in out:
+            out[asset_id] = role
+    return list(out.items())
+
+
+def composition_sources(model: dict[str, Any], watermark: dict[str, Any] | None = None) -> list[str]:
+    """The C04 source IDs a front needs, in requirement order, each once (compositionSources in
+    js/model.js)."""
+    return [asset_id for asset_id, _ in composition_source_entries(model, watermark)]
+
+
 _LOCK = threading.Lock()
 _HTTP_SESSION = requests.Session()
 _HTTP_SESSION.headers.update({"User-Agent": "YGO-ProxyForge-Local/1.0"})
@@ -72,17 +396,6 @@ _HTTP_SESSION.headers.update({"User-Agent": "YGO-ProxyForge-Local/1.0"})
 
 def _asset_path(rel_path: str) -> Path:
     return ASSETS_DIR / rel_path
-
-
-def checked_asset_mode(mode: Any) -> str:
-    """The validated asset mode of a request (normalize_asset_mode). A "lossless" request first
-    checks the whole pack anew, before any cached image is used.
-
-    Raises AssetModeError for an unknown mode, LosslessAssetsUnavailableError if the pack is not complete."""
-    mode = normalize_asset_mode(mode)
-    if mode == "lossless" and not lossless_assets_available():
-        raise LosslessAssetsUnavailableError("The lossless asset pack is not complete.")
-    return mode
 
 
 def _load_in_mode(loader, rel: str, asset_mode: str):
@@ -194,43 +507,61 @@ def _ensure_frame_transparency(img: Image.Image) -> Image.Image:
     return rgba
 
 
-def get_frame_image(frame_type: str, link_arrows=None, asset_mode: str = "standard") -> Image.Image:
-    rel = FRAME_FILES.get(frame_type, FRAME_FILES["effect"])
-    if frame_type == "link":
-        rel = link_frame_path(link_arrows) or FRAME_FILES["effect"]
-    return _load_in_mode(_load_frame, rel, asset_mode)
+def prepare_source(kind: str, native: Image.Image) -> Image.Image:
+    """A pack image as assets.decode read it, made ready to draw: a frame at card size with its artwork
+    window cleared, a back at card size, anything else as it is."""
+    if kind == "frame":
+        return _ensure_frame_transparency(native.resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS))
+    if kind == "back":
+        return native.convert("RGB").resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS)
+    return native
 
 
-def _paste_link_rating(canvas: Image.Image, model: dict[str, Any], asset_mode: str = "standard") -> None:
-    """A Link Rating other than the number of lit arrows (the rating the frame prints): the digit
-    is part of the frame art, so the digit box is copied from a frame that prints that rating."""
-    lit = set(model.get("linkArrows") or ())
-    arrow_count = sum(1 for code in LINK_ARROW_ORDER if code in lit)
-    try:
-        rating = int(model.get("linkRating"))
-    except (TypeError, ValueError):
-        return
-    if arrow_count == 0 or rating == arrow_count or not 1 <= rating <= len(LINK_ARROW_ORDER):
-        return
-    donor = _load_in_mode(_load_frame, link_frame_path(LINK_ARROW_ORDER[:rating]), asset_mode)
-    x, y, w, h = _LINK_RATING_BOX
-    patch = donor.crop((x, y, x + w, y + h))
-    canvas.paste(patch, (x, y), patch)
+def load_composition_source(asset_id: str, asset_mode: str = "standard") -> Image.Image:
+    """The image of a C04 source in asset_mode: frames (a Link base and frame style surfaces too) at
+    card size with the artwork window cleared; attributes, icons, Link markers, rating digits and
+    border finishes as they are. A source the installed inventory does not have raises
+    RequiredSourceUnavailableError; a lossless master that fails to open raises
+    LosslessAssetsUnavailableError (as before). Nothing stands in for a missing source."""
+    family = asset_id.partition(":")[0]
+    known = family in ("frame", "attribute", "icon", "marker", "border")
+    rel = assets.source_rel(asset_id) if known else None
+    if not rel:
+        raise RequiredSourceUnavailableError(asset_id, "missing")
+    return _load_in_mode(_load_frame if family == "frame" else _load_rgba, rel, asset_mode)
+
+
+def _paste_in_rect(canvas: Image.Image, img: Image.Image, rect) -> None:
+    """Draws img over rect ([x, y, w, h]) with source-over alpha, resized to the rect."""
+    x, y, w, h = (int(v) for v in rect)
+    layer = img if img.size == (w, h) else img.resize((w, h), Image.Resampling.LANCZOS)
+    canvas.paste(layer, (x, y), layer)
+
+
+def _styled_link_rating(img: Image.Image) -> Image.Image:
+    """Extract dark rating ink, excluding the approved stock box's panel and printed edges."""
+    source = img.convert("RGBA")
+    if source.size != (46, 42):
+        source = source.resize((46, 42), Image.Resampling.LANCZOS)
+    ink = Image.new("RGBA", (46, 42))
+    for y in range(8, 33):
+        for x in range(8, 38):
+            brightest = max(source.getpixel((x, y))[:3])
+            alpha = max(0, int((180 - brightest) * 255 / 180 + 0.5))
+            ink.putpixel((x, y), (17, 17, 17, alpha))
+    return ink
 
 
 @lru_cache(maxsize=64)
 def _load_frame(rel: str) -> Image.Image:
-    """The frame at the resolved path rel, at card size with its artwork window cleared."""
-    with Image.open(_asset_path(rel)) as im:
-        resized = im.convert("RGBA").resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS)
-        return _ensure_frame_transparency(resized)
+    """The checked frame at the resolved path rel, at card size with its artwork window cleared."""
+    return prepare_source("frame", assets.decode(rel, "frame"))
 
 
 @lru_cache(maxsize=48)
 def _load_rgba(rel: str) -> Image.Image:
     """The attribute or icon at the resolved path rel."""
-    with Image.open(_asset_path(rel)) as im:
-        return im.convert("RGBA")
+    return assets.decode(rel, "image")
 
 
 def get_attribute_image(attr: str, asset_mode: str = "standard") -> Image.Image | None:
@@ -266,8 +597,7 @@ def get_back_image(back_mode: str, asset_mode: str = "standard") -> Image.Image 
 @lru_cache(maxsize=4)
 def _load_back(rel: str) -> Image.Image:
     """The back at the resolved path rel, at card size."""
-    with Image.open(_asset_path(rel)) as im:
-        return im.convert("RGB").resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS)
+    return prepare_source("back", assets.decode(rel, "back"))
 
 
 def decode_data_url_image(data_url: str) -> Image.Image | None:
@@ -597,7 +927,7 @@ def _fitted_text_boxes(model: dict[str, Any]) -> list[dict[str, Any]]:
         )
     ]
     if is_pendulum:
-        px_, py_, pw_, ph_ = _PEND_TEXT
+        px_, py_, pw_, ph_ = pendulum_geometry(model.get("pendulumSize"))["pendDesc"]
         boxes.insert(
             0,
             dict(key="pendDesc", text=model.get("pendDesc") or "", x=px_, y=py_, width=pw_, max_h=ph_,
@@ -613,6 +943,7 @@ def measure_card_text(model: dict[str, Any]) -> list[dict[str, Any]]:
     spaces aside (omitted), and how many lines the box holds at its largest size and at its
     smallest (mirrors measureCardText in js/renderer.js, which the app checks before it exports:
     Pillow's metrics are close to the browser's, not the same)."""
+    validate_composition_model(model)
     draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     result = []
     for box in _fitted_text_boxes(model):
@@ -735,76 +1066,110 @@ def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, head
 
 
 def render_card_image(
-    model: dict[str, Any], watermark: dict[str, Any] | None = None, asset_mode: str = "standard"
+    model: dict[str, Any],
+    watermark: dict[str, Any] | None = None,
+    asset_mode: str = "standard",
+    load=None,
+    artwork: Image.Image | None = None,
 ) -> Image.Image:
     """Renders a CardRenderModel dict into an 813x1185 RGBA Pillow Image. asset_mode picks the frame,
     attribute and icon files (resolve_asset_path); it does not change the text layout.
 
-    Raises AssetModeError for an unknown asset_mode, LosslessAssetsUnavailableError if a lossless
-    master fails to open."""
+    Raises AssetModeError for an unknown asset_mode, CompositionModelError for composition fields
+    that break C05, RequiredSourceUnavailableError for a source the inventory lacks and
+    LosslessAssetsUnavailableError if a lossless master fails to open. Every source is loaded before
+    anything is drawn (C05 draw order, composition_draw_plan).
+
+    A job passes load, which gives the image it already verified for an asset ID (every one of
+    composition_sources, the logo too), and the artwork it has loaded; asset_mode then picks nothing."""
     asset_mode = normalize_asset_mode(asset_mode)
     watermark = watermark or {}
+    validate_composition_model(model)
+    plan = composition_draw_plan(model, watermark)
+    sources = {
+        sid: load(sid) if load else load_composition_source(sid, asset_mode)
+        for sid in composition_sources(model, watermark)
+        if load or sid != "logo:effect"
+    }
     frame_type = model.get("frameType", "effect")
     category = model.get("cardCategory")
-    is_monster = category == "monster"
     is_skill = category == "skill"
     is_pendulum = bool(model.get("isPendulum"))
     title_color, passcode_color, set_code_color = _FRAME_STYLES.get(frame_type, _DEFAULT_STYLE)
+    composition_title = _COMPOSITION_TITLE_COLORS.get(model.get("frameStyle")) if category == "monster" else None
+    if composition_title is not None:
+        title_color = composition_title
+        # Style bodies replace the footer background too. Pendulum's set code remains on its
+        # light main effect panel rather than on the styled body.
+        passcode_color = "#f0f0f0" if composition_title == "#ffffff" else "#111111"
+        set_code_color = "#111111" if is_pendulum else passcode_color
 
     canvas = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (18, 18, 18, 255))
 
     # 1. Artwork layer (x=92, y=214, w=629, h=622)
-    artwork = load_artwork_image(model.get("artworkUrl", ""), model.get("artworkFallbackUrl", ""))
+    if artwork is None:
+        artwork = load_artwork_image(model.get("artworkUrl", ""), model.get("artworkFallbackUrl", ""))
     if artwork is not None:
         # Pendulum artwork also covers the Pendulum box, so the window shows its top part, as on real cards
-        _draw_cover_image(
-            canvas, artwork, *(_PEND_ART if is_pendulum else (92, 214, 629, 622)), align_top=is_pendulum
-        )
+        art = pendulum_geometry(model.get("pendulumSize"))["art"] if is_pendulum else (92, 214, 629, 622)
+        _draw_cover_image(canvas, artwork, *art, align_top=is_pendulum)
 
-    # 2. Frame layer
-    frame_img = get_frame_image(frame_type, model.get("linkArrows"), asset_mode)
+    # 2. Frame layer: the stock frame, a Link lit set, the marker-free Link base or a frame style
+    frame_img = sources[plan["frame"]]
     canvas.paste(frame_img, (0, 0), frame_img)
-    if frame_type == "link":
-        _paste_link_rating(canvas, model, asset_mode)
 
-    # 3. Attribute & Level / Spell-Trap icons
-    attr_img = get_attribute_image(model.get("attribute", ""), asset_mode)
-    if attr_img is not None:
-        attr_resized = attr_img.resize((ATTR_SIZE, ATTR_SIZE), Image.Resampling.LANCZOS)
-        canvas.paste(attr_resized, (ATTR_X, ATTR_Y), attr_resized)
+    # 3. Outer border finish (the normal border is the frame's own), Link markers and rating, the
+    # Attribute and its label, then the stars or the Spell/Trap header and icon
+    if plan["border"]:
+        canvas.paste(sources[plan["border"]], (0, 0), sources[plan["border"]])
+    if plan["donor"]:
+        # A baked Link with a manual rating: the digit box comes from a frame that prints that rating
+        x, y, w, h = plan["donor"]["rect"]
+        patch = sources[plan["donor"]["assetId"]].crop((x, y, x + w, y + h))
+        canvas.paste(patch, (x, y), patch)
+    for marker in plan["markers"]:
+        _paste_in_rect(canvas, sources[marker["assetId"]], marker["rect"])
+    if plan["digit"]:
+        digit = sources[plan["digit"]["assetId"]]
+        if plan["frame"].startswith("frame:style/"):
+            digit = _styled_link_rating(digit)
+        _paste_in_rect(canvas, digit, plan["digit"]["rect"])
 
     draw = ImageDraw.Draw(canvas)
-    attr_label = model.get("attributeLabel") or model.get("attribute") or ""
-    if attr_label:
-        attr_font = get_font("attribute", ATTR_LABEL_FONT_SIZE)
-        draw.text((ATTR_X + ATTR_SIZE / 2, ATTR_Y + ATTR_LABEL_OFFSET_Y), str(attr_label).strip().upper(), font=attr_font, fill="#ffffff", anchor="mm")
+    if plan["attribute"]:
+        attr_img = sources[plan["attribute"]["assetId"]]
+        attr_resized = attr_img.resize((ATTR_SIZE, ATTR_SIZE), Image.Resampling.LANCZOS)
+        canvas.paste(attr_resized, (ATTR_X, ATTR_Y), attr_resized)
+        # The label goes with its orb only, once; a prelettered badge carries its own word
+        attribute = str(model.get("attribute") or "").upper()
+        attr_label = "" if attribute in EXTRA_ATTRIBUTE_KEYS else (model.get("attributeLabel") or attribute)
+        if attr_label:
+            attr_font = get_font("attribute", ATTR_LABEL_FONT_SIZE)
+            label_xy = (ATTR_X + ATTR_SIZE / 2, ATTR_Y + ATTR_LABEL_OFFSET_Y)
+            label = str(attr_label).strip().upper()
+            # Narrowed to 80 px like the browser's label (C05 max width when separate)
+            if draw.textlength(label, font=attr_font) > ATTR_LABEL_MAX_WIDTH:
+                _draw_compressed_text(canvas, label, *label_xy, ATTR_LABEL_MAX_WIDTH, attr_font, "#ffffff", anchor="mm")
+            else:
+                draw.text(label_xy, label, font=attr_font, fill="#ffffff", anchor="mm")
 
-    if is_monster:
-        level = int(model.get("level") or 0)
-        is_rank = model.get("levelStyle") == "rank"
-        star_img = get_icon_image(
-            "dark-synchro" if frame_type == "dark-synchro" else "rank" if is_rank else "level", asset_mode
-        )
-        from_left = is_rank or model.get("levelSide") == "left"
-        if star_img is not None and level > 0:
-            star_resized = star_img.resize((46, 46), Image.Resampling.LANCZOS)
-            for i in range(min(level, 13 if is_rank else 12)):
-                # Rank stars, and a Dark Synchro's Level stars on the left, run left to right from the
-                # left edge; other Level stars right to left
-                sx = 83 + i * (46 + 5) if from_left else 730 - 46 - i * (46 + 5)
-                canvas.paste(star_resized, (sx, 148), star_resized)
-    elif is_skill or category == "token":
-        pass  # no attribute, Level or header (Skill: the type line goes in the text box; non-monster Token: none)
-    else:
+    if plan["stars"]:
+        # Rank stars, and a Dark Synchro's Level stars on the left, run left to right from the left
+        # edge; other Level stars right to left; up to 13 either way (star_rects)
+        star_resized = sources[plan["stars"]["assetId"]].resize((46, 46), Image.Resampling.LANCZOS)
+        for sx, sy, _, _ in plan["stars"]["rects"]:
+            canvas.paste(star_resized, (sx, sy), star_resized)
+    if category in ("spell", "trap"):
         header_text = model.get("typeLine") or model.get("spellTrapHeader") or ""
-        icon_key = model.get("spellTrapIcon")
-        icon_img = get_icon_image(icon_key, asset_mode) if icon_key else None
+        icon_img = sources[plan["spellTrapIcon"]] if plan["spellTrapIcon"] else None
         # Empty words keep the brackets around a chosen icon; with no icon either, nothing prints
         _draw_spell_trap_header(canvas, draw, header_text, icon_img)
+    # Skill cards and non-monster Tokens print no attribute, Level or header (Skill: the type line goes
+    # in the text box)
 
     # 4. Optional subtle effect-box watermark logo
     if watermark.get("effectLogo"):
-        logo = get_effect_logo_image()
+        logo = sources["logo:effect"] if load else get_effect_logo_image()
         if logo is not None:
             size = 185
             logo_resized = logo.resize((size, size), Image.Resampling.LANCZOS)
@@ -842,12 +1207,25 @@ def render_card_image(
         )
     _draw_fitted_text(draw, box)
 
-    if is_monster:
+    if category == "monster":
         stats_font = get_font("type_bold", 30)
+        # Styled non-Link panels leave stat ink to the semantic layout, including Legendary's
+        # statless variant. Link's styled surface already carries the ATK and LINK- labels.
+        if composition_title is not None and frame_type not in ("link", "legendary"):
+            draw.rectangle((65, 1075, 748, 1076), fill="#111111")
+            draw.text((506, 1106), "ATK/", font=stats_font, fill="#111111", anchor="rs")
+            draw.text((672, 1106), "DEF/", font=stats_font, fill="#111111", anchor="rs")
         if model.get("atk") is not None:
-            draw.text((510, 1106), str(model["atk"]), font=stats_font, fill="#111111", anchor="ls")
+            if composition_title is not None:
+                width = 84 if frame_type == "link" else 75
+                _draw_compressed_text(canvas, str(model["atk"]), 510, 1106, width, stats_font, "#111111", anchor="ls")
+            else:
+                draw.text((510, 1106), str(model["atk"]), font=stats_font, fill="#111111", anchor="ls")
         if model.get("def") is not None:
-            draw.text((676, 1106), str(model["def"]), font=stats_font, fill="#111111", anchor="ls")
+            if composition_title is not None:
+                _draw_compressed_text(canvas, str(model["def"]), 676, 1106, 68, stats_font, "#111111", anchor="ls")
+            else:
+                draw.text((676, 1106), str(model["def"]), font=stats_font, fill="#111111", anchor="ls")
 
     # Bottom row from the left: the passcode (Skill cards have none), then on Pendulum frames the
     # edition, each narrowed to its width, 24 px apart (mirrors renderTextLayer in js/renderer.js)

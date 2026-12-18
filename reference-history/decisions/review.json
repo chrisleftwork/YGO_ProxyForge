@@ -1,0 +1,169 @@
+{
+ "asOf": "2026-12-14",
+ "covered": {
+  "formats": [],
+  "lists": [],
+  "sources": []
+ },
+ "datasetId": "pf-reference",
+ "datasetVersion": "2026-12-14.b11a.1",
+ "exceptionsAudit": {
+  "complete": true,
+  "note": "B11a covers identity and Token origin only: the reviewed Token owner set is its one exception and it is decided. Pool, list and source exceptions start at B11b."
+ },
+ "inputs": {
+  "catalog:yugioh-cards.json": "15d63d0f3e4645bebf7be02553f09031a75e6d833c223d1514704edb37f544a1",
+  "catalog:yugioh-formats-and-banlists.json": "2583b8983818f9a10e4c5944f85256febde858be69e4df26774101e4f201f19d",
+  "catalog:yugioh-formats.json": "01ceebe3c6a98625b6fb66dd1669a08dc0f527b7d1e94cefd899f2e30326fa54",
+  "packet:Source-fingerprints.tsv": "2da93e7875367d84e7a652e47b4a66d01646e0b6980cb9eb031914e062967545"
+ },
+ "ledgers": {
+  "decisions/exceptions.jsonl": "c13940960cb534f0c5304356f8b3315696871c4aedd8ededfe40c923619f69ac",
+  "decisions/formats.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "decisions/lists.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "decisions/releases.jsonl": "71d7bcbd132653ff2514e88e9fc51f69d134bdddc112642a80498f1752d8034e"
+ },
+ "milestone": "B11a",
+ "schema": 1,
+ "signoff": {
+  "date": "2026-12-15",
+  "reviewer": "P11 Opus lead (t3f)",
+  "statement": "B11a identity and offline Token origin (C02 v1 rev 2, F5) reviewed from the pinned S1 catalogs; no formats or lists are exposed at this milestone."
+ },
+ "stage": "installed",
+ "tokenPairs": {
+  "evidence": "All 31 observed non-Token type/frame pairs reviewed valid: neither value is Token. The unusual rows (Spirit Monster/effect_pendulum x4, Pendulum Tuner Effect Monster/normal_pendulum x2, Toon Monster/fusion x1, Flip Tuner Effect Monster/effect x2) are corroborated as non-Token by their typeline. Every S1 primary is covered; K9 out-of-coverage owners are synthetic and test-only.",
+  "nonToken": [
+   [
+    "Effect Monster",
+    "effect"
+   ],
+   [
+    "Flip Effect Monster",
+    "effect"
+   ],
+   [
+    "Flip Tuner Effect Monster",
+    "effect"
+   ],
+   [
+    "Fusion Monster",
+    "fusion"
+   ],
+   [
+    "Gemini Monster",
+    "effect"
+   ],
+   [
+    "Link Monster",
+    "link"
+   ],
+   [
+    "Normal Monster",
+    "normal"
+   ],
+   [
+    "Normal Tuner Monster",
+    "normal"
+   ],
+   [
+    "Pendulum Effect Fusion Monster",
+    "fusion_pendulum"
+   ],
+   [
+    "Pendulum Effect Monster",
+    "effect_pendulum"
+   ],
+   [
+    "Pendulum Effect Ritual Monster",
+    "ritual_pendulum"
+   ],
+   [
+    "Pendulum Flip Effect Monster",
+    "effect_pendulum"
+   ],
+   [
+    "Pendulum Normal Monster",
+    "normal_pendulum"
+   ],
+   [
+    "Pendulum Tuner Effect Monster",
+    "effect_pendulum"
+   ],
+   [
+    "Pendulum Tuner Effect Monster",
+    "normal_pendulum"
+   ],
+   [
+    "Ritual Effect Monster",
+    "ritual"
+   ],
+   [
+    "Ritual Monster",
+    "ritual"
+   ],
+   [
+    "Skill Card",
+    "skill"
+   ],
+   [
+    "Spell Card",
+    "spell"
+   ],
+   [
+    "Spirit Monster",
+    "effect"
+   ],
+   [
+    "Spirit Monster",
+    "effect_pendulum"
+   ],
+   [
+    "Synchro Monster",
+    "synchro"
+   ],
+   [
+    "Synchro Pendulum Effect Monster",
+    "synchro_pendulum"
+   ],
+   [
+    "Synchro Tuner Monster",
+    "synchro"
+   ],
+   [
+    "Toon Monster",
+    "effect"
+   ],
+   [
+    "Toon Monster",
+    "fusion"
+   ],
+   [
+    "Trap Card",
+    "trap"
+   ],
+   [
+    "Tuner Monster",
+    "effect"
+   ],
+   [
+    "Union Effect Monster",
+    "effect"
+   ],
+   [
+    "XYZ Monster",
+    "xyz"
+   ],
+   [
+    "XYZ Pendulum Effect Monster",
+    "xyz_pendulum"
+   ]
+  ],
+  "token": [
+   [
+    "Token",
+    "token"
+   ]
+  ]
+ }
+}

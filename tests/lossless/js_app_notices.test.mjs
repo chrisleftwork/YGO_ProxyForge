@@ -44,22 +44,35 @@ after(async () => {
 });
 
 const json = (status, body) => ({ status, body: JSON.stringify(body), type: 'application/json' });
-function fulfil(requestId, { status = 200, body = '', type = 'text/plain' }) {
+function fulfil(requestId, { status = 200, body = '', type = 'text/plain', headers = {} }) {
   return page.send('Fetch.fulfillRequest', {
     requestId, responseCode: status,
-    responseHeaders: [{ name: 'Content-Type', value: type }, { name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Cache-Control', value: 'no-store' }],
+    responseHeaders: [
+      { name: 'Content-Type', value: type },
+      { name: 'Access-Control-Allow-Origin', value: '*' },
+      { name: 'Cache-Control', value: 'no-store' },
+      ...Object.entries(headers).map(([name, value]) => ({ name, value: String(value) })),
+    ],
     body: Buffer.from(body).toString('base64'),
   });
 }
 
-// The local server's answers: health (API 2, with the pack), a text fit check that fits, a PDF
+// The local server's answers: health (API 3), a text fit check that fits, a job-echoing PDF
 function serverAnswer(u, postData) {
-  if (u.pathname === '/api/health') return json(200, { status: 'ok', api: 2, engine: 'python-pillow-reportlab', losslessAssets: true });
+  if (u.pathname === '/api/health') return json(200, { status: 'ok', api: 3, engine: 'python-pillow-reportlab', losslessAssets: true, capabilities: {} });
   if (u.pathname === '/api/measure-text') {
     const { models } = JSON.parse(postData || '{}');
     return json(200, { results: (models ?? []).map(() => [{ key: 'desc', size: 10, tight: false, lines: 2, lost: 0, omitted: 0 }]) });
   }
-  if (u.pathname === '/api/export-pdf') return { status: 200, body: '%PDF-1.4\n%%EOF\n', type: 'application/pdf' };
+  if (u.pathname === '/api/export-pdf') {
+    const job = JSON.parse(postData || '{}').job ?? {};
+    return {
+      status: 200,
+      body: '%PDF-1.4\n%%EOF\n',
+      type: 'application/pdf',
+      headers: { 'X-PF-Job': job.jobId ?? '', 'X-PF-Attempt': job.attempt ?? '', 'X-PF-Policy': job.policy ?? '' },
+    };
+  }
   return { status: 404 };
 }
 
@@ -154,7 +167,21 @@ const clickExport = () => page.eval(`document.getElementById('export-pdf-btn').c
 const exportEnded = () => page.waitFor(`document.getElementById('export-pdf-btn').getAttribute('aria-busy') !== 'true'`, 10000, 'the PDF ended');
 const status = () => page.eval('__h.status()');
 const toggle = () => page.eval('__h.switchEl().click(), __h.switchEl().checked');
-const fallback = () => page.waitFor('__h.group().hidden', 10000, 'the switch to Lo-Fi');
+const fallback = async () => {
+  await page.waitFor(`(() => { const w = document.querySelector('.tile-quality-warning'); return w && !w.hidden; })()`,
+    10000, 'the affected tile warning');
+  const state = await page.eval(`(() => {
+    const warning = document.querySelector('.tile-quality-warning');
+    return { shown: !__h.group().hidden, on: __h.switchEl().checked,
+      text: warning.querySelector('.tile-quality-text').textContent.trim(),
+      retry: !warning.querySelector('.tile-quality-retry').hidden };
+  })()`);
+  assert.equal(state.shown, true, 'the quality choice remains available');
+  assert.equal(state.on, true, 'the requested Hi-Fi choice remains on');
+  assert.ok(state.text, 'the failure is disclosed on its affected tile');
+  assert.equal(state.retry, true, 'the affected tile offers Retry');
+  return state;
+};
 const idle = () => page.waitFor(`!document.getElementById('load-deck-btn').disabled`, 10000, 'Load free again');
 const downloads = () => page.eval('window.__anchorDownloads || 0');
 
@@ -211,8 +238,56 @@ async function lineShows(parts, cls, what, { only = true, ms = 6000 } = {}) {
 
 const noPdf = async (writes0, what) => {
   assert.equal(await downloads(), 0, `${what}: no download`);
+  assert.equal(await page.eval('window.__downloads.length'), 0, `${what}: no PDF Blob candidate`);
   assert.equal(await page.eval('window.__settingsWrites'), writes0, `${what}: no settings saved`);
 };
+
+async function transportPaused(statusBefore, statusWritesBefore, what) {
+  await page.waitFor(`!document.getElementById('pdf-job-panel').hidden &&
+    !document.getElementById('pdf-job-retry').hidden && !document.getElementById('pdf-job-cancel').hidden`,
+    10000, `${what}: the transport failure pauses with Retry/Cancel`);
+  const job = await page.eval(`({ panel: !document.getElementById('pdf-job-panel').hidden,
+    status: document.getElementById('pdf-job-status').textContent,
+    note: document.getElementById('pdf-job-note').textContent,
+    retry: !document.getElementById('pdf-job-retry').hidden,
+    cancel: !document.getElementById('pdf-job-cancel').hidden,
+    mixed: !document.getElementById('pdf-job-mixed').hidden,
+    exportDisabled: document.getElementById('export-pdf-btn').disabled })`);
+  const transport = await words('pdfJobTransportFailed');
+  assert.equal(job.panel, true, `${what}: the paused job panel is visible`);
+  assert.ok(job.status.includes(transport) || job.note.includes(transport), `${what}: localized transport status/note: ${JSON.stringify(job)}`);
+  assert.deepEqual([job.retry, job.cancel, job.mixed, job.exportDisabled], [true, true, false, true],
+    `${what}: the job stays locked at Retry/Cancel without mixed consent`);
+  assert.deepEqual(await status(), statusBefore, `${what}: the unrelated application status line stays owned by its prior work`);
+  assert.equal(await page.eval('window.__statusWrites.length'), statusWritesBefore, `${what}: no global status message was appended`);
+  await settle(page);
+  assert.deepEqual(await status(), statusBefore, `${what}: the application status remains unchanged while paused`);
+  const afterSettle = await page.eval(`({ panel: !document.getElementById('pdf-job-panel').hidden,
+    status: document.getElementById('pdf-job-status').textContent,
+    note: document.getElementById('pdf-job-note').textContent,
+    retry: !document.getElementById('pdf-job-retry').hidden,
+    cancel: !document.getElementById('pdf-job-cancel').hidden,
+    mixed: !document.getElementById('pdf-job-mixed').hidden,
+    exportDisabled: document.getElementById('export-pdf-btn').disabled })`);
+  assert.deepEqual(afterSettle, job, `${what}: the scoped paused transport notice and controls persist through settle`);
+  assert.equal(await page.eval('window.__statusWrites.length'), statusWritesBefore,
+    `${what}: no global status write is added during settle`);
+  return job;
+}
+
+async function preparationBaseline(what) {
+  const expected = await words('pdfJobPreparing');
+  const current = await status();
+  assert.deepEqual(current, { text: expected, cls: 'status-message status-info' },
+    `${what}: the export owns the localized preparation status when its request arrives`);
+  return { current, writes: await page.eval('window.__statusWrites.length') };
+}
+
+async function cancelTransportPaused(what) {
+  await page.eval(`document.getElementById('pdf-job-cancel').click(), true`);
+  await page.waitFor(`document.getElementById('pdf-job-panel').hidden`, 10000, `${what}: the pending job is explicitly cancelled`);
+  await exportEnded();
+}
 
 // LL1-F-002: a failed PDF and a live switch to Lo-Fi outside an import: both said, once each,
 // with the retry guidance, as an error, and the language result that belongs to them after them
@@ -245,7 +320,7 @@ for (const lang of [null, 'fr']) {
         await respond(fit, { status: 503 });
         await exportEnded();
       }
-      const parts = [await words('fitCheckFailed', {}, lang), await words('losslessUnavailable', {}, lang)];
+      const parts = [await words('fitCheckFailed', {}, lang)];
       if (fr) {
         await respond(fr, json(400, {}));
         await idle();
@@ -258,9 +333,8 @@ for (const lang of [null, 'fr']) {
   }
 }
 
-test('LL1-F-002: a switch to Lo-Fi, then a Hi-Fi PDF the server refuses for the pack (409): both distinct events said once', { skip: SKIP }, async () => {
+test('LL1-F-002: a scoped tile recovery and a malformed PDF 409 are reported separately', { skip: SKIP }, async () => {
   await openDeck();
-  const writes0 = await page.eval('window.__settingsWrites');
   const exp = exportHold();
   const v = viewHold();
   assert.equal(await toggle(), true);
@@ -268,51 +342,63 @@ test('LL1-F-002: a switch to Lo-Fi, then a Hi-Fi PDF the server refuses for the 
   // The PDF is clicked in Hi-Fi; the tile's master fails while the server makes it
   await clickExport();
   await arrived(exp);
+  const preparation = await preparationBaseline('malformed 409');
   await failReq(v);
-  await fallback();
+  const tileWarning = await fallback();
+  const writesAtScopedFallback = await page.eval('window.__settingsWrites');
   await respond(exp, json(409, { detail: { code: 'lossless_assets_unavailable', message: 'pack incomplete' } }));
-  await exportEnded();
-  await lineShows([await words('losslessUnavailable'), await words('losslessExportFailed')], 'error', 'switch, then 409');
-  await noPdf(writes0, '409');
+  await transportPaused(preparation.current, preparation.writes, 'malformed 409');
+  assert.equal((await fallback()).text, tileWarning.text, 'the tile warning stays unchanged beside the job notice');
+  await noPdf(writesAtScopedFallback, '409');
+  await cancelTransportPaused('malformed 409');
 });
 
 for (const order of ['PDF first', 'switch first']) {
-  test(`LL1-F-002: a PDF that fails (500) and a live switch to Lo-Fi, ${order}: both said once, as an error`, { skip: SKIP }, async () => {
+  test(`LL1-F-002: a malformed PDF 500 pauses with a scoped job notice during the live switch to Hi-Fi, ${order}`, { skip: SKIP }, async () => {
     await openDeck();
-    const writes0 = await page.eval('window.__settingsWrites');
     const exp = exportHold();
     await clickExport();
     await arrived(exp);
+    const preparation = await preparationBaseline(`500, ${order}`);
     const v = viewHold();
     assert.equal(await toggle(), true);
     await arrived(v);
+    const writesAtSwitch = await page.eval('window.__settingsWrites');
     if (order === 'PDF first') {
       await respond(exp, { status: 500, body: 'boom' });
-      await exportEnded();
+      await transportPaused(preparation.current, preparation.writes, `500, ${order}, before tile failure`);
       await failReq(v);
-      await fallback();
+      const tileWarning = await fallback();
+      assert.equal(tileWarning.text, await words('qualityTileFallback', { parts: await words('qualityPartFrame') }),
+        'the later tile failure shows its localized scoped warning');
+      await transportPaused(preparation.current, preparation.writes, `500, ${order}, after tile failure`);
+      assert.equal((await fallback()).text, tileWarning.text, 'the scoped tile warning remains after the paused state settles');
     } else {
       await failReq(v);
-      await fallback();
+      const tileWarning = await fallback();
       await respond(exp, { status: 500, body: 'boom' });
-      await exportEnded();
+      await transportPaused(preparation.current, preparation.writes, `500, ${order}`);
+      assert.equal((await fallback()).text, tileWarning.text, 'the earlier tile warning survives the transport failure');
     }
-    await lineShows([await words('errorGeneric', { msg: 'Server PDF error (500): boom' }), await words('losslessUnavailable')], 'error', `500, ${order}`);
-    await noPdf(writes0, `500, ${order}`);
+    await noPdf(writesAtSwitch, `500, ${order}`);
+    await cancelTransportPaused(`500, ${order}`);
   });
 }
 
-test('LL1-F-002 control: a Hi-Fi PDF refused for the pack (409) says so once; its own words explain the switch, no second warning', { skip: SKIP }, async () => {
+test('LL1-F-002 control: an untyped 409 is a transport error and does not change the selected quality', { skip: SKIP }, async () => {
   await openDeck();
   assert.equal(await toggle(), true);
   await settle(page);
+  const writesAtHifi = await page.eval('window.__settingsWrites');
   const exp = exportHold();
   await clickExport();
   await arrived(exp);
+  const preparation = await preparationBaseline('untyped 409 alone');
   await respond(exp, json(409, { detail: { code: 'lossless_assets_unavailable', message: 'pack incomplete' } }));
-  await exportEnded();
-  await lineShows([await words('losslessExportFailed')], 'error', '409 alone');
-  assert.equal(await page.eval('__h.group().hidden'), true, 'switched to Lo-Fi');
+  await transportPaused(preparation.current, preparation.writes, 'untyped 409 alone');
+  await noPdf(writesAtHifi, 'untyped 409');
+  assert.deepEqual(await page.eval(`({ shown: !__h.group().hidden, checked: __h.switchEl().checked })`), { shown: true, checked: true });
+  await cancelTransportPaused('untyped 409');
 });
 
 test('LL1-F-002 controls: one notice with a French refresh pending: the notice, then the language result', { skip: SKIP }, async () => {
@@ -337,7 +423,7 @@ test('LL1-F-002 controls: one notice with a French refresh pending: the notice, 
   await viewFails();
   await respond(fr, json(400, {}));
   await idle();
-  await lineShows([await words('losslessUnavailable', {}, 'fr'), await words('errorNotTranslated', { cards: CARD.name }, 'fr')], 'warn', 'switch alone');
+  await lineShows([await words('errorNotTranslated', { cards: CARD.name }, 'fr')], 'warn', 'language result; scoped tile warning remains separate');
 });
 
 test('LL1-F-002: after both notices, Export again makes the PDF and says only that; the next action says only its own', { skip: SKIP }, async () => {
@@ -349,7 +435,7 @@ test('LL1-F-002: after both notices, Export again makes the PDF and says only th
   await respond(fit, { status: 503 });
   await exportEnded();
   await viewFails();
-  await lineShows([await words('fitCheckFailed'), await words('losslessUnavailable')], 'error', 'both');
+  await lineShows([await words('fitCheckFailed')], 'error', 'PDF failure; scoped tile warning remains separate');
   await noPdf(writes0, 'both');
   // Again, by hand: made (in Lo-Fi), and only that is said
   await clickExport();
@@ -392,7 +478,7 @@ async function importThenFrench(during, frAnswer, beforeImport = async () => {})
 
 test('LL1-F-003: a French refresh that ends after the import, untranslated: the switch to Lo-Fi stays, the result is added once', { skip: SKIP }, async () => {
   const { summary, notFound } = await importThenFrench(viewFails, json(400, {}));
-  await lineShows([summary, notFound, await words('losslessUnavailable', {}, 'fr'), await words('errorNotTranslated', { cards: CARD.name }, 'fr')],
+  await lineShows([summary, notFound, await words('errorNotTranslated', { cards: CARD.name }, 'fr')],
     'warn', 'untranslated');
 });
 
@@ -400,8 +486,8 @@ test('LL1-F-003: a French refresh that ends after the import with a service fail
   await importThenFrench(viewFails, { status: 503, body: 'down' });
   const s = await status();
   const prefix = (await words('errorGeneric', { msg: '\u0002' }, 'fr')).split('\u0002')[0];
-  const { counts } = partsOf(s.text, [await words('losslessUnavailable', {}, 'fr'), prefix]);
-  assert.deepEqual([...counts.values()], [1, 1].slice(0, counts.size), `the warning and the failure once each: "${s.text}"`);
+  const { counts } = partsOf(s.text, [prefix]);
+  assert.deepEqual([...counts.values()], [1], `the failure once; scoped tile recovery is separate: "${s.text}"`);
   assert.equal(s.cls, 'status-message status-error');
 });
 
@@ -423,7 +509,7 @@ test('LL1-F-003: a PDF that failed during the import stays an error, with its re
 
 test('LL1-F-003: a French refresh that ends after the import with every card translated adds nothing', { skip: SKIP }, async () => {
   const { summary, notFound } = await importThenFrench(viewFails, json(200, { data: [CARD] }));
-  await lineShows([summary, notFound, await words('losslessUnavailable', {}, 'fr')], 'warn', 'clean');
+  await lineShows([summary, notFound], 'warn', 'clean');
 });
 
 test('LL1-F-003: a French refresh left behind by a German one cannot bring its result back', { skip: SKIP }, async () => {
@@ -463,7 +549,7 @@ test('LL1-F-003 control: a French refresh that ends before the import: summary, 
   await respond(imp, json(400, {}));
   await idle();
   await lineShows([await words('loadedSummary', { unique: 1, copies: 1 }, 'fr'), await words('errorNotFound', { cards: String(MISSING) }, 'fr'),
-    await words('losslessUnavailable', {}, 'fr'), await words('errorNotTranslated', { cards: CARD.name }, 'fr')], 'warn', 'language first');
+    await words('errorNotTranslated', { cards: CARD.name }, 'fr')], 'warn', 'language first; scoped tile warning remains separate');
 });
 
 // LL1-F-004: Refetch Token Stats takes the status line while an import runs: what the import had
@@ -510,9 +596,9 @@ for (const when of ['before', 'after']) {
   for (const ends of ['before', 'after']) {
     test(`LL1-F-004: Refetch Token Stats started ${when} the switch to Lo-Fi is queued, ending ${ends} the import: the warning is said once, with the summary and Refetch's result`, { skip: SKIP }, async () => {
       const atDrain = await importAndRefetch({ when, ends, notices: viewFails });
-      const warn = await words('losslessUnavailable');
-      if (atDrain) assert.equal(partsOf(atDrain.text, [warn]).counts.get(warn), 1, `delivered when the import ends: "${atDrain.text}"`);
-      const s = await lineShows([...(await refetchParts()), warn], 'warn', `${when}/${ends}`);
+      if (atDrain) assert.equal(atDrain.text.includes(await words('qualityTileFallback', { parts: await words('qualityPartFrame') })), false,
+        `tile fallback is not replayed on the status line: "${atDrain.text}"`);
+      const s = await lineShows([...(await refetchParts())], 'warn', `${when}/${ends}`);
       const progress = (await words('loadingStatus', { done: '\u0002', total: '\u0002' })).split('\u0002')[0];
       assert.ok(!s.text.includes(progress), 'no progress replayed');
     });
@@ -534,7 +620,7 @@ test('LL1-F-004: Refetch Token Stats with a failed PDF and a switch to Lo-Fi que
       await viewFails();
     },
   });
-  await lineShows([...(await refetchParts()), await words('fitCheckFailed'), await words('losslessUnavailable')], 'error', 'both queued');
+  await lineShows([...(await refetchParts()), await words('fitCheckFailed')], 'error', 'PDF failure queued with import');
   assert.equal(await downloads(), 0);
 });
 
@@ -553,7 +639,7 @@ test('LL1-F-004: Refetch Token Stats with a switch to Lo-Fi and then a failed PD
       await exportEnded();
     },
   });
-  await lineShows([...(await refetchParts()), await words('losslessUnavailable'), await words('fitCheckFailed')], 'error', 'both queued, switch first');
+  await lineShows([...(await refetchParts()), await words('fitCheckFailed')], 'error', 'PDF failure queued after scoped recovery');
   assert.equal(await downloads(), 0);
 });
 
@@ -574,7 +660,7 @@ test('LL1-F-004: Refetch Token Stats takes the line, then the Replace import is 
   await settle(page);
   await page.eval(`document.getElementById('replace-confirm-cancel-btn').click(), true`);
   await idle();
-  await lineShows([await words('tokenStatsRefetched', { tokens: 0, updated: 0 }), await words('importCancelled'), await words('losslessUnavailable')],
+  await lineShows([await words('tokenStatsRefetched', { tokens: 0, updated: 0 }), await words('importCancelled')],
     'warn', 'cancelled import');
   assert.equal(await page.eval('__h.tiles().length'), 1, 'the list is unchanged');
 });
@@ -582,9 +668,8 @@ test('LL1-F-004: Refetch Token Stats takes the line, then the Replace import is 
 test('LL1-F-004: Refetch Token Stats that fails, with a switch to Lo-Fi queued: its error, the summary and the warning, as an error', { skip: SKIP }, async () => {
   await importAndRefetch({ when: 'before', ends: 'before', notices: viewFails, refetchAnswer: { status: 500, body: 'down' } });
   const s = await status();
-  const warn = await words('losslessUnavailable');
   const prefix = (await words('tokenStatsRefetchError', { msg: '\u0002' })).split('\u0002')[0];
-  const { counts } = partsOf(s.text, [warn, prefix, await words('loadedSummary', { unique: 1, copies: 1 })]);
+  const { counts } = partsOf(s.text, [prefix, await words('loadedSummary', { unique: 1, copies: 1 })]);
   assert.ok([...counts.values()].every((n) => n === 1), `each once: "${s.text}"`);
   assert.equal(s.cls, 'status-message status-error');
 });
@@ -593,53 +678,66 @@ test('LL1-F-004 control: Refetch Token Stats during an import with nothing queue
   await importAndRefetch({ when: 'before', ends: 'before', notices: async () => {} });
   const s = await status();
   assert.ok(s.text.includes(await words('tokenStatsRefetched', { tokens: 0, updated: 0 })), s.text);
-  assert.ok(!s.text.includes(await words('losslessUnavailable')));
 });
 
-// LL1-F-005: a message queued during an import is first shown in the language chosen by then
+// LL1-F-005: a scoped tile warning is separate from the status-line notices and follows the current language
 
 for (const lang of ['it', 'fr', 'de', 'pt']) {
-  test(`LL1-F-005: the switch to Lo-Fi queued in English, ${lang} chosen before the import ends: first shown in ${lang}`, { skip: SKIP }, async () => {
+  test(`LL1-F-005: a tile fallback shown in English updates to ${lang} while import notices remain separate`, { skip: SKIP }, async () => {
     await openDeck();
     const imp = importHold();
     await load(MISSING);
     await arrived(imp);
     await viewFails();
-    const english = await words('losslessUnavailable', {}, 'en');
+    const redraw = viewHold();
     await setLang(lang);
-    // The language's own work ends first (the card found in it)
+    await arrived(redraw);
+    await failReq(redraw);
+    await fallback();
     await page.waitFor(`document.getElementById('lang-select').value === ${JSON.stringify(lang)}`, 5000, lang);
     await settle(page);
     await respond(imp, json(400, {}));
     await idle();
-    await lineShows([await words('loadedSummary', { unique: 1, copies: 1 }, lang), await words('errorNotFound', { cards: String(MISSING) }, lang),
-      await words('losslessUnavailable', {}, lang)], 'warn', lang);
-    const writes = await page.eval('window.__statusWrites.map((w) => w.text)');
-    assert.ok(!writes.some((w) => w.includes(english)), `never shown in English: ${JSON.stringify(writes)}`);
+    await lineShows([await words('loadedSummary', { unique: 1, copies: 1 }, lang), await words('errorNotFound', { cards: String(MISSING) }, lang)],
+      'warn', lang);
+    const expected = await words('qualityTileFallback', { parts: await words('qualityPartFrame', {}, lang) }, lang);
+    assert.equal(await page.eval(`document.querySelector('.tile-quality-text').textContent`), expected, 'the scoped warning follows the selected language');
+    assert.ok(!(await status()).text.includes(expected),
+      'the scoped warning is not replayed on the status line');
   });
 }
 
-test('LL1-F-005: once first shown in French, a later change to German does not translate the shown notice again', { skip: SKIP }, async () => {
+test('LL1-F-005: a scoped tile warning updates from French to German without rewriting the import notice', { skip: SKIP }, async () => {
   await openDeck();
   const imp = importHold();
   await load(MISSING);
   await arrived(imp);
   await viewFails();
+  const frenchRedraw = viewHold();
   await setLang('fr');
+  await arrived(frenchRedraw);
+  await failReq(frenchRedraw);
+  await fallback();
   await settle(page);
   await respond(imp, json(400, {}));
   await idle();
-  const fr = await words('losslessUnavailable', {}, 'fr');
-  await lineShows([await words('loadedSummary', { unique: 1, copies: 1 }, 'fr'), await words('errorNotFound', { cards: String(MISSING) }, 'fr'), fr],
+  await lineShows([await words('loadedSummary', { unique: 1, copies: 1 }, 'fr'), await words('errorNotFound', { cards: String(MISSING) }, 'fr')],
     'warn', 'first shown in French');
+  const frTile = await words('qualityTileFallback', { parts: await words('qualityPartFrame', {}, 'fr') }, 'fr');
+  assert.equal(await page.eval(`document.querySelector('.tile-quality-text').textContent`), frTile);
   const since = await page.eval('window.__statusWrites.length');
+  const germanRedraw = viewHold();
   await setLang('de');
+  await arrived(germanRedraw);
+  await failReq(germanRedraw);
+  await fallback();
   await page.waitFor(`document.getElementById('lang-select').value === 'de'`, 5000, 'German');
   await idle();
   await settle(page);
-  const de = await words('losslessUnavailable', {}, 'de');
+  const de = await words('qualityTileFallback', { parts: await words('qualityPartFrame', {}, 'de') }, 'de');
+  assert.equal(await page.eval(`document.querySelector('.tile-quality-text').textContent`), de, 'warning follows the selected language');
   const writes = await page.eval(`window.__statusWrites.slice(${since}).map((w) => w.text)`);
-  assert.ok(!writes.some((w) => w.includes(de)), `the notice is not written again in German: ${JSON.stringify(writes)}`);
+  assert.ok(!writes.some((w) => w.includes(frTile) || w.includes(de)), `tile text stays off the status line: ${JSON.stringify(writes)}`);
   assert.ok(!(await status()).text.includes(de));
 });
 
@@ -677,8 +775,7 @@ test('LL1-F-005 controls: the language unchanged, or chosen before the failure: 
     await viewFails();
     await respond(imp, json(400, {}));
     await idle();
-    await lineShows([await words('loadedSummary', { unique: 1, copies: 1 }, lang), await words('errorNotFound', { cards: String(MISSING) }, lang),
-      await words('losslessUnavailable', {}, lang)], 'warn', lang);
+    await lineShows([await words('loadedSummary', { unique: 1, copies: 1 }, lang), await words('errorNotFound', { cards: String(MISSING) }, lang)], 'warn', lang);
   }
   // Only the card service was asked, and answered here
   assert.deepEqual([...external].filter((h) => h === 'db.ygoprodeck.com'), ['db.ygoprodeck.com']);

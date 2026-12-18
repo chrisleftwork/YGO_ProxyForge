@@ -27,19 +27,23 @@ from server.config import (
 class InventoryTest(unittest.TestCase):
     def test_equals_tracked_set(self):
         paths = lossless_asset_paths()
-        self.assertEqual(len(paths), 299)
-        self.assertEqual(len(set(paths)), 299, "no path twice")
+        self.assertEqual(len(paths), 370)
+        self.assertEqual(len(set(paths)), 370, "no path twice")
         self.assertEqual(set(paths), tracked_lossless_paths())
 
     def test_counts_by_kind(self):
         paths = lossless_asset_paths()
         link = [p for p in paths if p.startswith("lossless frames/link frames/")]
-        self.assertEqual(len(link), 255)
-        self.assertEqual(Counter(p.split("/")[2] for p in link),
+        self.assertEqual(len(link), 256)
+        base = "lossless frames/link frames/Card-link-base.webp"
+        self.assertIn(base, link)
+        combinations = [p for p in link if p != base]
+        self.assertEqual(len(combinations), 255)
+        self.assertEqual(Counter(p.split("/")[2] for p in combinations),
                          {f"link-{n}": c for n, c in zip(range(1, 9), (8, 28, 56, 70, 56, 28, 8, 1))})
-        self.assertEqual(sum(p.startswith("lossless frames/") for p in paths) - len(link), 25)
-        self.assertEqual(sum(p.startswith("lossless attributes/") for p in paths), 9)
-        self.assertEqual(sum(p.startswith("lossless icons/") for p in paths), 9)
+        self.assertEqual(sum(p.startswith("lossless frames/") for p in paths) - len(link), 64)
+        self.assertEqual(sum(p.startswith("lossless attributes/") for p in paths), 15)
+        self.assertEqual(sum(p.startswith("lossless icons/") for p in paths), 34)
         self.assertEqual([p for p in paths if p.startswith("lossless backs/")],
                          ["lossless backs/Back_card_yugioh_OG.webp"])
 
@@ -142,7 +146,7 @@ class AvailabilityTest(unittest.TestCase):
     def test_wrong_name_same_count(self):
         p = self.root / "lossless frames/Card-pendulum-xyz.webp"
         p.rename(p.with_name("Card-pendulum-xyz.png"))
-        self.assertEqual(sum(1 for _ in self.root.rglob("*") if _.is_file()), 299)
+        self.assertEqual(sum(1 for _ in self.root.rglob("*") if _.is_file()), 370)
         self.assertFalse(lossless_assets_available(self.root))
 
     def test_symlinked_file_counts(self):

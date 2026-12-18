@@ -1,5 +1,5 @@
 /**
- * PDF Exporter powered by jsPDF (UMD via CDN: window.jspdf.jsPDF)
+ * PDF Exporter powered by jsPDF (window.jspdf.jsPDF, loaded from js/vendor/jspdf.umd.min.js)
  * - Paper sizes from A5 to A2, plus Letter, Legal and Tabloid
  * - Centered grid of 59x86 mm cards (scaled by user %), as many as fit on the sheet
  * - Configurable gap in mm and corner crop marks
@@ -7,8 +7,41 @@
  * - Optional Siser Print & Cut registration marks, and an SVG cut file of the card outlines
  */
 
-import { BACK_FILES, getBackImage, normalizeAssetMode } from './assets.js';
-import { CARD_WIDTH, CARD_HEIGHT, renderCard } from './renderer.js';
+import {
+  backSource,
+  decodeImageBlob,
+  loadArtworkImage,
+  normalizeAssetMode,
+  releaseObjectUrl,
+  resolveSource,
+  retryAssetSources,
+  sourceVariants,
+} from './assets.js';
+import { CARD_WIDTH, CARD_HEIGHT, prepareCard } from './renderer.js';
+import { compositionDrawPlan } from './model.js';
+
+/**
+ * The sources a card front draws, with the part each is (C05 draw plan, the renderer's own): in
+ * requirement order, once each. Roles: frame, donor, marker, digit, border, attribute, stars,
+ * icon, logo.
+ */
+function frontSources(model, watermark) {
+  const plan = compositionDrawPlan(model, watermark);
+  const out = [];
+  const add = (assetId, role) => {
+    if (assetId && !out.some((s) => s.assetId === assetId)) out.push({ assetId, role });
+  };
+  add(plan.frame, 'frame');
+  add(plan.donor?.assetId, 'donor');
+  for (const m of plan.markers) add(m.assetId, 'marker');
+  add(plan.digit?.assetId, 'digit');
+  add(plan.border, 'border');
+  add(plan.attribute?.assetId, 'attribute');
+  add(plan.stars?.assetId, 'stars');
+  add(plan.spellTrapIcon, 'icon');
+  add(plan.logo, 'logo');
+  return out;
+}
 
 // Same table as PAPER_SIZES_MM in server/pdf_builder.py
 const PAPER_SIZES_MM = {
@@ -194,182 +227,6 @@ export function registrationMarkRects(width, height) {
 }
 
 /**
- * Generates and downloads the proxy PDF.
- * @param {Array<{ model: object, qty: number, tileCanvas?: () => (HTMLCanvasElement | null) }>} deckItems
- *   tileCanvas gives a canvas that shows the card of model drawn in full, or null when none does:
- *   the card is then drawn from model
- * @param {object} options the print settings, back, watermark and assetMode ('standard' when left
- *   out, or 'lossless')
- * @param {(page: number, totalPages: number) => void} [onProgress]
- * @throws {LosslessAssetError} in Hi-Fi, if a lossless file fails: nothing is downloaded
- * @throws {TypeError} if assetMode is neither 'standard' nor 'lossless': before any card is drawn,
- *   nothing is downloaded
- */
-export async function exportDeckToPdf(deckItems, options, onProgress) {
-  // Lo-Fi ('standard') or Hi-Fi ('lossless') images for every card and the back, as they were
-  // when Export PDF was clicked
-  const assetMode = normalizeAssetMode(options.assetMode);
-  const JsPDF = window.jspdf?.jsPDF;
-  if (!JsPDF) {
-    throw new Error('jsPDF library not loaded.');
-  }
-
-  const {
-    format = 'a4',
-    scale = 100,
-    gap = 1,
-    safetyMargin = false,
-    cutBorder = 0,
-    cropMarks = true,
-    bleed = true,
-    registrationMarks = false,
-    backMode = 'none',
-    customBackImage = null,
-    watermark = { text: '', mode: 'none' },
-  } = options;
-
-  const { paper, gapMm, cols, rows, cardW, cardH, startX, startY } = computeLayout({
-    format,
-    scale,
-    gap,
-    safetyMargin,
-    registrationMarks,
-  });
-  const cardsPerPage = cols * rows;
-  const bleedMm = bleed ? BLEED_MM : 0;
-  const bleedPx = bleedMm > 0 ? Math.round((bleedMm / cardW) * CARD_WIDTH) : 0;
-  const markLen = bleedMm > 0 ? 3 : 2.5;
-  const borderPx = Math.round((cutBorder / cardW) * CARD_WIDTH);
-
-  // Prepare unique card Data URLs (front)
-  const frontDataUrls = new Map();
-  const offscreenCanvas = document.createElement('canvas');
-
-  for (let i = 0; i < deckItems.length; i++) {
-    const item = deckItems[i];
-    // Asked for right before it is read: a tile can be drawn again while other cards are drawn. It
-    // is given only while it shows this card in these images
-    let sourceCanvas = item.tileCanvas?.() ?? null;
-    if (!sourceCanvas || sourceCanvas.width !== CARD_WIDTH) {
-      // A lossless file that fails rejects (LosslessAssetError): no PDF is made
-      await renderCard(offscreenCanvas, item.model, watermark, assetMode);
-      sourceCanvas = offscreenCanvas;
-    }
-    frontDataUrls.set(i, sourceToDataUrl(sourceCanvas, { bleedPx, borderPx, mimeType: 'image/png' }));
-  }
-
-  // Expand copies into flat list of item indices
-  const flatSlots = [];
-  deckItems.forEach((item, idx) => {
-    const qty = Math.max(1, item.qty || 1);
-    for (let c = 0; c < qty; c++) {
-      flatSlots.push(idx);
-    }
-  });
-
-  if (flatSlots.length === 0) return;
-
-  // Prepare back Data URL if needed
-  let backDataUrl = null;
-  if (Object.hasOwn(BACK_FILES, backMode)) {
-    const backImg = await getBackImage(backMode, assetMode);
-    if (backImg) {
-      backDataUrl = sourceToDataUrl(backImg, {
-        bleedPx,
-        borderPx,
-        mimeType: 'image/jpeg',
-        quality: 0.95,
-        fillBg: true,
-      });
-    }
-  } else if (backMode === 'custom' && customBackImage) {
-    backDataUrl = sourceToDataUrl(customBackImage, {
-      bleedPx,
-      borderPx,
-      mimeType: 'image/jpeg',
-      quality: 0.95,
-      fillBg: true,
-    });
-  }
-
-  const doc = new JsPDF({
-    orientation: 'portrait',
-    unit: 'mm',
-    format: [paper.width, paper.height],
-    compress: true,
-  });
-
-  const totalFrontPages = Math.ceil(flatSlots.length / cardsPerPage);
-
-  for (let pageIdx = 0; pageIdx < totalFrontPages; pageIdx++) {
-    if (pageIdx > 0) doc.addPage();
-    if (onProgress) onProgress(pageIdx + 1, totalFrontPages);
-
-    if (registrationMarks) {
-      doc.setFillColor(0, 0, 0);
-      for (const [x, y, w, h] of registrationMarkRects(paper.width, paper.height)) {
-        doc.rect(x, y, w, h, 'F');
-      }
-    }
-
-    const slice = flatSlots.slice(
-      pageIdx * cardsPerPage,
-      (pageIdx + 1) * cardsPerPage
-    );
-
-    // Front page
-    slice.forEach((itemIdx, slotIdx) => {
-      const col = slotIdx % cols;
-      const row = Math.floor(slotIdx / cols);
-      const x = startX + col * (cardW + gapMm);
-      const y = startY + row * (cardH + gapMm);
-
-      const dataUrl = frontDataUrls.get(itemIdx);
-      doc.addImage(
-        dataUrl,
-        'PNG',
-        x - bleedMm,
-        y - bleedMm,
-        cardW + 2 * bleedMm,
-        cardH + 2 * bleedMm
-      );
-
-      if (cropMarks) {
-        drawCropMarks(doc, x, y, cardW, cardH, markLen);
-      }
-    });
-
-    // Duplex Back page (mirrored horizontally: first column <-> last column)
-    if (backDataUrl) {
-      doc.addPage();
-      slice.forEach((_, slotIdx) => {
-        const col = slotIdx % cols;
-        const mirroredCol = cols - 1 - col;
-        const row = Math.floor(slotIdx / cols);
-        const x = startX + mirroredCol * (cardW + gapMm);
-        const y = startY + row * (cardH + gapMm);
-
-        doc.addImage(
-          backDataUrl,
-          'JPEG',
-          x - bleedMm,
-          y - bleedMm,
-          cardW + 2 * bleedMm,
-          cardH + 2 * bleedMm
-        );
-
-        if (cropMarks) {
-          drawCropMarks(doc, x, y, cardW, cardH, markLen);
-        }
-      });
-    }
-  }
-
-  const timestamp = new Date().toISOString().slice(0, 10);
-  doc.save(`ygo-edison-proxies-${timestamp}.pdf`);
-}
-
-/**
  * SVG path data of a closed rectangle outline with corners of radius r (square corners at r = 0).
  */
 function outlinePath(x, y, w, h, r) {
@@ -416,3 +273,227 @@ export function downloadCutFile(options) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
+
+// ---- Browser PDF job adapter (C04 v1) ---------------------------------------------------------
+
+/**
+ * Every source a sealed job needs, once each, in print order: { assetId, copyIds, variants, role }
+ * for each card front's sources (its C05 draw plan, as the renderer draws it) and the selected
+ * back. copyIds lists every copy using the source, once, in print order.
+ * @param {{ model: object, copyIds: string[] }[]} items in print order
+ */
+export function jobRequirements(items, watermark, backMode) {
+  const byId = new Map();
+  const add = (assetId, role, ids) => {
+    let req = byId.get(assetId);
+    if (!req) {
+      req = { assetId, copyIds: [], variants: sourceVariants(assetId) ?? 'shared', role };
+      byId.set(assetId, req);
+    }
+    for (const id of ids) if (!req.copyIds.includes(id)) req.copyIds.push(id);
+  };
+  for (const item of items) {
+    for (const { assetId, role } of frontSources(item.model, watermark)) add(assetId, role, item.copyIds);
+  }
+  const back = backSource(backMode);
+  if (back) add(back, 'back', items.flatMap((i) => i.copyIds));
+  return [...byId.values()];
+}
+
+const abortError = () => Object.assign(new Error('PDF attempt abandoned'), { name: 'AbortError' });
+
+/**
+ * Lays out the fronts (one data URL per item, repeated qty times in order) and the back on jsPDF
+ * pages, as exportDeckToPdf does, and returns the PDF as a Blob. Nothing is downloaded here.
+ */
+async function assemblePdf(JsPDF, fronts, backDataUrl, options, onProgress, signal) {
+  const { paper, gapMm, cols, rows, cardW, cardH, startX, startY } = computeLayout(options);
+  const cardsPerPage = cols * rows;
+  const bleedMm = options.bleed ? BLEED_MM : 0;
+  const markLen = bleedMm > 0 ? 3 : 2.5;
+  const flatSlots = fronts.flatMap(({ dataUrl, qty }) => Array(Math.max(1, qty)).fill(dataUrl));
+  const doc = new JsPDF({ orientation: 'portrait', unit: 'mm', format: [paper.width, paper.height], compress: true });
+  const totalFrontPages = Math.ceil(flatSlots.length / cardsPerPage);
+  for (let pageIdx = 0; pageIdx < totalFrontPages; pageIdx++) {
+    // Large decks span many sheets. Let pending cancellation/input run between batches.
+    if (pageIdx > 0 && pageIdx % 16 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    if (signal.aborted) throw abortError();
+    if (pageIdx > 0) doc.addPage();
+    onProgress?.(pageIdx + 1, totalFrontPages);
+    if (options.registrationMarks) {
+      doc.setFillColor(0, 0, 0);
+      for (const [x, y, w, h] of registrationMarkRects(paper.width, paper.height)) doc.rect(x, y, w, h, 'F');
+    }
+    const slice = flatSlots.slice(pageIdx * cardsPerPage, (pageIdx + 1) * cardsPerPage);
+    slice.forEach((dataUrl, slotIdx) => {
+      const x = startX + (slotIdx % cols) * (cardW + gapMm);
+      const y = startY + Math.floor(slotIdx / cols) * (cardH + gapMm);
+      doc.addImage(dataUrl, 'PNG', x - bleedMm, y - bleedMm, cardW + 2 * bleedMm, cardH + 2 * bleedMm);
+      if (options.cropMarks) drawCropMarks(doc, x, y, cardW, cardH, markLen);
+    });
+    if (backDataUrl) {
+      doc.addPage();
+      slice.forEach((_, slotIdx) => {
+        const x = startX + (cols - 1 - (slotIdx % cols)) * (cardW + gapMm);
+        const y = startY + Math.floor(slotIdx / cols) * (cardH + gapMm);
+        doc.addImage(backDataUrl, 'JPEG', x - bleedMm, y - bleedMm, cardW + 2 * bleedMm, cardH + 2 * bleedMm);
+        if (options.cropMarks) drawCropMarks(doc, x, y, cardW, cardH, markLen);
+      });
+    }
+  }
+  if (signal.aborted) throw abortError();
+  const blob = doc.output('blob');
+  if (totalFrontPages > 16) await new Promise((resolve) => setTimeout(resolve, 0));
+  if (signal.aborted) throw abortError();
+  return blob;
+}
+
+/**
+ * The browser engine of a sealed PDF job: each attempt checks every source the job needs, in the
+ * job's print order, under the attempt's policy, and either returns the whole PDF as a Blob or
+ * the complete list of failures (with whether each failed Hi-Fi source's Lo-Fi file is usable).
+ * It never downloads, saves or picks a policy (see js/pdf_job.js). It draws only from the job's
+ * own inputs: frozen models, print options, photo and custom-back bytes.
+ * @param {{ items: { model: object, qty: number, copyIds: string[], photo?: Blob }[],
+ *   options: object, requirements: object[], onProgress?: (page: number, total: number) => void }} job
+ *   options holds the print options, watermark, backMode, customBack (a Blob) and assetMode
+ */
+export function createBrowserPdfAdapter(job) {
+  const assetMode = normalizeAssetMode(job.options.assetMode);
+
+  async function assess(policy, approved, signal, onFirstFailure) {
+    const issues = [];
+    let reported = false;
+    // Every distinct source at once (the browser bounds its own connections); results kept in order
+    const checks = job.requirements.map(async (req) => {
+      const { result } = await resolveSource(req.assetId, assetMode, policy, approved);
+      if (signal.aborted) return null;
+      if (result.drawn !== null) return null;
+      const issue = { assetId: req.assetId, copyIds: [...req.copyIds], failures: result.failures, standardUsable: null };
+      if (!reported && policy === 'requested' && issue.failures.some((f) => f.variant === 'lossless')) {
+        reported = true;
+        onFirstFailure?.(issue);
+      }
+      if (issue.failures.some((f) => f.variant === 'lossless')) {
+        // For the disclosure only: is the matching Lo-Fi file usable?
+        const lofi = await resolveSource(req.assetId, assetMode, 'all-standard');
+        issue.standardUsable = lofi.result.drawn !== null;
+        if (!issue.standardUsable) issue.failures = [...issue.failures, ...lofi.result.failures];
+      }
+      return issue;
+    });
+    for (const issue of await Promise.all(checks)) if (issue) issues.push(issue);
+    if (signal.aborted) throw abortError();
+    return issues;
+  }
+
+  async function capturedContent(urls, signal) {
+    const items = [];
+    for (const item of job.items) {
+      let model = item.model;
+      if (item.photo) {
+        const url = URL.createObjectURL(item.photo);
+        urls.push(url);
+        model = { ...model, artworkUrl: url, artworkFallbackUrl: '' };
+      } else if (model.artworkUrl?.startsWith('blob:')) {
+        throw Object.assign(new Error('The photo of a card could not be read.'), { kind: 'request' });
+      }
+      // Generated Token data URLs are sealed content too, including when there is no upload.
+      if (item.photo || model.artworkUrl?.startsWith('data:image/')) {
+        const image = await loadArtworkImage(model.artworkUrl);
+        if (!image || !(image.naturalWidth || image.width) || !(image.naturalHeight || image.height)) {
+          throw Object.assign(new Error('The photo of a card could not be read.'), { kind: 'request' });
+        }
+      }
+      if (signal.aborted) throw abortError();
+      items.push({ ...item, model });
+    }
+    let customBack = null;
+    if (job.options.backMode === 'custom') {
+      try {
+        if (job.options.customBack) customBack = await decodeImageBlob(job.options.customBack);
+      } catch {
+        // Invalid captured user content is outside source-quality consent.
+      }
+      if (!customBack || !(customBack.naturalWidth || customBack.width) || !(customBack.naturalHeight || customBack.height)) {
+        throw Object.assign(new Error('The custom card back could not be read.'), { kind: 'request' });
+      }
+    }
+    if (signal.aborted) throw abortError();
+    return { items, customBack };
+  }
+
+  async function render(policy, approved, signal, { items, customBack }) {
+    const JsPDF = window.jspdf?.jsPDF;
+    if (!JsPDF) throw new Error('jsPDF library not loaded.');
+    const options = job.options;
+    const scaleW = computeLayout(options).cardW;
+    const bleedPx = options.bleed ? Math.round((BLEED_MM / scaleW) * CARD_WIDTH) : 0;
+    const borderPx = Math.round(((options.cutBorder || 0) / scaleW) * CARD_WIDTH);
+    const fronts = [];
+    const canvas = document.createElement('canvas');
+    for (const [index, item] of items.entries()) {
+      if (index > 0 && index % 16 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+      if (signal.aborted) throw abortError();
+      // The very sources checked for this attempt (kept by URL and generation); a source that
+      // fails now rejects, and the whole candidate is dropped
+      const draw = await prepareCard(item.model, options.watermark, assetMode, { policy, approved });
+      if (signal.aborted) throw abortError();
+      draw(canvas);
+      fronts.push({ qty: item.qty, dataUrl: sourceToDataUrl(canvas, { bleedPx, borderPx, mimeType: 'image/png' }) });
+    }
+    let backDataUrl = null;
+    const backId = backSource(options.backMode);
+    const backOpts = { bleedPx, borderPx, mimeType: 'image/jpeg', quality: 0.95, fillBg: true };
+    if (backId) {
+      const { image } = await resolveSource(backId, assetMode, policy, approved);
+      if (!image) throw Object.assign(new Error('Back changed during the attempt'), { name: 'PlanChanged' });
+      backDataUrl = sourceToDataUrl(image, backOpts);
+    } else if (options.backMode === 'custom') {
+      backDataUrl = sourceToDataUrl(customBack, backOpts);
+    }
+    if (signal.aborted) throw abortError();
+    return assemblePdf(JsPDF, fronts, backDataUrl, options, job.onProgress, signal);
+  }
+
+  return {
+    async run({ attempt, policy, approved: approvedList, signal, onFirstFailure }) {
+      const urls = [];
+      try {
+        // Check sealed content before the asset plan, so a content error cannot start the Hi-Fi clock.
+        const content = await capturedContent(urls, signal);
+        // A later attempt rechecks every required source. A previously healthy donor or
+        // standard counterpart may have failed since the requested assessment.
+        if (attempt > 0) retryAssetSources(job.requirements.map((req) => req.assetId));
+        const approved = new Set((approvedList ?? []).map((a) => a.assetId));
+        if (policy === 'mixed') {
+          // Mixed prints only the disclosed plan: the current requested failures must be exactly
+          // the approved set, each with a usable Lo-Fi file
+          const current = await assess('requested', null, signal, null);
+          const key = (list) =>
+            JSON.stringify(list.map((i) => [i.assetId, [...i.copyIds].sort()]).sort((x, y) => (x[0] < y[0] ? -1 : 1)));
+          const replaceable = current.every((i) => i.standardUsable === true && i.failures.every((f) => f.variant === 'lossless'));
+          if (key(current) !== key(approvedList ?? []) || !replaceable) return { kind: 'plan-changed', issues: current };
+        } else {
+          const issues = await assess(policy, approved, signal, onFirstFailure);
+          if (issues.length > 0) return { kind: 'issues', issues };
+        }
+        try {
+          const blob = await render(policy, approved, signal, content);
+          if (!(blob?.size > 0)) throw new Error('Empty PDF');
+          return { kind: 'pdf', blob };
+        } catch (err) {
+          if (err?.name === 'AbortError') throw err;
+          if (err?.name === 'AssetSourceError' || err?.name === 'LosslessAssetError' || err?.name === 'PlanChanged') {
+            // A source changed between the check and the drawing: check again, never print partly
+            const issues = await assess(policy === 'mixed' ? 'requested' : policy, approved, signal, null);
+            return policy === 'mixed' ? { kind: 'plan-changed', issues } : { kind: 'issues', issues };
+          }
+          throw err;
+        }
+      } finally {
+        for (const url of urls) releaseObjectUrl(url);
+      }
+    },
+  };
+}

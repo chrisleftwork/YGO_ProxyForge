@@ -76,23 +76,53 @@ Le générateur est construit autour du **format Edison** (car c'est le format a
 
 ## 🛠️ Version Locale Rapide (Conseillée pour > 54 cartes)
 
-Pour les grands decks (**plus de 54 cartes**), la génération PDF dans le navigateur peut prendre plusieurs minutes. Téléchargez la **version locale avec backend Python** depuis **[Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)** (`YGO-ProxyForge-Windows.zip`, `YGO-ProxyForge-macOS.zip` ou `YGO-ProxyForge-Portable.zip`), extrayez l'archive et lancez **`YGO-ProxyForge.exe`** (ou `./start-local.sh` / `Start-Local-Windows.bat`).
+Pour les grands decks (**plus de 54 cartes**), la génération PDF dans le navigateur peut prendre plusieurs minutes. Téléchargez la **version locale avec backend Python** depuis **[Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)**.
 
-### 🖼️ Facultatif : images sans perte pour le Hi-Fi
+**Windows (x64)** : téléchargez `YGO-ProxyForge-Windows.zip`, extrayez-le dans un dossier (le chemin peut contenir des espaces), puis double-cliquez sur **`YGO-ProxyForge.exe`**. Votre navigateur s'ouvre sur `http://127.0.0.1:8000` ; gardez la fenêtre de console ouverte.
 
-L'application locale peut aussi utiliser des cadres, des attributs, des icônes et le dos « YGO Original » sans perte. Ils se téléchargent à part, dans `YGO-ProxyForge-Masters.zip` (environ 125 Mo), proposé seulement par certaines [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest). L'application ne le télécharge jamais d'elle-même.
+**macOS (Apple silicon ; Mac Intel : utilisez Portable)** : téléchargez `YGO-ProxyForge-macOS.zip`, extrayez-le, puis, dans le Terminal et depuis le dossier extrait, lancez `./YGO-ProxyForge`. Votre navigateur s'ouvre à l'adresse affichée dans le Terminal, qui doit rester ouvert. [VERIFY-B08b: double-clic et éventuelle approbation au premier lancement sur macOS]
 
-1. Décompressez le ZIP dans un nouveau dossier vide.
-2. Copiez les quatre dossiers contenus dans son dossier `assets` (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) dans le dossier `assets` déjà présent dans l'application. Ne remplacez pas le dossier `assets`.
-   - Version portable ou code source : `assets` se trouve à côté de `index.html`.
-   - Version Windows ou macOS : `assets` se trouve à côté de `index.html`, dans `_internal`.
-3. Fermez l'application, relancez-la et rechargez la page.
+**Portable / Linux / source (Python 3.10+)** : téléchargez `YGO-ProxyForge-Portable.zip` (ou clonez le dépôt), extrayez-le (il s'ouvre dans un dossier `YGO-ProxyForge-Portable`), puis lancez depuis ce dossier **`Start-Local-Windows.bat`** (Windows) ou `./start-local.sh` (macOS / Linux). Au premier lancement, l'installation des paquets Python nécessite internet ; les lancements suivants n'en ont pas besoin. Sous macOS et Linux, si `uv` est installé, `start-local.sh` crée `.venv` avec Python 3.12 via uv, qui peut télécharger ce Python au premier lancement ; sinon il utilise le `python3` du système (3.10 ou plus récent). `Start-Local-Windows.bat` utilise `py -3` ou `python` du PATH et n'utilise pas uv. [VERIFY-B08b: besoin réseau et essai avec Python 3.10]
 
-Un sélecteur **Lo-Fi / Hi-Fi** apparaît alors à côté du menu Thème. Il n'apparaît que si tous les fichiers sont présents. Si vous avez cloné le dépôt, vous les avez déjà. L'[application en ligne sur GitHub Pages](https://chrisleftwork.github.io/YGO_ProxyForge/) a déjà tous les fichiers : le sélecteur y apparaît de lui-même après une courte vérification.
+### 🖼️ Images Hi-Fi sans perte (facultatives)
+
+Le Hi-Fi utilise des cadres, attributs, icônes et le dos « YGO Original » sans perte : 370 fichiers supplémentaires, 140,8 Mo de données logiques avant compression des archives. Ils sont inclus dans les téléchargements par défaut Windows, macOS et Portable. Lo-Fi reste le choix de départ. [VERIFY-B08b : confirmer le contenu des paquets et la taille des archives]
+
+- Le sélecteur **Lo-Fi / Hi-Fi** (à côté du menu Thème) est toujours visible. Chaque nouvelle page démarre en **Lo-Fi**. Le changement redessine les cartes, l'aperçu de l'éditeur, l'aperçu d'impression et les PDF sans recharger votre deck.
+- **Enregistrer les paramètres** garde votre choix pour la prochaine visite, à la même adresse. **Revenir aux paramètres enregistrés** retourne à ce choix ; **Rétablir les paramètres par défaut** revient à Lo-Fi.
+- Si un fichier Hi-Fi manque (par exemple dans une version `-NoHiFi` ou après une copie endommagée), la carte concernée affiche Lo-Fi pour cette partie, avec un avertissement et un bouton **Réessayer** à côté de la carte. Le reste de la carte et du deck reste en Hi-Fi.
+- Si un fichier Hi-Fi nécessaire manque à l'export PDF, l'export se met en pause. Vous pouvez choisir **Réessayer**, **Exporter tout en Lo-Fi** ou **Annuler**. Après deux échecs de nouvelle tentative, ou 30 secondes, selon ce qui arrive en premier, le panneau peut proposer **Exporter en qualité mixte** : Hi-Fi partout sauf pour les images listées, qui utilisent Lo-Fi. Les images listées sont affichées en premier, et rien n'est exporté tant que vous ne choisissez pas **Exporter avec ces images Lo-Fi** (ou **Pas maintenant**). Jusque-là, il continue de réessayer. Dans une version `-NoHiFi`, il ne reste aucun fichier Hi-Fi à mélanger : le panneau propose **Exporter tout en Lo-Fi** mais pas l'option mixte. Un PDF n'imprime jamais un cadre manquant. [VERIFY-B08b: libellés des boutons par rapport à l'interface]
+
+**Versions et fichiers Hi-Fi**
+- **Version par défaut** (Windows, macOS, Portable) : fichiers Hi-Fi inclus. Rien à faire.
+- **Version `-NoHiFi`** : sans les fichiers Hi-Fi, plus légère. Obtenue avec l'option manuelle `omit_hifi` (ou `--omit-hifi` en local).
+- **Application en ligne et dépôt cloné** : les fichiers sont déjà là.
+- Pour ajouter les fichiers à une version `-NoHiFi`, téléchargez `YGO-ProxyForge-Masters.zip` depuis **la même release**, si elle le propose :
+  1. Décompressez le ZIP dans un nouveau dossier vide.
+  2. Copiez les quatre dossiers contenus dans son dossier `assets` (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) dans le dossier `assets` déjà présent dans l'application. Ne remplacez pas le dossier `assets`.
+     - Version portable ou code source : `assets` se trouve à côté de `index.html`.
+     - Version Windows ou macOS : `assets` se trouve à côté de `index.html`, dans `_internal`.
+  3. Fermez l'application, relancez-la et rechargez la page.
+
+**Adresse et paramètres enregistrés** : les paramètres enregistrés sont propres à chaque adresse. L'application utilise `127.0.0.1` sur le port affiché dans la console. Si le port 8000 est occupé, elle utilise 8001, 8080 ou un autre port libre ; les paramètres enregistrés sur un port n'apparaissent pas sur un autre, enregistrez-les à nouveau.
+
+**Hors ligne** : une fois l'application locale lancée, restaurer un projet enregistré, le modifier et exporter des PDF ne nécessitent pas internet. La recherche de cartes et le chargement d'illustrations depuis YGOPRODeck, la synchronisation du catalogue et le téléchargement d'illustrations depuis DeviantArt ou Imgur nécessitent internet. [VERIFY-B08b: essai hors ligne à froid, hôtes distants bloqués]
+
+---
+
+## 🧪 Vérification ciblée de l’interface (U1–U5)
+
+Depuis la racine d’un dépôt source, lancez la vérification approuvée de l’interface et de l’accessibilité avec Node.js 22 ou version ultérieure :
+
+```sh
+node --test tests/lossless/js_app_ui.test.mjs
+```
+
+Les vérifications du dictionnaire s’exécutent sans navigateur. Les vérifications dans le navigateur sont ignorées si Chrome ou Chromium est absent ; une vérification ignorée reste incomplète, ce n’est pas une réussite. [VERIFY-B08b : consigner le résultat du contrôle ciblé]
 
 ---
 
 ## ⚖️ Mentions Légales & Fair Use
 
-Projet fan-made non officiel destiné exclusivement au **playtest amical et hors tournoi** (`PROXY - NOT FOR TOURNAMENT USE`). Non affilié à Konami Digital Entertainment, Studio Dice, Shueisha ou Kazuki Takahashi. Données et illustrations issues de l'[API publique YGOPRODeck](https://ygoprodeck.com/api-guide/). L'application et ses téléchargements incluent deux petites tables tirées du texte des cartes : `token_stats.json` (Attribut, Niveau, ATK et DEF de 102 Jetons, lus dans le texte des cartes de YGOPRODeck par `tools/gen_token_stats.py`) et `edison_errata.json` (le texte anglais d'avant errata de 90 cartes). Les dos de cartes officiels TCG, OCG et coréen viennent de [Yugipedia](https://yugipedia.com) ; les dos Master Duel, hiéroglyphes et anime viennent du projet [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy). Code source original sous [licence MIT](./LICENSE).
+Projet fan-made non officiel destiné exclusivement au **playtest amical et hors tournoi** (`PROXY - NOT FOR TOURNAMENT USE`). Non affilié à Konami Digital Entertainment, Studio Dice, Shueisha ou Kazuki Takahashi. Données et illustrations issues de l'[API publique YGOPRODeck](https://ygoprodeck.com/api-guide/). L'application et ses téléchargements incluent deux petites tables tirées du texte des cartes : `token_stats.json` (Attribut, Niveau, ATK et DEF de 102 Jetons, lus dans le texte des cartes de YGOPRODeck par `tools/gen_token_stats.py`) et `edison_errata.json` (le texte anglais d'avant errata de 90 cartes). Elles incluent aussi les données de référence compactes et la table d'errata GOAT. [VERIFY-B08b: liste finale des fichiers de données inclus, avec sources et licences] Les dos de cartes officiels TCG, OCG et coréen viennent de [Yugipedia](https://yugipedia.com) ; les dos Master Duel, hiéroglyphes et anime viennent du projet [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy). Code source original sous [licence MIT](./LICENSE).
 

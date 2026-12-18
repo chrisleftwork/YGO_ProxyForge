@@ -5,16 +5,14 @@
  */
 
 import {
-  getFrameImage,
-  getAttributeImage,
-  getIconImage,
-  getEffectLogoImage,
   loadArtworkImage,
   ensureFontsLoaded,
   isFontLoaded,
-  LINK_ARROW_ORDER,
   normalizeAssetMode,
+  resolveSource,
+  sourcesError,
 } from './assets.js';
+import { artRect, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel } from './model.js';
 
 export const CARD_WIDTH = 813;
 export const CARD_HEIGHT = 1185;
@@ -234,9 +232,27 @@ const FRAME_STYLES = {
   skill: { title: '#111111', passcode: '#f0f0f0', setCode: '#f0f0f0' },
 };
 const DEFAULT_STYLE = { title: '#111111', passcode: '#111111', setCode: '#111111' };
+// The style surface replaces a monster's title background, independently of its semantic frame.
+const COMPOSITION_TITLE_COLORS = {
+  raviel: '#ffffff',
+  uria: '#ffffff',
+  hamon: '#ffffff',
+  zarc: '#111111',
+  rebirth: '#111111',
+};
 
 export function getFrameStyle(frameType) {
   return FRAME_STYLES[frameType] || DEFAULT_STYLE;
+}
+
+function getModelFrameStyle(model) {
+  const semantic = getFrameStyle(model.frameType);
+  const title = model.cardCategory === 'monster' ? COMPOSITION_TITLE_COLORS[model.frameStyle] : undefined;
+  if (!title) return semantic;
+  // These full style surfaces also replace the footer backgrounds. Pendulum's set code sits
+  // inside its light main effect panel; all other footer text uses the styled body contrast.
+  const footer = title === '#ffffff' ? '#f0f0f0' : '#111111';
+  return { title, passcode: footer, setCode: model.isPendulum ? '#111111' : footer };
 }
 
 /**
@@ -815,9 +831,7 @@ function fillJustifiedLine(ctx, text, x, y, boxWidth, fontSize) {
  * Layer 1: Artwork behind transparent frame window.
  */
 function renderArtworkLayer(ctx, artworkImg, model) {
-  const { x, y, width, height } = model?.isPendulum
-    ? LAYOUT_CONFIG.pendulumArtwork
-    : LAYOUT_CONFIG.artwork;
+  const [x, y, width, height] = artRect(model);
   ctx.fillStyle = '#121212';
   ctx.fillRect(x, y, width, height);
 
@@ -833,7 +847,8 @@ function renderArtworkLayer(ctx, artworkImg, model) {
 }
 
 /**
- * Layer 2: Real PNG/WebP card frame overlay.
+ * Layer 2: Real PNG/WebP card frame overlay: the stock frame, a Link lit set, the marker-free Link
+ * base or a frame style's surface (compositionDrawPlan in js/model.js).
  */
 function renderFrameLayer(ctx, frameImg) {
   if (frameImg) {
@@ -842,32 +857,58 @@ function renderFrameLayer(ctx, frameImg) {
 }
 
 /**
- * For a Link model whose Link Rating differs from its number of lit arrows (the rating its
- * frame prints), the arrows of a frame that prints that rating; otherwise null.
+ * Layer 3a: the outer border finish (foil or platinum; the normal border is the frame's own), a
+ * full-card overlay whose alpha is confined to the rim.
  */
-function linkRatingDonorArrows(model) {
-  if (model.frameType !== 'link') return null;
-  const lit = new Set(model.linkArrows || []);
-  const arrowCount = LINK_ARROW_ORDER.filter((c) => lit.has(c)).length;
-  const rating = Number(model.linkRating);
-  if (arrowCount === 0 || !Number.isInteger(rating) || rating === arrowCount) return null;
-  if (rating < 1 || rating > LINK_ARROW_ORDER.length) return null;
-  return LINK_ARROW_ORDER.slice(0, rating);
+function renderBorderLayer(ctx, borderImg) {
+  if (borderImg) ctx.drawImage(borderImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+}
+
+/** Extract just the rating ink from the approved stock digit box for a different style panel. */
+function styledLinkRating(img) {
+  // The stock 46×42 box also contains the blue panel, stat line, hyphen and corner.
+  // Restrict the dark-ink mask to the native digit area, after the source was validated.
+  const canvas = document.createElement('canvas');
+  canvas.width = 46;
+  canvas.height = 42;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, 46, 42);
+  const pixels = ctx.getImageData(0, 0, 46, 42);
+  for (let y = 0; y < 42; y++) {
+    for (let x = 0; x < 46; x++) {
+      const i = (y * 46 + x) * 4;
+      const brightest = Math.max(pixels.data[i], pixels.data[i + 1], pixels.data[i + 2]);
+      const alpha = x >= 8 && x < 38 && y >= 8 && y < 33
+        ? Math.max(0, Math.round((180 - brightest) * 255 / 180)) : 0;
+      pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = 17;
+      pixels.data[i + 3] = alpha;
+    }
+  }
+  ctx.putImageData(pixels, 0, 0);
+  return canvas;
 }
 
 /**
- * Layer 2b: a Link Rating that differs from the number of arrows. The "LINK-N" digit is part
- * of the frame art, so the digit box is copied from a frame that prints the wanted rating.
+ * Layer 3b: the Link markers and rating. A baked frame with a manual rating borrows the digit box
+ * of a frame that prints that rating (donor); a layered Link draws one sprite per visible marker
+ * in its C05 box and the independent digit. A hidden marker draws nothing.
  */
-function renderLinkRatingLayer(ctx, donorFrameImg) {
-  if (!donorFrameImg) return;
-  const { x, y, width, height } = LAYOUT_CONFIG.linkRating;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(x, y, width, height);
-  ctx.clip();
-  ctx.drawImage(donorFrameImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
-  ctx.restore();
+function renderLinkLayer(ctx, plan, images) {
+  const drawIn = (img, [x, y, width, height]) => ctx.drawImage(img, x, y, width, height);
+  if (plan.donor) {
+    const [x, y, width, height] = plan.donor.rect;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, width, height);
+    ctx.clip();
+    ctx.drawImage(images.get(plan.donor.assetId), 0, 0, CARD_WIDTH, CARD_HEIGHT);
+    ctx.restore();
+  }
+  for (const marker of plan.markers) drawIn(images.get(marker.assetId), marker.rect);
+  if (plan.digit) {
+    const digit = images.get(plan.digit.assetId);
+    drawIn(plan.frame.startsWith('frame:style/') ? styledLinkRating(digit) : digit, plan.digit.rect);
+  }
 }
 
 /**
@@ -890,36 +931,28 @@ function renderAttributeLabel(ctx, labelText, cfg) {
 }
 
 /**
- * Layer 3: Attribute, Level stars (monsters), or Spell/Trap header + icon.
+ * Layer 3c: Attribute and its label, Level/Rank stars (monsters, up to 13, see starRects in
+ * js/model.js), or the Spell/Trap header + icon.
  */
-function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg) {
-  // Attribute top-right + localized label overlay
-  if (attrImg) {
+function renderIconsLayer(ctx, model, plan, images) {
+  // Attribute top-right + localized label overlay. None draws neither; a prelettered badge carries
+  // its own word, so only one label ever prints
+  if (plan.attribute) {
     const cfg = LAYOUT_CONFIG.attribute;
-    ctx.drawImage(attrImg, cfg.x, cfg.y, cfg.size, cfg.size);
-    renderAttributeLabel(ctx, model.attributeLabel || model.attribute, cfg);
+    ctx.drawImage(images.get(plan.attribute.assetId), cfg.x, cfg.y, cfg.size, cfg.size);
+    renderAttributeLabel(ctx, plan.attribute.label, cfg);
   }
 
-  if (model.cardCategory === 'monster') {
-    const isRank = model.levelStyle === 'rank';
-    const level = Math.max(0, Math.min(isRank ? 13 : 12, Number(model.level) || 0));
-    if (level > 0 && levelImg) {
-      const { rightX, y, size, gap } = LAYOUT_CONFIG.level;
-      const { leftX } = LAYOUT_CONFIG.rank;
-      // Rank stars run from the left, and so can a Dark Synchro's Level stars
-      const fromLeft = isRank || model.levelSide === 'left';
-      for (let i = 0; i < level; i++) {
-        const starX = fromLeft ? leftX + i * (size + gap) : rightX - (i + 1) * size - i * gap;
-        ctx.drawImage(levelImg, starX, y, size, size);
-      }
-    }
-  } else if (model.cardCategory === 'skill' || model.cardCategory === 'token') {
-    // Skill cards have no attribute, Level or header: the type line goes in the text box.
-    // Non-monster Tokens print none of them.
-  } else {
-    // Spell / Trap header right-aligned under title bar in Small Caps, with optional icon inside brackets
-    drawSpellTrapHeader(ctx, model.typeLine, spellTrapIconImg);
+  if (plan.stars) {
+    const starImg = images.get(plan.stars.assetId);
+    for (const [x, y, width, height] of plan.stars.rects) ctx.drawImage(starImg, x, y, width, height);
   }
+  if (model.cardCategory === 'spell' || model.cardCategory === 'trap') {
+    // Spell / Trap header right-aligned under title bar in Small Caps, with optional icon inside brackets
+    drawSpellTrapHeader(ctx, model.typeLine, plan.spellTrapIcon ? images.get(plan.spellTrapIcon) : null);
+  }
+  // Skill cards have no attribute, Level or header: the type line goes in the text box.
+  // Non-monster Tokens print none of them.
 }
 
 /**
@@ -1045,13 +1078,14 @@ function fittedTextBoxes(model) {
     },
   ];
   if (model.isPendulum) {
+    const [x, y, width, maxHeight] = pendulumGeometry(model.pendulumSize).pendDesc;
     boxes.unshift({
       key: 'pendDesc',
       text: model.pendDesc,
-      x: pendulum.textX,
-      y: pendulum.textY,
-      width: pendulum.textWidth,
-      maxHeight: pendulum.textMaxHeight,
+      x,
+      y,
+      width,
+      maxHeight,
       fontFamily: cfg.descFontFamily,
       maxSize: pendulum.maxFontSize,
       minSize: pendulum.minFontSize,
@@ -1212,7 +1246,9 @@ function drawEdition(ctx, text, x, y, maxWidth, isCustom = false) {
  * Returns where the bottom row's free space starts, which limits the bottom watermark.
  */
 function renderTextLayer(ctx, model) {
-  const style = getFrameStyle(model.frameType);
+  const style = getModelFrameStyle(model);
+  const compositionTitle = model.cardCategory === 'monster'
+    ? COMPOSITION_TITLE_COLORS[model.frameStyle] : undefined;
   const titleColor = style.title;
 
   // 1. Card Title (Yu-Gi-Oh! native Small Caps, horizontally compressed via maxWidth)
@@ -1279,11 +1315,32 @@ function renderTextLayer(ctx, model) {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
 
+    // The styled monster/Pendulum panel is shared by the semantic types, including statless
+    // Legendary. Its stat ink is a separate pass so the disabled stats leave a clean panel.
+    // The styled Link surface already carries its own ATK and LINK- labels and separator.
+    if (compositionTitle && model.frameType !== 'link' && model.frameType !== 'legendary') {
+      ctx.fillRect(65, 1075, 684, 2);
+      ctx.textAlign = 'right';
+      ctx.fillText('ATK/', cfg.atkValueX - 4, cfg.y);
+      ctx.fillText('DEF/', cfg.defValueX - 4, cfg.y);
+      ctx.textAlign = 'left';
+    }
+
     if (model.atk !== null) {
-      ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y);
+      if (compositionTitle) {
+        // Leave the adjacent DEF/ or LINK- label its own ink space on the styled panel.
+        const width = model.frameType === 'link' ? 84 : 75;
+        ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y, width);
+      } else {
+        ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y);
+      }
     }
     if (model.def !== null) {
-      ctx.fillText(String(model.def), cfg.defValueX, cfg.y);
+      if (compositionTitle) {
+        ctx.fillText(String(model.def), cfg.defValueX, cfg.y, 68);
+      } else {
+        ctx.fillText(String(model.def), cfg.defValueX, cfg.y);
+      }
     }
     ctx.restore();
   }
@@ -1351,7 +1408,7 @@ function renderWatermarkLayer(ctx, model, watermark, minX) {
   const text = model.watermarkText ?? watermark?.text;
   if (!watermark || watermark.mode === 'none' || !text) return;
   const cfg = LAYOUT_CONFIG.watermark;
-  const isDarkFrame = getFrameStyle(model.frameType).passcode !== '#111111';
+  const isDarkFrame = getModelFrameStyle(model).passcode !== '#111111';
 
   if (watermark.mode === 'bottom') {
     ctx.save();
@@ -1396,54 +1453,66 @@ function renderEffectBoxLogoLayer(ctx, logoImg, watermark) {
 }
 
 /**
- * Loads everything a CardRenderModel's drawing needs, without touching any canvas.
+ * Loads everything a CardRenderModel's drawing needs, without touching any canvas. The sources are
+ * exactly those of its C05 draw plan (compositionSources in js/model.js), each resolved once
+ * through the C04 resolver (resolveSource in js/assets.js): a hidden marker, zero stars or a None
+ * attribute asks for nothing, and no other image stands in for one that is missing.
  * @param {object} model CardRenderModel
  * @param {{ text: string, mode: 'none' | 'bottom' | 'diagonal', effectLogo?: boolean }} watermark
- * @param {'standard' | 'lossless'} [assetMode] the source of the frame, Link Rating, attribute and
- *   icon images ('standard' when left out). Text layout does not depend on it.
- * @returns {Promise<(canvas: HTMLCanvasElement) => void>} draws the card on a canvas in one go,
- *   so the canvas never shows a card half drawn. Rejects with LosslessAssetError when a lossless
- *   master cannot be loaded, so an incomplete card is never drawn.
+ * @param {'standard' | 'lossless'} [assetMode] the requested quality of the frame, Link, border,
+ *   attribute and icon images ('standard' when left out). Text layout does not depend on it.
+ * @param {{ policy?: 'requested' | 'view' | 'all-standard' | 'mixed', approved?: Set<string> | null }}
+ *   [options] how each source is drawn (C04): 'requested' (default) uses the mode asked for only
+ * @returns {Promise<((canvas: HTMLCanvasElement) => void) & { results: object[] }>} draws the card
+ *   on a canvas in one go, so the canvas never shows a card half drawn; `results` holds the C04
+ *   result of every source (requested and drawn quality, failures). Rejects with AssetSourceError
+ *   (LosslessAssetError for a lossless master) carrying those results when a source the card needs
+ *   has no usable variant, so an incomplete card is never drawn.
  */
-export async function prepareCard(model, watermark = { text: '', mode: 'none', effectLogo: false }, assetMode) {
+export async function prepareCard(
+  model,
+  watermark = { text: '', mode: 'none', effectLogo: false },
+  assetMode,
+  { policy = 'requested', approved = null } = {}
+) {
   const mode = normalizeAssetMode(assetMode);
+  const plan = compositionDrawPlan(model, watermark);
+  const entries = compositionSourceEntries(model, watermark);
+  const ids = entries.map((e) => e.assetId);
   await ensureFontsLoaded();
-
   // Load all required images in parallel
-  const [artworkImg, frameImg, attrImg, levelImg, spellTrapIconImg, effectLogoImg] = await Promise.all([
+  const [artworkImg, resolved] = await Promise.all([
     loadArtworkImage(model.artworkUrl, model.artworkFallbackUrl),
-    getFrameImage(model.frameType, model.linkArrows, mode),
-    model.attribute ? getAttributeImage(model.attribute, mode) : Promise.resolve(null),
-    model.cardCategory === 'monster'
-      ? getIconImage(
-          model.frameType === 'dark-synchro' ? 'dark-synchro' : model.levelStyle === 'rank' ? 'rank' : 'level',
-          mode
-        )
-      : Promise.resolve(null),
-    model.spellTrapIcon ? getIconImage(model.spellTrapIcon, mode) : Promise.resolve(null),
-    watermark?.effectLogo ? getEffectLogoImage() : Promise.resolve(null),
+    Promise.all(ids.map((assetId) => resolveSource(assetId, mode, policy, approved))),
   ]);
-  // Loaded before drawing starts, so each render still draws in one go
-  const linkRatingDonor = linkRatingDonorArrows(model);
-  const linkRatingImg = linkRatingDonor ? await getFrameImage('link', linkRatingDonor, mode) : null;
+  // Each result names the part it is (frame, donor, marker, digit, border, attribute, stars,
+  // icon, logo), so a warning or a PDF disclosure can say which part of the card failed
+  const results = resolved.map((r, i) => ({ ...r.result, role: entries[i].role }));
+  const failure = sourcesError(results);
+  if (failure) throw failure;
+  const images = new Map(ids.map((assetId, i) => [assetId, resolved[i].image]));
 
-  return (canvas) => {
+  const draw = (canvas) => {
     // Setting the size clears the canvas, so it is set only once everything has loaded
     canvas.width = CARD_WIDTH;
     canvas.height = CARD_HEIGHT;
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
 
-    // 5-Layer Pipeline (+ optional subtle effect-box logo behind text)
+    // C05 draw order: art, frame, border, Link markers and rating, attribute and stars or header,
+    // then the effect-box logo, Pendulum box, text and watermark
     renderArtworkLayer(ctx, artworkImg, model);
-    renderFrameLayer(ctx, frameImg);
-    renderLinkRatingLayer(ctx, linkRatingImg);
-    renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg);
-    renderEffectBoxLogoLayer(ctx, effectLogoImg, watermark);
+    renderFrameLayer(ctx, images.get(plan.frame));
+    renderBorderLayer(ctx, plan.border ? images.get(plan.border) : null);
+    renderLinkLayer(ctx, plan, images);
+    renderIconsLayer(ctx, model, plan, images);
+    renderEffectBoxLogoLayer(ctx, plan.logo ? images.get(plan.logo) : null, watermark);
     renderPendulumLayer(ctx, model);
     const bottomRowFreeX = renderTextLayer(ctx, model);
     renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX);
   };
+  draw.results = results;
+  return draw;
 }
 
 let measureCtx = null;
@@ -1471,6 +1540,7 @@ function fitSignature(box) {
  * @returns {{ key: 'desc' | 'pendDesc', signature: string }[]}
  */
 export function textFitLayouts(model) {
+  validateCompositionModel(model);
   return fittedTextBoxes(model).map((box) => ({ key: box.key, signature: fitSignature(box) }));
 }
 
@@ -1521,6 +1591,7 @@ function omittedCharacters(lines, shown, count) {
  *   accepted: boolean }[]>}
  */
 export async function measureCardText(model) {
+  validateCompositionModel(model);
   await ensureFontsLoaded();
   // Not the glyph probe's context: probing a glyph changes that one's font mid-measure
   measureCtx ||= document.createElement('canvas').getContext('2d');
@@ -1565,8 +1636,17 @@ export async function measureCardText(model) {
  * @param {object} model CardRenderModel
  * @param {{ text: string, mode: 'none' | 'bottom' | 'diagonal', effectLogo?: boolean }} watermark
  * @param {'standard' | 'lossless'} [assetMode] see prepareCard
+ * @param {{ policy?: string, approved?: Set<string> | null }} [options] see prepareCard
+ * @returns {Promise<object[]>} the C04 result of every source drawn (see prepareCard)
  */
-export async function renderCard(canvas, model, watermark = { text: '', mode: 'none', effectLogo: false }, assetMode) {
-  const draw = await prepareCard(model, watermark, assetMode);
+export async function renderCard(
+  canvas,
+  model,
+  watermark = { text: '', mode: 'none', effectLogo: false },
+  assetMode,
+  options = {}
+) {
+  const draw = await prepareCard(model, watermark, assetMode, options);
   draw(canvas);
+  return draw.results;
 }

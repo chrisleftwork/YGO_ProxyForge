@@ -5,6 +5,8 @@
 //   node --test tests/lossless/js_app_lossless.test.mjs
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 
 import { losslessAssetPaths } from '../../js/assets.js';
 import { fakeListen, findChrome, startApp, startStatic, settle, assetRequests, sleep } from './_app_harness.mjs';
@@ -167,11 +169,10 @@ const resets = () => page.eval(`({
 const silent = () => page.eval(`!document.getElementById('status-message').textContent.trim() &&
   !document.getElementById('toast').classList.contains('is-shown')`);
 
-test('PACK-1: a complete pack on a static subpath shows the switch, off, after one HEAD per file', { skip: SKIP }, async () => {
+test('PACK-1: a complete pack on a static subpath shows the switch, off, at once, with no check of the pack at startup', { skip: SKIP }, async () => {
   await open();
-  const heads = srv.log.filter((e) => e.method === 'HEAD').map((e) => e.rel);
-  assert.equal(heads.length, 299, 'one HEAD request per master');
-  assert.deepEqual([...heads].sort(), [...MASTERS].sort(), 'exactly the inventory');
+  // Nothing asks for the pack before the switch shows (R6, GH-10); the optional diagnostic stays separate
+  assert.equal(srv.log.filter((e) => e.method === 'HEAD').length, 0, 'no HEAD request at startup');
   const masterBodies = srv.log.filter((e) => e.method === 'GET' && e.rel?.startsWith('assets/lossless '));
   assert.equal(masterBodies.length, 0, 'no master is downloaded to check it');
   const sw = await page.eval(`({ checked: __h.switchEl().checked, role: __h.switchEl().getAttribute('role'),
@@ -184,7 +185,7 @@ test('PACK-1: a complete pack on a static subpath shows the switch, off, after o
   assert.deepEqual(page.errors, []);
 });
 
-test('PACK-2: an incomplete or doubtful pack keeps the switch hidden, with no gap or tab stop, and Lo-Fi works', { skip: SKIP }, async () => {
+test('PACK-2: an incomplete or doubtful pack leaves the switch shown and off, with no check at startup, and Lo-Fi works', { skip: SKIP }, async () => {
   const attrs = MASTERS.filter((p) => p.startsWith(L('attributes/')));
   const cases = {
     'no pack': Object.fromEntries(MASTERS.map((p) => [p, { hide: true }])),
@@ -195,35 +196,21 @@ test('PACK-2: an incomplete or doubtful pack keeps the switch hidden, with no ga
     'a wrong file name (the expected one is not there)': { [L('frames/link frames/link-6/Card-link-TL-T-TR-L-R-BL.webp')]: { hide: true } },
     'an HTML fallback page': { [L('frames/Card-spell.webp')]: { html: true } },
     'an empty file': { [L('icons/Quick-Play.webp')]: { empty: true } },
-    'a check that times out': { [L('frames/Card-trap.webp')]: { delayHead: 12000 } },
   };
   for (const [name, rules] of Object.entries(cases)) {
-    await open(rules, { expectShown: false });
-    if (name === 'a check that times out') await sleep(11000);
+    await open(rules);
     const heads = await checkEnded();
-    const hidden = await page.eval(`(() => {
+    const shown = await page.eval(`(() => {
       const g = __h.group(), sw = __h.switchEl();
-      return { hidden: g.hidden, display: getComputedStyle(g).display, width: g.getBoundingClientRect().width,
-        visible: sw.checkVisibility(), shownEver: window.__groupShown.length };
+      return { hidden: g.hidden, display: getComputedStyle(g).display, visible: sw.checkVisibility(),
+        checked: sw.checked, width: g.getBoundingClientRect().width > 0 };
     })()`);
-    assert.deepEqual(hidden, { hidden: true, display: 'none', width: 0, visible: false, shownEver: 0 }, name);
-    assert.ok(heads <= 299, name);
-    if (name === 'no pack') assert.equal(heads, 1, 'a host without the pack is turned away after one request');
+    assert.deepEqual(shown, { hidden: false, display: 'flex', visible: true, checked: false, width: true }, name);
+    assert.equal(heads, 0, `${name}: no check at startup`);
   }
-  // No gap: the theme picker sits where it does with the group taken out of the page altogether
-  const gap = await page.eval(`(() => {
-    const sel = document.getElementById('theme-select');
-    const before = sel.getBoundingClientRect().left;
-    const g = __h.group(), parent = g.parentElement, next = g.nextSibling;
-    g.remove();
-    const without = sel.getBoundingClientRect().left;
-    parent.insertBefore(g, next);
-    return before - without;
-  })()`);
-  assert.equal(gap, 0);
-  // Not in the accessibility tree
+  // Not hidden from screen readers either
   const ax = await page.send('Accessibility.getFullAXTree');
-  assert.ok(!ax.nodes.some((n) => !n.ignored && n.name?.value === 'Hi-Fi card images'), 'no switch for screen readers');
+  assert.ok(ax.nodes.some((n) => !n.ignored && n.name?.value === 'Hi-Fi card images'), 'the switch is in the accessibility tree');
   // Lo-Fi still works: a card is added and drawn, from the standard files loaded at startup
   page.requests.length = 0;
   await page.eval('__h.addCustom("spell")');
@@ -513,8 +500,13 @@ test('Edit dialog: pickers and preview use the chosen images; a switch keeps the
   await page.eval(`document.querySelectorAll('#preview-grid .btn-edit-text')[1].click()`);
   await page.waitFor(`document.getElementById('card-edit-modal').open`);
   await sleep(500);
-  const icons = await page.eval(`[...document.querySelectorAll('#card-edit-icon img')].map((i) => decodeURI(i.getAttribute('src')))`);
-  assert.ok(icons.length > 0 && icons.every((s) => s.includes('/lossless icons/')), icons.join(', '));
+  await page.waitFor(`[...document.querySelectorAll('#card-edit-icon img')].length > 0 &&
+    [...document.querySelectorAll('#card-edit-icon img')].every((i) => i.dataset.assetState === 'ready' && i.naturalWidth > 0 && i.naturalHeight > 0)`,
+    10000, 'the Hi-Fi icon picker decoded');
+  const icons = await page.eval(`[...document.querySelectorAll('#card-edit-icon img')].map((i) => ({ source: decodeURI(i.dataset.sourceUrl || ''),
+    mode: i.dataset.assetMode, state: i.dataset.assetState, width: i.naturalWidth, height: i.naturalHeight }))`);
+  assert.ok(icons.length > 0 && icons.every((i) => i.source.includes('/lossless icons/') && i.mode === 'lossless' &&
+    i.state === 'ready' && i.width > 0 && i.height > 0), JSON.stringify(icons));
   // Unsaved changes, a picked icon and the focus in the name box
   await page.eval(`(() => {
     __h.pickChip('card-edit-icon', 'continuous');
@@ -528,17 +520,22 @@ test('Edit dialog: pickers and preview use the chosen images; a switch keeps the
   // The switch changes under the open dialog (as when a failure switches to Lo-Fi)
   await page.eval('__h.switchEl().click()');
   await sleep(1200);
+  await page.waitFor(`[...document.querySelectorAll('#card-edit-icon img')].length > 0 &&
+    [...document.querySelectorAll('#card-edit-icon img')].every((i) => i.dataset.assetMode === 'standard' &&
+    i.dataset.assetState === 'ready' && i.naturalWidth > 0 && i.naturalHeight > 0)`, 10000, 'the Lo-Fi icon picker decoded');
   const after = await page.eval(`(() => {
     const name = document.getElementById('card-edit-name');
     return {
-      icons: [...document.querySelectorAll('#card-edit-icon img')].map((i) => decodeURI(i.getAttribute('src'))),
+      icons: [...document.querySelectorAll('#card-edit-icon img')].map((i) => ({ source: decodeURI(i.dataset.sourceUrl || ''),
+        mode: i.dataset.assetMode, state: i.dataset.assetState, width: i.naturalWidth, height: i.naturalHeight })),
       name: name.value,
       focused: document.activeElement === name,
       selection: [name.selectionStart, name.selectionEnd],
       picked: document.querySelector('#card-edit-icon input:checked')?.value,
     };
   })()`);
-  assert.ok(after.icons.every((s) => s.includes('/icons/') && !s.includes('lossless')), after.icons.join(', '));
+  assert.ok(after.icons.every((i) => i.source.includes('/icons/') && !i.source.includes('lossless') && i.mode === 'standard' &&
+    i.state === 'ready' && i.width > 0 && i.height > 0), JSON.stringify(after.icons));
   assert.equal(after.name, 'Not saved yet');
   assert.equal(after.focused, true);
   assert.deepEqual(after.selection, [2, 5]);
@@ -555,63 +552,240 @@ test('Edit dialog: pickers and preview use the chosen images; a switch keeps the
   await page.eval(`document.querySelectorAll('#preview-grid .btn-edit-text')[0].click()`);
   await page.waitFor(`document.getElementById('card-edit-modal').open`);
   await sleep(500);
-  const attrs = await page.eval(`[...document.querySelectorAll('#card-edit-attribute img')].map((i) => decodeURI(i.getAttribute('src')))`);
-  assert.ok(attrs.length >= 6 && attrs.every((s) => s.includes('/lossless attributes/')), attrs.join(', '));
+  await page.waitFor(`[...document.querySelectorAll('#card-edit-attribute img')].length >= 6 &&
+    [...document.querySelectorAll('#card-edit-attribute img')].every((i) => i.dataset.assetState === 'ready' && i.naturalWidth > 0 && i.naturalHeight > 0)`,
+    10000, 'the Hi-Fi attribute picker decoded');
+  const attrs = await page.eval(`[...document.querySelectorAll('#card-edit-attribute img')].map((i) => ({ source: decodeURI(i.dataset.sourceUrl || ''),
+    mode: i.dataset.assetMode, state: i.dataset.assetState, width: i.naturalWidth, height: i.naturalHeight }))`);
+  assert.ok(attrs.length >= 6 && attrs.every((i) => i.source.includes('/lossless attributes/') && i.mode === 'lossless' &&
+    i.state === 'ready' && i.width > 0 && i.height > 0), JSON.stringify(attrs));
   await page.eval(`document.getElementById('card-edit-cancel-btn').click()`);
   assert.deepEqual(page.errors, []);
 });
 
-test('A master that fails while viewing: one switch to Lo-Fi, said on the status line, no retry', { skip: SKIP }, async () => {
-  // Found by the check, gone when the cards ask for it
-  await open({ [L('frames/Card-spell.webp')]: { failGet: true } });
+test('A master that fails while viewing: the switch stays on; only the card using it warns, with Retry; it is drawn once in Lo-Fi for that frame, and Retry after repair draws Hi-Fi', { skip: SKIP }, async () => {
+  const SPELL = L('frames/Card-spell.webp');
+  await open({ [SPELL]: { failGet: true } });
+  await watchPage();
   await page.eval('__h.buildDeck()');
   await settle(page);
   await page.eval('__h.snap("lofi")');
-  const paints0 = await page.eval('__h.paints()');
+  const before = await look();
+  const paints0 = before.paints;
   await toggle();
   await settle(page);
-  const st = await page.eval(`({ status: __h.status(), hidden: __h.group().hidden, checked: __h.switchEl().checked })`);
-  assert.deepEqual(st, {
-    status: { text: 'The lossless files are unavailable. Switched to Lo-Fi.', cls: 'status-message status-warn' },
-    hidden: true,
-    checked: false,
-  });
+  // buildDeck: pendulum-effect, spell, link, normal; only the Spell uses the failing frame
+  const [w] = await warnedCards(before, [1], 'the Spell master fails');
+  assert.equal(w.text, await frameWarning(), 'the warning names the frame');
+  assert.match(w.retry, /2$/, 'Retry names the card by its position');
+  const now = await look();
+  assert.deepEqual(now.status, before.status, 'the status line is as it was');
+  const paints1 = now.paints;
+  assert.equal(paints1[1] - paints0[1], 1, 'the Spell drawn once, Lo-Fi frame for the failed part');
   await page.eval('__h.snap("after")');
-  assert.deepEqual(await page.eval('__h.cmp("lofi", "after")'), [0, 0, 0, 0], 'back to the Lo-Fi pictures');
-  const paints1 = await page.eval('__h.paints()');
-  // The Spell never painted in Hi-Fi, then once in Lo-Fi; the others at most once each way
-  assert.equal(paints1[1] - paints0[1], 1);
-  for (const [i, n] of paints1.entries()) assert.ok(n - paints0[i] <= 2, `tile ${i}: ${n - paints0[i]} paints`);
+  const cmp = await page.eval('__h.cmp("lofi", "after")');
+  assert.ok([0, 2, 3].every((i) => cmp[i] > 1), 'the other cards are Hi-Fi now');
   await sleep(2500);
   assert.deepEqual(await page.eval('__h.paints()'), paints1, 'no retry loop');
-  const tries = srv.log.filter((e) => e.method === 'GET' && e.rel === L('frames/Card-spell.webp')).length;
-  assert.equal(tries, 1);
+  assert.equal(srv.log.filter((e) => e.method === 'GET' && e.rel === SPELL).length, 1, 'one request');
   assert.equal(await page.eval('__h.tiles().length'), 4, 'the deck is kept');
+  // Repaired, then Retry on that card: a fresh read, Hi-Fi again, the warning gone
+  repair(SPELL);
+  await retryTile(1);
+  await settle(page);
+  assert.deepEqual(await shownWarnings(), [], 'the warning clears on the fresh draw');
+  assert.equal(srv.log.filter((e) => e.method === 'GET' && e.rel === SPELL).length, 2, 'one fresh read');
+  assert.equal((await look()).on, true);
+  assert.deepEqual(page.errors, []);
 });
 
-test('A picker image that fails in the edit dialog switches to Lo-Fi too', { skip: SKIP }, async () => {
+test('A picker image that fails in the edit dialog: the picker shows the Lo-Fi icon, the switch stays on, the dialog stays open', { skip: SKIP }, async () => {
   // No card uses the Field icon: only the Spell dialog's picker asks for it
   await open({ [L('icons/Field.webp')]: { failGet: true } });
+  await watchPage();
   await page.eval('__h.buildDeck()');
   await settle(page);
+  const before = await look();
   await toggle();
   await settle(page);
+  const requestStart = page.requests.length;
   await page.eval(`document.querySelectorAll('#preview-grid .btn-edit-text')[1].click()`);
   await page.waitFor(`document.getElementById('card-edit-modal').open`);
-  await page.waitFor('__h.group().hidden', 10000, 'the switch to go');
-  await sleep(800);
+  await settle(page, { which: 'sheets' });
+  await page.waitFor(`[...document.querySelectorAll('#card-edit-icon img')].length > 0 &&
+    [...document.querySelectorAll('#card-edit-icon img')].every((i) => i.dataset.assetState === 'ready' && i.naturalWidth > 0 && i.naturalHeight > 0)`,
+    10000, 'the Field fallback picker decoded');
   const st = await page.eval(`({
-    status: __h.status().text,
-    icons: [...document.querySelectorAll('#card-edit-icon img')].map((i) => decodeURI(i.getAttribute('src'))),
+    icons: [...document.querySelectorAll('#card-edit-icon img')].map((i) => ({ source: decodeURI(i.dataset.sourceUrl || ''),
+      mode: i.dataset.assetMode, state: i.dataset.assetState, width: i.naturalWidth, height: i.naturalHeight })),
     open: document.getElementById('card-edit-modal').open,
   })`);
-  assert.equal(st.status, 'The lossless files are unavailable. Switched to Lo-Fi.');
-  assert.ok(st.icons.every((s) => !s.includes('lossless')), st.icons.join(', '));
+  // The failed candidate is the Lo-Fi icon; the other candidates stay Hi-Fi
+  const field = st.icons.filter((i) => i.source.includes('/icons/Field.webp'));
+  assert.equal(field.length, 1, JSON.stringify(st.icons));
+  assert.ok(field.every((i) => !i.source.includes('lossless') && i.mode === 'standard' && i.state === 'ready' && i.width > 0 && i.height > 0),
+    JSON.stringify(field));
+  assert.ok(st.icons.filter((i) => !i.source.includes('/icons/Field.webp')).every((i) => i.source.includes('/lossless icons/') &&
+    i.mode === 'lossless' && i.state === 'ready' && i.width > 0 && i.height > 0), JSON.stringify(st.icons));
+  const fieldRequests = page.requests.slice(requestStart).filter((r) => {
+    const path = decodeURIComponent(new URL(r.url).pathname);
+    return path.endsWith('/assets/icons/Field.webp') || path.endsWith('/assets/lossless icons/Field.webp');
+  });
+  assert.ok(fieldRequests.length > 0, 'the canonical Field source was requested');
+  assert.ok(fieldRequests.every((r) => new URL(r.url).search === ''), 'the canonical Field request has no Retry query');
   assert.equal(st.open, true, 'the dialog stays open');
+  const now = await look();
+  assert.deepEqual([now.shown, now.on], [true, true], 'the switch stays on');
+  assert.deepEqual(now.status, before.status, 'the status line is as it was');
+  assert.deepEqual(await shownWarnings(), [], 'no card in the deck needs the Field icon');
   await page.eval(`document.getElementById('card-edit-cancel-btn').click()`);
+  assert.deepEqual(page.errors, []);
 });
 
-test('PDF-1 (browser): every page in the images of the click; tiles reused only when they match', { skip: SKIP }, async () => {
+test('T04-2 (GH-03/A2): a Hi-Fi Effect frame cut to 300 bytes is refused before it is drawn: A and B warn with Retry, C stays Hi-Fi; repair and Retry draw Hi-Fi', { skip: SKIP }, async () => {
+  const EFFECT = L('frames/Card-effect.webp');
+  // The first 300 bytes of the real file, served as an ordinary 200 WebP every time
+  const fullHifi = fs.readFileSync(new URL('../../assets/lossless frames/Card-effect.webp', import.meta.url));
+  const cut = Buffer.from(fullHifi.subarray(0, 300));
+  const responsePath = (rel) => new URL(rel, srv.base).pathname;
+  const captureResponses = async (rel) => page.eval(`(() => {
+    const target = ${JSON.stringify(responsePath(rel))};
+    window.__t04AssetResponses = [];
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      const url = new URL(typeof input === 'string' ? input : input.url, document.baseURI);
+      if (url.pathname === target) {
+        const record = { status: response.status, type: response.headers.get('content-type'), bytes: null, sha256: null };
+        window.__t04AssetResponses.push(record);
+        response.clone().arrayBuffer().then(async (body) => {
+          record.bytes = body.byteLength;
+          const digest = await crypto.subtle.digest('SHA-256', body);
+          record.sha256 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+        });
+      }
+      return response;
+    };
+    return true;
+  })()`);
+  const capturedResponses = async (count) => {
+    await page.waitFor(`window.__t04AssetResponses.length >= ${count} && window.__t04AssetResponses.slice(0, ${count}).every((r) => r.sha256 !== null)`,
+      10000, `${count} asset response(s) captured`);
+    return page.eval(`window.__t04AssetResponses.slice(0, ${count})`);
+  };
+  await open({ [EFFECT]: { transform: () => cut } });
+  await watchPage();
+  await captureResponses(EFFECT);
+  await page.eval(`__h.addCustom('effect')`);
+  await page.eval(`__h.addCustom('effect')`);
+  await page.eval(`__h.addCustom('link', async () => __h.setValue(document.getElementById('card-edit-link-rating'), '3'))`);
+  await settle(page);
+  const before = await look();
+  await toggle();
+  await settle(page);
+  const warned = await warnedCards(before, [0, 1], 'the truncated Effect frame');
+  assert.deepEqual(warned.map((w) => w.text), [await frameWarning(), await frameWarning()]);
+  assert.ok(srv.log.some((e) => e.rel === EFFECT && e.status === 200), 'served as 200, refused by the page');
+  assert.deepEqual(await capturedResponses(1), [{ status: 200, type: 'image/webp', bytes: 300,
+    sha256: createHash('sha256').update(cut).digest('hex') }], 'the actual first response is the original 300-byte WebP');
+  // Repaired: hold Retry in flight, then release its fresh full-file response.
+  const hifiRepairResponseBaseline = await page.eval('window.__t04AssetResponses.length');
+  await capturedResponses(hifiRepairResponseBaseline);
+  const repairStart = srv.log.length;
+  repair(EFFECT);
+  srv.rules.set(EFFECT, { holdGet: true });
+  await retryTile(0);
+  await waiting(EFFECT);
+  assert.equal((await shownWarnings()).length, 2, 'both affected cards stay warned while Retry is held');
+  assert.equal(await page.eval('window.__downloads.length'), 0, 'no output while the source is still held');
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), 0, 'no PDF download click while the Hi-Fi source is held');
+  srv.release(EFFECT);
+  await settle(page);
+  assert.deepEqual(await shownWarnings(), [], 'both warnings clear after the fresh draw');
+  await capturedResponses(hifiRepairResponseBaseline + 1);
+  assert.deepEqual(await page.eval(`window.__t04AssetResponses.slice(${hifiRepairResponseBaseline})`), [
+    { status: 200, type: 'image/webp', bytes: fullHifi.length, sha256: createHash('sha256').update(fullHifi).digest('hex') },
+  ], 'the first post-repair GET is the exact repaired original bytes');
+  assert.equal(await page.eval('window.__t04AssetResponses.length'), hifiRepairResponseBaseline + 1,
+    'the shared Retry makes one fresh response after the pinned baseline');
+  const repairedGets = srv.log.slice(repairStart).filter((e) => e.method === 'GET' && e.rel === EFFECT);
+  assert.equal(repairedGets.length, 1, 'one fresh shared read for both tiles');
+  assert.equal(repairedGets[0].status, 200);
+  assert.equal(repairedGets[0].bytes, fullHifi.length);
+  assert.deepEqual(page.errors, []);
+
+  // The standard counterpart is independently required: a cut Lo-Fi source leaves the card
+  // unavailable, blocks the sheets and pauses export until that source is repaired.
+  const STANDARD = 'assets/frames/Card-effect.webp';
+  const fullStandard = fs.readFileSync(new URL('../../assets/frames/Card-effect.webp', import.meta.url));
+  const standardCut = Buffer.from(fullStandard.subarray(0, 300));
+  await open({ [STANDARD]: { transform: () => standardCut } });
+  await watchPage();
+  await captureResponses(STANDARD);
+  await page.eval(`__h.addCustom('effect')`);
+  await settle(page);
+  await capturedResponses(1);
+  assert.deepEqual(await page.eval('window.__t04AssetResponses[0]'), {
+    status: 200, type: 'image/webp', bytes: 300, sha256: createHash('sha256').update(standardCut).digest('hex'),
+  }, 'the standard response is also a real 200 containing exactly 300 bytes');
+  await page.waitFor(`!document.querySelector('.tile-quality-warning').hidden`, 10000, 'the unusable standard frame warning');
+  const unavailable = await page.eval(`({ text: document.querySelector('.tile-quality-text').textContent,
+    noticeHidden: document.querySelector('.print-preview-notice').hidden,
+    notice: document.querySelector('.print-preview-notice').textContent,
+    sheetsHidden: document.getElementById('print-preview').hidden })`);
+  assert.equal(unavailable.text, await words('qualityTileUnavailable', { parts: await words('qualityPartFrame') }));
+  const blockedNames = 'Lorem ipsum';
+  const cardsRetry = (await shownWarnings()).find((warning) => warning.i === 0)?.retry;
+  assert.ok(cardsRetry?.includes(blockedNames), 'the visible Cards Retry label identifies the unusable fixture card');
+  await page.eval('__h.setView("print")');
+  await page.waitFor(`!document.getElementById('print-preview').hidden && !document.querySelector('.print-preview-notice').hidden &&
+    !!document.querySelector('.print-preview-notice').textContent`, 10000, 'the visible blocked Print preview notice');
+  const blockedNotice = await page.eval(`document.querySelector('.print-preview-notice').textContent`);
+  assert.equal(unavailable.sheetsHidden, true, 'the initial print view has not been shown yet');
+  assert.ok(!unavailable.notice || unavailable.noticeHidden, 'no stale hidden notice is used as evidence');
+  assert.equal(blockedNotice, await words('qualitySheetsBlocked', { names: blockedNames }), 'the visible notice identifies the blocked current card');
+  await page.eval('__h.setView("cards")');
+  const downloads0 = await page.eval('window.__downloads.length');
+  const anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
+  const settingsWrites0 = await page.eval('window.__settingsWrites');
+  await click('export-pdf-btn');
+  await page.waitFor(`!document.getElementById('pdf-job-panel').hidden &&
+    !document.getElementById('pdf-job-retry').hidden && !document.getElementById('pdf-job-cancel').hidden`,
+    20000, 'the unusable required source is assessed and offers Retry/Cancel');
+  assert.equal(await page.eval('document.getElementById("export-pdf-btn").disabled'), true, 'the paused job locks another Export');
+  assert.equal(await page.eval('window.__downloads.length'), downloads0, 'no PDF is published with a missing required frame');
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0, 'no PDF download click occurs while the source is unusable');
+  assert.equal(await page.eval('window.__settingsWrites'), settingsWrites0, 'the paused assessment does not write settings');
+  await click('pdf-job-cancel');
+  await page.waitFor(`document.getElementById('pdf-job-panel').hidden`, 10000, 'the blocked PDF job is explicitly cancelled');
+  const standardRepairResponseBaseline = await page.eval('window.__t04AssetResponses.length');
+  await capturedResponses(standardRepairResponseBaseline);
+  const standardRepairStart = srv.log.length;
+  repair(STANDARD);
+  srv.rules.set(STANDARD, { holdGet: true });
+  await retryTile(0);
+  await waiting(STANDARD);
+  assert.equal(await page.eval('window.__downloads.length'), downloads0, 'the held standard Retry still publishes nothing');
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0, 'the held standard Retry has no download click');
+  srv.release(STANDARD);
+  await settle(page);
+  assert.deepEqual(await shownWarnings(), [], 'a fresh Retry recovers the repaired standard frame');
+  await capturedResponses(standardRepairResponseBaseline + 1);
+  assert.deepEqual(await page.eval(`window.__t04AssetResponses[${standardRepairResponseBaseline}]`), {
+    status: 200, type: 'image/webp', bytes: fullStandard.length, sha256: createHash('sha256').update(fullStandard).digest('hex'),
+  }, 'the first post-repair standard GET is the exact full repaired file');
+  assert.equal(await page.eval('window.__t04AssetResponses.length'), standardRepairResponseBaseline + 1,
+    'standard Retry adds one fresh response after its baseline');
+  const repairedStandardGets = srv.log.slice(standardRepairStart).filter((e) => e.method === 'GET' && e.rel === STANDARD);
+  assert.equal(repairedStandardGets.length, 1);
+  assert.equal(repairedStandardGets[0].status, 200);
+  assert.equal(repairedStandardGets[0].bytes, fullStandard.length);
+  assert.equal(await page.eval('window.__downloads.length'), downloads0, 'repairing the standard tile never publishes the cancelled PDF job');
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0, 'repairing the standard tile never clicks a PDF download');
+  assert.deepEqual(page.errors, []);
+});
+
+test('PDF-1 (browser): every page uses the click-time images; sealed fronts are drawn for the PDF', { skip: SKIP }, async () => {
   await open({ [L('backs/Back_card_yugioh_OG.webp')]: { delayGet: 2500 } });
   await page.eval('__h.buildDeck()');
   // A fifth card whose text does not fit, so Export PDF stops to ask about it
@@ -623,6 +797,7 @@ test('PDF-1 (browser): every page in the images of the click; tiles reused only 
 
   // Lo-Fi: every front is its tile, the back the standard Original YGO
   page.requests.length = 0;
+  let anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
   let st = await page.eval(`(async () => {
     const done = __h.exportPdf();
     for (let i = 0; i < 100 && !document.getElementById('text-fit-modal').open; i++) await new Promise((r) => setTimeout(r, 50));
@@ -630,7 +805,9 @@ test('PDF-1 (browser): every page in the images of the click; tiles reused only 
     return done;
   })()`);
   assert.equal(st.cls, 'status-message status-info', `the fit question is asked; Cancel makes no PDF (${st.text})`);
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0, 'fit cancellation makes no PDF download click');
   await page.eval(`localStorage.removeItem('gprx_settings')`);
+  anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
   st = await page.eval(`(async () => {
     const done = __h.exportPdf();
     for (let i = 0; i < 100 && !document.getElementById('text-fit-modal').open; i++) await new Promise((r) => setTimeout(r, 50));
@@ -638,9 +815,10 @@ test('PDF-1 (browser): every page in the images of the click; tiles reused only 
     return done;
   })()`);
   assert.equal(st.cls, 'status-message status-success', st.text);
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0 + 1, 'the Lo-Fi PDF is published once');
   assert.ok(await page.eval(`localStorage.getItem('gprx_settings') !== null`), 'settings saved with the PDF');
   const lofi = await page.eval('__h.pdfRecord()');
-  assert.ok(lofi.saved);
+  assert.ok(lofi.pages.length > 0 && lofi.pages[0].length > 0, 'the Lo-Fi PDF pages were recorded');
   assert.ok(assetRequests(page).includes('assets/backs/Back_card_yugioh_OG.webp'));
   assert.ok(!assetRequests(page).some((p) => p.startsWith('assets/lossless ')));
   assert.deepEqual(lofi.pages[0].slice(0, 4).map((im) => im.hash), lofiTiles.slice(0, 4), 'fronts are the Lo-Fi tiles');
@@ -671,6 +849,7 @@ test('PDF-1 (browser): every page in the images of the click; tiles reused only 
   assert.deepEqual(hifiTiles2.slice(0, 4), hifiTiles.slice(0, 4));
   page.requests.length = 0;
   const offscreen0 = await page.eval('window.__offscreenPaints || 0');
+  anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
   st = await page.eval(`(async () => {
     const done = __h.exportPdf();
     for (let i = 0; i < 100 && !document.getElementById('text-fit-modal').open; i++) await new Promise((r) => setTimeout(r, 50));
@@ -681,6 +860,7 @@ test('PDF-1 (browser): every page in the images of the click; tiles reused only 
     return done;
   })()`);
   assert.equal(st.cls, 'status-message status-success', st.text);
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0 + 1, 'the click-time Hi-Fi PDF is published once');
   assert.deepEqual((await page.eval('window.__tilesDuring')).slice(0, 4), lofiTiles2.slice(0, 4), 'the tiles showed Lo-Fi meanwhile');
   const hifi = await page.eval('__h.pdfRecord()');
   assert.deepEqual(hifi.pages[0].slice(0, 4).map((im) => im.hash), hifiTiles2.slice(0, 4), 'fronts are Hi-Fi');
@@ -702,7 +882,7 @@ test('PDF-1 (browser): every page in the images of the click; tiles reused only 
   await settle(page);
   assert.equal(await page.eval('__h.switchEl().checked'), false);
 
-  // Hi-Fi again, with tiles reused, a shared back and a custom back
+  // Hi-Fi again, with sealed fronts, a shared back and a custom back
   await toggle();
   await settle(page);
   await page.eval('__h.snap("hifi")');
@@ -710,11 +890,13 @@ test('PDF-1 (browser): every page in the images of the click; tiles reused only 
   page.requests.length = 0;
   await page.eval('__h.setBack("tcg")');
   const offscreen1 = await page.eval('window.__offscreenPaints || 0');
+  anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
   st = await page.eval('__h.exportPdf()');
   assert.equal(st.cls, 'status-message status-success', `no question: the approval was kept (${st.text})`);
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0 + 1, 'the TCG-back PDF is published once');
   const tcg = await page.eval('__h.pdfRecord()');
   assert.deepEqual(tcg.pages[0].map((im) => im.hash), hifiTiles3);
-  assert.equal(await page.eval('window.__offscreenPaints || 0'), offscreen1 + 1, 'every front is its tile (only the back is copied)');
+  assert.equal(await page.eval('window.__offscreenPaints || 0'), offscreen1 + 5 + 1, 'all five sealed fronts and the back are drawn for this PDF');
   assert.ok(assetRequests(page).includes('assets/backs/Back_card_yugioh_TCG.webp'));
   await page.eval(`(async () => {
     const input = document.getElementById('back-file-input');
@@ -725,14 +907,17 @@ test('PDF-1 (browser): every page in the images of the click; tiles reused only 
     input.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 500));
   })()`);
+  anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
   st = await page.eval('__h.exportPdf()');
+  assert.equal(st.cls, 'status-message status-success', st.text);
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0 + 1, 'the custom-back PDF is published once');
   const custom = await page.eval('__h.pdfRecord()');
   assert.equal(custom.pages.length, 2);
   assert.deepEqual(custom.pages[0].map((im) => im.hash), hifiTiles3);
   assert.deepEqual(page.errors, []);
 });
 
-test('PDF-2 (browser): a master that fails stops the PDF, switches to Lo-Fi and a retry works', { skip: SKIP }, async () => {
+test('PDF-2 (browser): a Hi-Fi master that fails pauses the PDF: nothing is downloaded or saved until a choice; Export all Lo-Fi then prints it once', { skip: SKIP }, async () => {
   await open({ [L('backs/Back_card_yugioh_OG.webp')]: { failGet: true } });
   await page.eval('__h.buildDeck()');
   await settle(page);
@@ -740,28 +925,33 @@ test('PDF-2 (browser): a master that fails stops the PDF, switches to Lo-Fi and 
   await toggle();
   await settle(page);
   const settings = await page.eval(`localStorage.getItem('gprx_settings')`);
-  const paints0 = await page.eval('__h.paints()');
-  const pdfs0 = await page.eval('window.__pdfs.length');
-  let st = await page.eval('__h.exportPdf()');
-  assert.deepEqual(st, {
-    text: 'PDF not made. The lossless files are unavailable. Switched to Lo-Fi. Try exporting again.',
-    cls: 'status-message status-error',
-  });
-  assert.equal(await page.eval('window.__pdfs.slice(' + pdfs0 + ').filter((r) => r.saved).length'), 0, 'nothing saved');
-  assert.deepEqual(await page.eval(`({ hidden: __h.group().hidden, checked: __h.switchEl().checked })`), { hidden: true, checked: false });
+  const downloads0 = await page.eval('window.__downloads.length');
+  const anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
+  await page.eval('__h.exportPdf()');
+  await page.waitFor(`!document.getElementById('pdf-job-panel').hidden`, 20000, 'the PDF paused');
+  const panel = await page.eval(`({
+    retry: !document.getElementById('pdf-job-retry').hidden,
+    allStandard: !document.getElementById('pdf-job-all-standard').hidden,
+    mixed: !document.getElementById('pdf-job-mixed').hidden,
+    cancel: !document.getElementById('pdf-job-cancel').hidden,
+    rows: document.getElementById('pdf-job-disclosure').children.length })`);
+  assert.deepEqual({ ...panel, rows: panel.rows >= 1 }, { retry: true, allStandard: true, mixed: false, cancel: true, rows: true },
+    'Retry, Export all Lo-Fi and Cancel; mixed waits for two retries or 30 s');
+  assert.equal(await page.eval('window.__downloads.length'), downloads0, 'nothing downloaded');
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0, 'no download link was clicked while paused');
   assert.equal(await page.eval(`localStorage.getItem('gprx_settings')`), settings, 'saved settings untouched');
-  await settle(page);
-  assert.deepEqual(await page.eval('__h.paints()'), paints0.map((n) => n + 1), 'one Lo-Fi redraw');
-  await page.eval('__h.snap("after")');
-  assert.deepEqual(await page.eval('__h.cmp("lofi", "after")'), [0, 0, 0, 0]);
-  // Again: Lo-Fi, made
-  page.requests.length = 0;
-  st = await page.eval('__h.exportPdf()');
-  assert.equal(st.cls, 'status-message status-success', st.text);
+  assert.equal(await page.eval('__h.switchEl().checked'), true, 'Hi-Fi still on');
+  await click('pdf-job-all-standard');
+  await page.waitFor(`window.__downloads.length > ${downloads0}`, 20000, 'the PDF downloaded');
+  await page.waitFor(`(window.__anchorDownloads || 0) > ${anchorDownloads0}`, 20000, 'the PDF download link was clicked');
+  await page.waitFor('document.getElementById("pdf-job-panel").hidden', 20000, 'the panel closed');
+  assert.equal(await page.eval('window.__downloads.length'), downloads0 + 1, 'downloaded once');
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0 + 1, 'the actual PDF download link was clicked once');
   const rec = await page.eval('__h.pdfRecord()');
-  assert.ok(rec.saved);
-  assert.deepEqual(rec.pages[0].map((im) => im.hash), await page.eval('Promise.all(__h.snaps.lofi.map(__h.hash))'));
-  assert.ok(assetRequests(page).includes('assets/backs/Back_card_yugioh_OG.webp'));
+  assert.deepEqual(rec.pages[0].map((im) => im.hash), await page.eval('Promise.all(__h.snaps.lofi.map(__h.hash))'), 'the Lo-Fi fronts');
+  assert.equal(JSON.parse(await page.eval(`localStorage.getItem('gprx_settings')`))['asset-mode-switch'], true, 'the click settings saved after the download');
+  assert.ok(assetRequests(page).includes('assets/backs/Back_card_yugioh_OG.webp'), 'the Lo-Fi back read');
+  assert.deepEqual(page.errors, []);
 });
 
 // The switch's help and Escape (LL1-F-011). Each path starts from help seen visible, then requires
@@ -858,49 +1048,40 @@ test('The Escape test fails on each path when only the help-dismissed rule is mi
 
 // Save Settings remembers Hi-Fi (chunk 3C): the switch is one more saved setting
 
-test('Save Settings with Hi-Fi on: a reload with the pack starts in Lo-Fi, then turns Hi-Fi on with one redraw', { skip: SKIP }, async () => {
+test('Save Settings with Hi-Fi on: a reload starts on, and the first drawing is Hi-Fi with no pack check ahead of it', { skip: SKIP }, async () => {
   await open();
   assert.equal(await toggle(), true);
   await click('save-settings-btn');
   assert.equal((await savedCopy())['asset-mode-switch'], true);
   assert.deepEqual(await resets(), { saved: false, defaults: true });
 
-  // The check of the pack is slowed down, so a card is drawn before it ends
-  await open({ [MASTERS[0]]: { delayHead: 6000 } }, { expectShown: false, keepSettings: true });
+  await open({}, { keepSettings: true });
+  assert.deepEqual(await page.eval(`({ shown: !__h.group().hidden, checked: __h.switchEl().checked })`), { shown: true, checked: true },
+    'on at first paint');
   page.requests.length = 0;
   await page.eval('__h.addCustom("spell")');
   await settle(page);
-  await page.eval('__h.snap("lofi")');
-  const before = await page.eval(`({ hidden: __h.group().hidden, checked: __h.switchEl().checked, paints: __h.paints() })`);
-  assert.deepEqual(before, { hidden: true, checked: false, paints: [1] }, 'drawn in Lo-Fi at once, the switch still hidden');
-  assert.ok(!assetRequests(page).some((p) => p.startsWith('assets/lossless ')), 'no master before the pack is found');
-  assert.deepEqual(await resets(), { saved: false, defaults: true }, 'the hidden switch shows no reset');
-
-  await page.waitFor('!__h.group().hidden', 20000, 'the switch to show');
-  await settle(page);
-  await page.eval('__h.snap("hifi")');
-  const after = await page.eval(`({ checked: __h.switchEl().checked, paints: __h.paints(), shown: window.__groupShown.length })`);
-  assert.deepEqual(after, { checked: true, paints: [2], shown: 1 }, 'turned on, one redraw');
-  assert.ok(assetRequests(page).includes(L('frames/Card-spell.webp')));
-  assert.ok((await page.eval('__h.cmp("lofi", "hifi")')).every((d) => d > 1), 'the tile is Hi-Fi now');
+  assert.deepEqual(await page.eval('__h.paints()'), [1], 'drawn once');
+  assert.ok(assetRequests(page).includes(L('frames/Card-spell.webp')), 'its Hi-Fi frame read');
   assert.deepEqual(await resets(), { saved: false, defaults: true });
   assert.equal(await page.eval(`document.getElementById('status-message').textContent.trim()`), '', 'nothing said');
+  assert.deepEqual(await shownWarnings(), []);
   assert.deepEqual(page.errors, []);
 });
 
-test('A saved Hi-Fi with no pack: Lo-Fi, hidden and silent; another Save keeps it for when the pack is back', { skip: SKIP }, async () => {
+test('A saved Hi-Fi with no pack: the switch stays on, the card that needs a missing file warns, nothing is said, and another Save keeps it', { skip: SKIP }, async () => {
   await open();
   await toggle();
   await click('save-settings-btn');
 
-  await open(Object.fromEntries(MASTERS.map((p) => [p, { hide: true }])), { expectShown: false, keepSettings: true });
+  await open(Object.fromEntries(MASTERS.map((p) => [p, { hide: true }])), { keepSettings: true });
   await checkEnded();
   await page.eval('__h.addCustom("spell")');
   await settle(page);
-  const st = await page.eval(`({ hidden: __h.group().hidden, checked: __h.switchEl().checked, shown: window.__groupShown.length })`);
-  assert.deepEqual(st, { hidden: true, checked: false, shown: 0 });
-  assert.ok(!assetRequests(page).some((p) => p.startsWith('assets/lossless ')), 'Lo-Fi only');
-  assert.ok(await silent(), 'nothing said');
+  const st = await page.eval(`({ shown: !__h.group().hidden, checked: __h.switchEl().checked })`);
+  assert.deepEqual(st, { shown: true, checked: true });
+  assert.deepEqual((await shownWarnings()).map((w) => w.i), [0], 'the Spell warns with Retry');
+  assert.ok(await silent(), 'nothing said on the status line');
   assert.deepEqual(await resets(), { saved: false, defaults: true });
 
   // Another setting changed and saved: the remembered Hi-Fi stays
@@ -912,15 +1093,16 @@ test('A saved Hi-Fi with no pack: Lo-Fi, hidden and silent; another Save keeps i
   assert.equal(saved['asset-mode-switch'], true, 'still remembered');
   assert.equal(saved['show-normal-toggle'], normal);
   assert.deepEqual(await resets(), { saved: false, defaults: true });
-  // Reset to saved after another change: the hidden switch is left alone
+  // Reset to saved after another change restores the saved Hi-Fi request
   await page.eval(`document.getElementById('show-normal-toggle').click()`);
   await click('reset-saved-settings-btn');
   assert.equal((await savedCopy())['asset-mode-switch'], true);
-  assert.equal(await page.eval('__h.switchEl().checked'), false);
+  assert.equal(await page.eval('__h.switchEl().checked'), true, 'the switch follows the saved request');
 
-  // The pack back: on again
+  // The pack back: a new page with the files shows Hi-Fi on, with no warning
   await open({}, { keepSettings: true });
   await page.waitFor('__h.switchEl().checked', 10000, 'Hi-Fi on');
+  assert.deepEqual(await shownWarnings(), []);
   assert.deepEqual(page.errors, []);
 });
 
@@ -1104,10 +1286,6 @@ const words = (key, params = {}) => page.eval(`import(new URL('js/i18n.js', docu
 const look = () => page.eval(`({ shown: !__h.group().hidden, on: __h.switchEl().checked, status: __h.status(),
   paints: __h.paints(), sheetPaints: __h.sheets().map((c) => c.__paints || 0), writes: window.__settingsWrites,
   statusWrites: window.__statusWrites.length })`);
-const warnings = async (since = 0) => {
-  const warn = await words('losslessUnavailable');
-  return page.eval(`window.__statusWrites.slice(${since}).filter((s) => s.includes(${JSON.stringify(warn)})).length`);
-};
 
 /**
  * Hi-Fi kept after a failure that only work left behind waited for (LL1-Q002): the switch shown
@@ -1117,7 +1295,7 @@ async function keptHifi(before, what) {
   await settle(page, { which: 'sheets' });
   const now = await look();
   assert.deepEqual([now.shown, now.on], [true, true], `${what}: the switch is still shown and on`);
-  assert.equal(await warnings(), 0, `${what}: no warning`);
+  assert.deepEqual(await shownWarnings(), [], `${what}: no card warns`);
   assert.deepEqual(now.status, before.status, `${what}: the status line is as it was`);
   assert.equal(now.statusWrites, before.statusWrites, `${what}: nothing written on the status line`);
   assert.deepEqual(now.paints, before.paints, `${what}: no tile drawn again`);
@@ -1125,32 +1303,59 @@ async function keptHifi(before, what) {
   return now;
 }
 
+// Tile warnings (C04 v1): every card's warning, shown or not, with its text and its Retry name
+const tileWarnings = () => page.eval(`[...document.querySelectorAll('#preview-grid .proxy-card-item')].map((item, i) => {
+  const w = item.querySelector('.tile-quality-warning');
+  return { i, shown: !w.hidden, text: w.querySelector('.tile-quality-text').textContent,
+    retry: w.querySelector('.tile-quality-retry').getAttribute('aria-label') };
+})`);
+const shownWarnings = async () => (await tileWarnings()).filter((w) => w.shown);
+const retryTile = (i) => page.eval(`document.querySelectorAll('#preview-grid .proxy-card-item')[${i}].querySelector('.tile-quality-retry').click()`);
+// The file is served as on disk from its next request: the failure, the hiding and the bad bytes end
+const repair = (rel) => {
+  const r = srv.rules.get(rel);
+  if (r) Object.assign(r, { failGet: false, hide: false, transform: undefined });
+};
+
 /**
- * A failure the work shown waited for: one warning, the switch hidden and off, every tile drawn
- * once more, in Lo-Fi, and no second request for the file (no retry loop).
+ * A Hi-Fi file failed while work used it. The switch stays on and nothing is written on the status
+ * line or saved; the cards in `affected` (by deck index) show their warning with Retry, no others.
  */
-async function recoveredOnce(before, rel, what) {
-  await page.waitFor('__h.group().hidden', 10000, `${what}: the switch to go`);
-  await page.waitFor(`__h.paints().every((n, i) => n > (${JSON.stringify(before.paints)}[i] ?? 0))`, 20000, `${what}: the tiles drawn again`);
+async function warnedCards(before, affected, what) {
   await settle(page, { which: 'sheets' });
   const now = await look();
-  assert.deepEqual(now.status, { text: await words('losslessUnavailable'), cls: 'status-message status-warn' }, `${what}: said once`);
-  assert.equal(await warnings(before.statusWrites), 1, `${what}: one warning`);
-  assert.deepEqual([now.shown, now.on], [false, false], `${what}: the switch hidden and off`);
-  assert.deepEqual(now.paints, before.paints.map((n) => n + 1), `${what}: each tile drawn once more`);
-  const tries = gets(rel);
+  assert.deepEqual([now.shown, now.on], [true, true], `${what}: the switch stays shown and on`);
+  assert.equal(now.statusWrites, before.statusWrites, `${what}: nothing written on the status line`);
+  assert.equal(now.writes, before.writes, `${what}: no settings saved`);
+  const warned = await shownWarnings();
+  assert.deepEqual(warned.map((w) => w.i), affected, `${what}: the cards with a warning`);
+  return warned;
+}
+
+/** Nothing changed for the user: Hi-Fi on, status line, settings, drawing and warnings as before. */
+async function keptOn(before, what) {
   await settle(page, { which: 'sheets' });
-  assert.equal(gets(rel), tries, `${what}: the file is not asked for again`);
-  assert.deepEqual(await page.eval('__h.paints()'), now.paints, `${what}: no further drawing`);
+  const now = await look();
+  assert.deepEqual([now.shown, now.on], [true, true], `${what}: the switch is still shown and on`);
+  assert.deepEqual(now.status, before.status, `${what}: the status line is as it was`);
+  assert.equal(now.statusWrites, before.statusWrites, `${what}: nothing written on the status line`);
+  assert.deepEqual(now.paints, before.paints, `${what}: no tile drawn again`);
+  assert.equal(now.writes, before.writes, `${what}: no settings saved`);
+  assert.deepEqual(await shownWarnings(), [], `${what}: no warning`);
   return now;
 }
 
+/** The warning text of a card whose Frame failed, in the page's language. */
+const frameWarning = async () => words('qualityTileFallback', { parts: await words('qualityPartFrame') });
+
 // The next PDF is made in Hi-Fi: its fronts are the tiles, which are not the Lo-Fi ones
 async function nextPdfHifi(what) {
+  const anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
   const st = await page.eval('__h.exportPdf()');
   assert.equal(st.cls, 'status-message status-success', `${what}: ${st.text}`);
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0 + 1, `${what}: one actual PDF download click`);
   const rec = await page.eval('__h.pdfRecord()');
-  assert.ok(rec.saved, `${what}: saved`);
+  assert.ok(rec.pages.length > 0 && rec.pages[0].length > 0, `${what}: nonempty PDF page recording`);
   assert.deepEqual(rec.pages[0].map((im) => im.hash), await page.eval('__h.hashes()'), `${what}: its fronts are the tiles`);
   await page.eval('__h.snap("now")');
   assert.ok((await page.eval('__h.cmp("lofi", "now")')).every((d) => d > 1), `${what}: and the tiles are Hi-Fi`);
@@ -1279,7 +1484,7 @@ test('LL1-F-001: an Original YGO back left by leaving Print fails before the nex
   assert.deepEqual(page.errors, []);
 });
 
-test('LL1-F-001: an Original YGO back shared by a drawing left behind and the one shown fails: one recovery, complete Lo-Fi sheets', { skip: SKIP }, async () => {
+test('LL1-F-001: an Original YGO back shared by a drawing left behind and the one shown fails: the switch stays on, the sheets use the Lo-Fi back with a notice, one request', { skip: SKIP }, async () => {
   await deckOf(['normal'], { [BACK]: { holdGet: true } });
   await hifiOn();
   await page.eval('__h.setBack("og"); __h.setView("print")');
@@ -1292,9 +1497,11 @@ test('LL1-F-001: an Original YGO back shared by a drawing left behind and the on
   assert.equal(gets(BACK), 1, 'one request for both');
   const before = await look();
   await failNow(BACK);
-  await recoveredOnce(before, BACK, 'shared back');
-  await tilesShow('lofi', before.paints);
+  await page.waitFor(`!document.querySelector('.print-preview-notice').hidden`, 20000, 'the back notice');
+  assert.equal(await page.eval(`document.querySelector('.print-preview-notice').textContent`), await words('qualityBackFallback'));
   await sheetsShow(OG, 'Lo-Fi sheets with the standard back');
+  await keptOn(before, 'the shared back');
+  assert.equal(gets(BACK), 1, 'not asked for again');
   assert.deepEqual(page.errors, []);
 });
 
@@ -1352,23 +1559,27 @@ test('LL1-F-001: a tile left behind (removed, dropped by a Replace import, given
   assert.deepEqual(page.errors, []);
 });
 
-test('LL1-F-001: a master shared by a removed tile and one still in the deck fails: one recovery', { skip: SKIP }, async () => {
+test('LL1-F-001: a master shared by a removed tile and one still in the deck fails: the card still shown warns, and is drawn in Lo-Fi', { skip: SKIP }, async () => {
   await deckOf(['effect', 'effect'], gated(M('Card-effect.webp')));
   assert.equal(await toggle(), true);
   await waiting(M('Card-effect.webp'));
   await removeTile(1);
   const before = await look();
   await failNow(M('Card-effect.webp'));
-  await recoveredOnce(before, M('Card-effect.webp'), 'shared tile master');
-  await tilesShow('lofi', before.paints);
+  await warnedCards(before, [0], 'the shared master');
+  // The card shows its Lo-Fi frame: its pixels are the Lo-Fi picture (a repaint is not required)
+  await settle(page);
+  await page.eval('__h.snap("now")');
+  assert.ok((await page.eval('__h.cmp("lofi", "now")'))[0] <= 0.5, 'the card is the Lo-Fi picture (the sheet tolerance)');
   assert.equal(await page.eval('__h.tiles().length'), 1);
   assert.deepEqual(page.errors, []);
 });
 
-test('LL1-F-001: an edit draft closed, opened again or changed before its image fails: Hi-Fi stays; the draft still shown recovers once and keeps its form', { skip: SKIP }, async () => {
+test('LL1-F-001: an edit draft closed, opened again or changed before its image fails: Hi-Fi stays; the draft still shown is drawn again and keeps its form', { skip: SKIP }, async () => {
   const RITUAL = M('Card-ritual.webp');
   await deckOf(['normal'], gated(RITUAL));
   await hifiOn();
+  await watchPublications();
   // Closed
   await openEditor(0);
   await setType('ritual');
@@ -1376,7 +1587,7 @@ test('LL1-F-001: an edit draft closed, opened again or changed before its image 
   await closeEditor();
   let before = await look();
   await failNow(RITUAL);
-  await keptHifi(before, 'closed draft');
+  await keptOn(before, 'closed draft');
   // Closed and opened again on the same card: new work, which does not need the Ritual master
   regate(RITUAL);
   await openEditor(0);
@@ -1386,7 +1597,7 @@ test('LL1-F-001: an edit draft closed, opened again or changed before its image 
   await openEditor(0);
   before = await look();
   await failNow(RITUAL);
-  await keptHifi(before, 'draft opened again');
+  await keptOn(before, 'draft opened again');
   await closeEditor();
   // Changed to a Fusion before the Ritual master answers
   regate(RITUAL);
@@ -1397,10 +1608,11 @@ test('LL1-F-001: an edit draft closed, opened again or changed before its image 
   await settle(page);
   before = await look();
   await failNow(RITUAL);
-  await keptHifi(before, 'changed draft');
+  await keptOn(before, 'changed draft');
   assert.equal(await page.eval(`document.getElementById('card-edit-modal').open`), true);
   await closeEditor();
-  // The draft still shown: one recovery; the dialog, the form and the focus stay
+  // The draft still shown: it is drawn again (its Lo-Fi frame for the failed part); the dialog,
+  // the form and the focus stay
   regate(RITUAL);
   await openEditor(0);
   await setType('ritual');
@@ -1412,8 +1624,10 @@ test('LL1-F-001: an edit draft closed, opened again or changed before its image 
   })()`);
   await waiting(RITUAL);
   before = await look();
+  const drawn = (await editorState()).previewWrites;
   await failNow(RITUAL);
-  await recoveredOnce(before, RITUAL, 'current draft');
+  await previewDrawn(drawn, 'the draft shown drawn again');
+  await keptOn(before, 'current draft');
   const form = await page.eval(`(() => {
     const name = document.getElementById('card-edit-name');
     return { open: document.getElementById('card-edit-modal').open, type: document.getElementById('card-edit-card-type').value,
@@ -1424,7 +1638,7 @@ test('LL1-F-001: an edit draft closed, opened again or changed before its image 
   assert.deepEqual(page.errors, []);
 });
 
-test('LL1-F-001: a picker image of a closed or rebuilt picker fails: Hi-Fi stays; the picker shown again recovers once', { skip: SKIP }, async (t) => {
+test('LL1-F-001: a picker image of a closed or rebuilt picker fails: Hi-Fi stays; the picker shown again uses its Lo-Fi icon and the dialog stays open', { skip: SKIP }, async (t) => {
   // No card uses the Field icon: only the Spell dialog's icon picker asks for it
   const FIELD = L('icons/Field.webp');
   await deckOf(['spell'], gated(FIELD));
@@ -1435,28 +1649,56 @@ test('LL1-F-001: a picker image of a closed or rebuilt picker fails: Hi-Fi stays
   await closeEditor();
   let before = await look();
   await failNow(FIELD);
-  await keptHifi(before, 'closed picker');
+  await keptOn(before, 'closed picker');
   // Rebuilt: the card made a Trap, whose picker has no Field icon
   regate(FIELD);
   await openEditor(0);
   await waiting(FIELD);
   await page.eval(`window.__oldPicker = 0; document.querySelectorAll('#card-edit-icon img').forEach((i) => i.addEventListener('error', () => window.__oldPicker++)), true`);
   await setType('trap');
-  await page.waitFor(`![...document.querySelectorAll('#card-edit-icon img')].some((i) => i.getAttribute('src').includes('Field'))`, 5000, 'the picker rebuilt');
+  await page.waitFor(`document.getElementById('card-edit-card-type').value === 'trap' &&
+    [...document.querySelectorAll('#card-edit-icon img')].length > 0 &&
+    [...document.querySelectorAll('#card-edit-icon img')].every((i) => i.dataset.assetState === 'ready' && i.naturalWidth > 0 && i.naturalHeight > 0) &&
+    !document.querySelector('#card-edit-icon input[type="radio"][value="field"]')`,
+    5000, 'the Trap picker has no Field option and its remaining images are ready');
   await settle(page);
   before = await look();
+  const rebuilt404Baseline = srv.log.filter((e) => e.rel === FIELD && e.status === 404).length;
   answer(FIELD, false);
-  await until(() => srv.log.some((e) => e.rel === FIELD && e.status === 404), 'the Field icon failed');
-  await keptHifi(before, 'rebuilt picker');
+  await until(() => srv.log.filter((e) => e.rel === FIELD && e.status === 404).length > rebuilt404Baseline,
+    'the rebuilt Trap picker Field request failed after its own baseline');
+  await keptOn(before, 'rebuilt picker');
   const delivered = await page.eval('window.__oldPicker');
   await closeEditor();
-  // Opened again: the picker shown waits for the icon, and recovers once
+  // Opened again: the picker shown waits for the icon; it is drawn from its Lo-Fi file
+  const reopenedRequestBaseline = page.requests.length;
+  const reopened404Baseline = srv.log.filter((e) => e.rel === FIELD && e.status === 404).length;
   regate(FIELD);
   await openEditor(0);
   await waiting(FIELD);
   before = await look();
   await failNow(FIELD);
-  await recoveredOnce(before, FIELD, 'picker shown');
+  await settle(page, { which: 'sheets' });
+  await page.waitFor(`[...document.querySelectorAll('#card-edit-icon img')].length > 0 &&
+    [...document.querySelectorAll('#card-edit-icon img')].every((i) => i.dataset.assetState === 'ready' && i.naturalWidth > 0 && i.naturalHeight > 0)`,
+    10000, 'the reopened Field fallback picker decoded');
+  const icons = await page.eval(`[...document.querySelectorAll('#card-edit-icon img')].map((i) => ({ source: decodeURI(i.dataset.sourceUrl || ''),
+    mode: i.dataset.assetMode, state: i.dataset.assetState, width: i.naturalWidth, height: i.naturalHeight }))`);
+  const reopenedField = icons.filter((i) => i.source.includes('/icons/Field.webp'));
+  assert.equal(reopenedField.length, 1, JSON.stringify(icons));
+  assert.ok(reopenedField.every((i) => !i.source.includes('lossless') && i.mode === 'standard' && i.state === 'ready' && i.width > 0 && i.height > 0),
+    JSON.stringify(reopenedField));
+  assert.ok(icons.filter((i) => !i.source.includes('/icons/Field.webp')).every((i) => i.source.includes('/lossless icons/') &&
+    i.mode === 'lossless' && i.state === 'ready' && i.width > 0 && i.height > 0), JSON.stringify(icons));
+  await until(() => srv.log.filter((e) => e.rel === FIELD && e.status === 404).length > reopened404Baseline,
+    'the reopened Field request failed after its own baseline');
+  const fieldRequests = page.requests.slice(reopenedRequestBaseline).filter((r) => {
+    const path = decodeURIComponent(new URL(r.url).pathname);
+    return path.endsWith('/assets/icons/Field.webp') || path.endsWith('/assets/lossless icons/Field.webp');
+  });
+  assert.ok(fieldRequests.length > 0, 'the reopened picker requested Field after its post-gate baseline');
+  assert.ok(fieldRequests.every((r) => new URL(r.url).search === ''), 'the reopened canonical Field request has no Retry query');
+  await keptOn(before, 'picker shown');
   assert.equal(await page.eval(`document.getElementById('card-edit-modal').open`), true, 'the dialog stays open');
   await closeEditor();
   assert.deepEqual(page.errors, []);
@@ -1464,7 +1706,7 @@ test('LL1-F-001: a picker image of a closed or rebuilt picker fails: Hi-Fi stays
   t.diagnostic(`rebuilt picker: error events delivered to the old image: ${delivered}`);
 });
 
-test('LL1-F-001 controls: a late error while Lo-Fi and a late success change nothing; on/off/on with one shared request recovers once', { skip: SKIP }, async () => {
+test('LL1-F-001 controls: a late error while Lo-Fi and a late success change nothing; on/off/on with one shared request warns once', { skip: SKIP }, async () => {
   const NORMAL = M('Card-normal.webp');
   await deckOf(['normal'], gated(NORMAL));
   // Off before the master fails
@@ -1477,7 +1719,7 @@ test('LL1-F-001 controls: a late error while Lo-Fi and a late success change not
   await settle(page);
   let now = await look();
   assert.deepEqual([now.shown, now.on, now.paints, now.status, now.writes], [true, false, before.paints, before.status, before.writes], 'late error while Lo-Fi');
-  assert.equal(await warnings(), 0);
+  assert.deepEqual(await shownWarnings(), [], 'no warning while Lo-Fi');
   // Off before the master arrives
   regate(NORMAL);
   assert.equal(await toggle(), true);
@@ -1505,8 +1747,7 @@ test('LL1-F-001 controls: a late error while Lo-Fi and a late success change not
   assert.equal(gets(TRAP), 1, 'one request for both drawings');
   before = await look();
   await failNow(TRAP);
-  await recoveredOnce(before, TRAP, 'on/off/on');
-  await tilesShow('lofi', before.paints);
+  await warnedCards(before, [1], 'on/off/on');
   assert.deepEqual(page.errors, []);
 });
 
@@ -1519,7 +1760,42 @@ test('LL1-F-001 controls: a late error while Lo-Fi and a late success change not
 
 async function watchPublications() {
   await page.eval(`(() => {
-    const rel = (src) => decodeURI(new URL(src, document.baseURI).pathname).replace(/^.*?\\/assets\\//, 'assets/');
+    const objectSources = new Map();
+    const sourceByBuffer = new WeakMap();
+    const sourceByBlob = new WeakMap();
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      const source = new URL(typeof input === 'string' ? input : input.url, document.baseURI).href;
+      const read = response.arrayBuffer.bind(response);
+      response.arrayBuffer = async () => {
+        const buffer = await read();
+        sourceByBuffer.set(buffer, source);
+        return buffer;
+      };
+      return response;
+    };
+    const NativeBlob = window.Blob;
+    window.Blob = class extends NativeBlob {
+      constructor(parts, options) {
+        super(parts, options);
+        const first = parts?.[0];
+        const buffer = first instanceof ArrayBuffer ? first : ArrayBuffer.isView(first) ? first.buffer : null;
+        const source = buffer && sourceByBuffer.get(buffer);
+        if (source) sourceByBlob.set(this, source);
+      }
+    };
+    const createObjectURL = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => {
+      const url = createObjectURL(blob);
+      const source = sourceByBlob.get(blob);
+      if (source) objectSources.set(url, source);
+      return url;
+    };
+    const rel = (src) => {
+      const source = objectSources.get(src) || src;
+      return decodeURI(new URL(source, document.baseURI).pathname).replace(/^.*?\\/assets\\//, 'assets/');
+    };
     window.__previewWrites = 0;
     window.__sheetWrites = [];
     const draw = CanvasRenderingContext2D.prototype.drawImage;
@@ -1651,7 +1927,7 @@ async function fusionShown(held, what) {
 async function savedNormal(before, what) {
   const now = await look();
   assert.deepEqual([now.shown, now.on], [true, true], `${what}: Hi-Fi`);
-  assert.equal(await warnings(), 0, `${what}: no warning`);
+  assert.deepEqual(await shownWarnings(), [], `${what}: no affected card warns`);
   assert.deepEqual(now.status, before.status, `${what}: the status line is as it was`);
   assert.equal(now.statusWrites, before.statusWrites, `${what}: nothing written on the status line`);
   assert.equal(now.writes, before.writes, `${what}: no settings saved`);
@@ -1719,14 +1995,16 @@ test('LLC-T3-001 (LL1-F-001): a Ritual draft changed to Fusion in the same openi
   assert.deepEqual(page.errors, []);
 });
 
-test('LLC-T3-001 (LL1-F-001): the canceled Ritual arrives in a new opening, then the Fusion shown there fails: nothing of the Ritual shown; one recovery, the form kept', { skip: SKIP }, async () => {
+test('LLC-T3-001 (LL1-F-001): the canceled Ritual arrives in a new opening, then the Fusion shown there fails: nothing of the Ritual shown; the Fusion drawn again, the form kept', { skip: SKIP }, async () => {
   const normal = await normalInEditor();
   const held = await reopenedForFusion();
   answer(M('Card-ritual.webp'));
   await nothingShown(held, normal, 'the canceled Ritual before a current failure');
   const before = await look();
+  const drawn = (await editorState()).previewWrites;
   await failNow(M('Card-fusion.webp'));
-  await recoveredOnce(before, M('Card-fusion.webp'), 'the current Fusion');
+  await previewDrawn(drawn, 'the Fusion drawn again');
+  await keptOn(before, 'the current Fusion');
   const s = await editorState();
   assert.deepEqual(form(s), [true, 'fusion', 'Draft kept', true, [1, 4]], 'the form, the focus and the selection');
   assert.notEqual(s.preview, normal.preview, 'the Fusion drawn in Lo-Fi');
@@ -1803,7 +2081,7 @@ test('LLC-T3-002 (LL1-F-001): an Original YGO back arriving after TCG was picked
   await noOgDrawn(n, 'throughout');
   const now = await look();
   assert.deepEqual([now.shown, now.on, now.writes, now.statusWrites], [true, true, before.writes, before.statusWrites]);
-  assert.equal(await warnings(), 0);
+  assert.deepEqual(await shownWarnings(), [], 'no affected card warning remains');
   assert.deepEqual(page.errors, []);
 });
 
@@ -1820,7 +2098,7 @@ test('LLC-T3-002 (LL1-F-001): an Original YGO back arriving after None was picke
   await settle(page, { which: 'sheets' });
   assert.deepEqual(await page.eval('__h.hashes("sheets")'), sheet, 'the front-only sheet');
   await noOgDrawn(n, 'None');
-  assert.equal(await warnings(), 0);
+  assert.deepEqual(await shownWarnings(), [], 'no affected card warning remains');
   assert.deepEqual(page.errors, []);
 });
 
@@ -1844,7 +2122,7 @@ test('LLC-T3-002 (LL1-F-001): an Original YGO back arriving after a custom back 
   await page.eval('__runFrames()');
   await finalSheets('photo', 'the custom back sheets');
   await noOgDrawn(n, 'custom');
-  assert.equal(await warnings(), 0);
+  assert.deepEqual(await shownWarnings(), [], 'no affected card warning remains');
   assert.deepEqual(page.errors, []);
 });
 
@@ -1906,24 +2184,56 @@ test('LLC-T3-002 (LL1-F-001) control: an Original YGO back failing after TCG was
   assert.deepEqual(page.errors, []);
 });
 
-test('LL1-F-001: a Hi-Fi PDF whose master fails after the view went back to Lo-Fi stops visibly, saves nothing; a retry works', { skip: SKIP }, async () => {
+test('LL1-F-001: a Hi-Fi PDF whose master fails after the view went back to Lo-Fi pauses until Cancel; a new Lo-Fi PDF is explicit', { skip: SKIP }, async () => {
   await deckOf(['normal'], { [BACK]: { holdGet: true } });
   await page.eval('__h.setBack("og")');
   await hifiOn();
-  const pdfs0 = await page.eval('window.__pdfs.length');
-  const before = await look();
+  const requestedHifi = await page.eval('__h.switchEl().checked');
+  assert.equal(requestedHifi, true, 'the original job is requested while Hi-Fi is selected');
+  const anchors0 = await page.eval('window.__anchorDownloads || 0');
+  const blobs0 = await page.eval('window.__downloads.length');
   await page.eval('window.__export = __h.exportPdf(), true');
   await waiting(BACK);
   assert.equal(await toggle(), false, 'viewing Lo-Fi');
+  const settingsWritesAtLoFi = await page.eval('window.__settingsWrites');
   await failNow(BACK);
-  const st = await page.eval('window.__export');
-  assert.deepEqual(st, { text: await words('losslessExportFailed'), cls: 'status-message status-error' });
-  assert.equal(await page.eval(`window.__pdfs.slice(${pdfs0}).filter((r) => r.saved).length`), 0, 'no file');
-  assert.equal(await page.eval('window.__settingsWrites'), before.writes, 'no settings saved');
-  // Again, by hand: made in Lo-Fi
+  await page.waitFor(`!document.getElementById('pdf-job-panel').hidden &&
+    !document.getElementById('pdf-job-retry').hidden && !document.getElementById('pdf-job-cancel').hidden`,
+    10000, 'the original Hi-Fi job is visibly paused with Retry and Cancel');
+  const paused = await page.eval(`({ status: document.getElementById('pdf-job-status').textContent,
+    retry: !document.getElementById('pdf-job-retry').hidden,
+    cancel: !document.getElementById('pdf-job-cancel').hidden,
+    mixed: !document.getElementById('pdf-job-mixed').hidden,
+    exportDisabled: document.getElementById('export-pdf-btn').disabled,
+    rows: document.getElementById('pdf-job-disclosure').children.length,
+    sources: document.getElementById('pdf-job-disclosure').textContent })`);
+  assert.ok(paused.status.includes(await words('pdfJobPaused', { count: 1 })), paused.status);
+  assert.ok(paused.rows > 0, 'the failed Hi-Fi source stays attached to the original job');
+  assert.ok(paused.sources.includes(await words('qualityPartBack')), `the held Original YGO back is still the requested source: ${paused.sources}`);
+  assert.deepEqual([paused.retry, paused.cancel, paused.mixed, paused.exportDisabled], [true, true, false, true],
+    'the existing job stays locked at Retry/Cancel with no mixed consent');
+  assert.equal(await page.eval('__h.switchEl().checked'), false, 'the live view remains Lo-Fi while the original job is paused');
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchors0, 'the paused Hi-Fi job clicked no download');
+  assert.equal(await page.eval('window.__downloads.length'), blobs0, 'the paused Hi-Fi job created no PDF Blob');
+  assert.equal(await page.eval('window.__settingsWrites'), settingsWritesAtLoFi, 'the original paused job does not write settings');
+  const pausedWrites = await page.eval('window.__settingsWrites');
+  await click('pdf-job-cancel');
+  await page.waitFor(`document.getElementById('pdf-job-panel').hidden`, 10000, 'the original job is explicitly cancelled');
+  assert.equal(await page.eval('window.__settingsWrites'), pausedWrites, 'cancelling does not write settings');
+  // A separate user action starts a new job in the currently selected Lo-Fi mode.
+  const lofiTiles = await page.eval('Promise.all(__h.snaps.lofi.map(__h.hash))');
+  const beforeLofiExportAnchors = await page.eval('window.__anchorDownloads || 0');
+  const beforeLofiExportBlobs = await page.eval('window.__downloads.length');
   const again = await page.eval('__h.exportPdf()');
   assert.equal(again.cls, 'status-message status-success', again.text);
-  assert.ok((await page.eval('__h.pdfRecord()')).saved);
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), beforeLofiExportAnchors + 1, 'the new Lo-Fi job publishes once');
+  assert.equal(await page.eval('window.__downloads.length'), beforeLofiExportBlobs + 1, 'the new Lo-Fi job creates one PDF Blob');
+  const rec = await page.eval('__h.pdfRecord()');
+  assert.ok(rec.pages.length > 0 && rec.pages[0].length > 0, 'the new Lo-Fi PDF has recorded pages');
+  assert.deepEqual(rec.pages[0].map((im) => im.hash), lofiTiles, 'the new job uses the current Lo-Fi fronts');
+  assert.ok(assetRequests(page).includes('assets/backs/Back_card_yugioh_OG.webp'), 'the new Lo-Fi job uses the standard back');
+  assert.equal(JSON.parse(await page.eval(`localStorage.getItem('gprx_settings')`))['asset-mode-switch'], false,
+    'the explicitly started job preserves the current Lo-Fi preference');
   assert.deepEqual(page.errors.filter((e) => !e.startsWith('LosslessAssetError')), []);
 });
 
@@ -2169,7 +2479,7 @@ test('LL1-F-006: the pending card removed, or given a new model, during the swit
   assert.deepEqual(page.errors, []);
 });
 
-test('LL1-F-006: the pending card\'s current master fails during the switch: one recovery, then complete Lo-Fi sheets', { skip: SKIP }, async () => {
+test('LL1-F-006: the pending Token master fails during the switch: scoped Lo-Fi fallback, healthy Hi-Fi front and complete sheets', { skip: SKIP }, async () => {
   const f = SHEET_SWITCH.hifi;
   await sheetsBeforeSwitch('hifi', 'og', gated(f.old, f.token, f.back));
   const [s0, sp0] = await sheetState();
@@ -2181,15 +2491,43 @@ test('LL1-F-006: the pending card\'s current master fails during the switch: one
   await page.waitFor('__h.paints()[0] > 1', 20000, 'the card drawn in Hi-Fi');
   await until(() => served(f.back) === 1, 'the back sent');
   await settle(page, { which: 'sheets' });
+  await page.eval('__h.snap("hifi")');
+  const healthyHifi = await page.eval('__h.hash(__h.pixels(__h.tiles()[0]))');
   assert.deepEqual(await sheetState(), [s0, sp0], 'the last whole sheets stay while the Token is held');
+  const heldTokenMaster = srv.log.findLast((entry) => entry.method === 'GET' && entry.rel === f.token);
+  assert.ok(heldTokenMaster && heldTokenMaster.status === 0, 'the Token master GET is held before its failure is released');
+  const afterMasterFailureLog = srv.log.length;
   await failNow(f.token);
-  await page.waitFor('__h.group().hidden', 10000, 'the switch to go');
+  await until(() => heldTokenMaster.status === 404, 'the held Token master GET completes as a failure');
+  await until(() => srv.log.slice(afterMasterFailureLog).some((entry) => entry.method === 'GET' &&
+    entry.rel === f.earlier && entry.status === 200), 'the standard Token frame is requested after the master failure');
+  await page.waitFor(`!__h.group().hidden && __h.switchEl().checked`, 10000, 'the Hi-Fi choice remains on');
   await page.waitFor('__h.tiles().every((c) => c.width === 813)', 20000, 'both drawn');
-  const final = await sheetsMatch(OG, 'complete Lo-Fi sheets');
+  const final = await sheetsMatch(OG_MASTER, 'complete mixed-quality sheets with the Hi-Fi back');
   assert.equal(final.slots.filter((x) => x.kind === 'front').length, 2);
-  assert.equal(await warnings(), 1);
+  const tokenName = await page.eval(`({ it: 'Segna-Mostro', en: 'Token', fr: 'Jeton', de: 'Spielmarke', pt: 'Ficha' })[
+    document.getElementById('lang-select').value] || 'Token'`);
+  await page.waitFor(`!document.querySelector('.print-preview-notice').hidden`, 10000, 'the degraded-front notice');
+  const frontsNotice = await page.eval(`document.querySelector('.print-preview-notice').textContent`);
+  assert.equal(frontsNotice,
+    await words('qualityFrontsFallback', { names: tokenName }), 'the front notice identifies only the degraded Token');
+  await page.eval('__h.setView("cards")');
+  await page.waitFor(`!document.getElementById('preview-grid').hidden &&
+    !document.querySelectorAll('#preview-grid .proxy-card-item')[1].querySelector('.tile-quality-warning').hidden`,
+    10000, 'the Cards grid and Token warning are visible again');
   await page.eval('__h.snap("now")');
-  assert.equal((await page.eval('__h.cmp("lofi", "now")'))[0], 0, 'the card in Lo-Fi');
+  assert.equal(await page.eval('__h.hash(__h.pixels(__h.tiles()[0]))'), healthyHifi, 'the healthy front retains its Hi-Fi pixels');
+  const standardTokenAfterFailure = srv.log.slice(afterMasterFailureLog).filter((entry) => entry.method === 'GET' &&
+    entry.rel === f.earlier && entry.status === 200);
+  assert.equal(standardTokenAfterFailure.length, 1, 'exactly one standard Token-frame GET succeeds after the master failure and before final sheets');
+  assert.equal(await page.eval('__h.switchEl().checked'), true, 'the failed Token does not turn off Hi-Fi for the deck');
+  const warningsAfter = await shownWarnings();
+  assert.deepEqual(warningsAfter.map((warning) => warning.i), [1], 'only the Token card warns');
+  assert.ok(warningsAfter[0].retry.includes(tokenName), 'the visible Cards Retry label identifies the failed Token');
+  assert.equal(warningsAfter[0].text,
+    await words('qualityTileFallback', { parts: await words('qualityPartFrame') }), 'the Token warning identifies its scoped frame fallback');
+  assert.equal(await page.eval(`document.querySelector('.print-preview-notice').textContent`), frontsNotice,
+    'the scoped print notice remains unchanged after returning to Cards');
   assert.deepEqual(page.errors, []);
 });
 
@@ -2269,7 +2607,7 @@ async function lateChangesNothing(before, what) {
   const now = await look();
   assert.deepEqual(now.paints, before.paints, `${what}: no tile drawn`);
   assert.deepEqual(now.status, before.status, `${what}: the status line is as it was`);
-  assert.equal(await warnings(), 0, `${what}: no warning`);
+  assert.deepEqual(await shownWarnings(), [], `${what}: no affected card warning`);
   assert.deepEqual([now.shown, now.on], [before.shown, before.on], `${what}: the switch as it was`);
   assert.equal(now.writes, before.writes, `${what}: no settings saved`);
 }
@@ -2417,6 +2755,7 @@ test('LL1-F-007: a PDF clicked in Hi-Fi waits for the master an import left behi
   const art = await page.eval('__h.cmp("lofi", "hifi", [250, 330, 560, 640])[0]');
   assert.ok(art < 3, `the photo still shows (artwork window differs by ${art})`);
   // The imported card's drawing shares the held master; a PDF clicked now (in Hi-Fi) waits for it
+  const anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
   await page.eval('window.__export = __h.exportPdf(), true');
   await page.waitFor(`document.getElementById('export-pdf-btn').getAttribute('aria-busy') === 'true'`, 5000, 'the PDF started');
   assert.equal(srv.held(NORMAL_M), 1);
@@ -2425,9 +2764,10 @@ test('LL1-F-007: a PDF clicked in Hi-Fi waits for the master an import left behi
   assert.equal(st.cls, 'status-message status-success', st.text);
   await settle(page);
   const rec = await page.eval('__h.pdfRecord()');
-  assert.ok(rec.saved);
+  assert.ok(rec.pages.length > 0 && rec.pages[0].length > 0, 'the Hi-Fi PDF pages were recorded');
+  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0 + 1, 'the Hi-Fi PDF download link was clicked once');
   assert.deepEqual(rec.pages[0].map((im) => im.hash), await page.eval('__h.hashes()'), 'its fronts are the Hi-Fi tiles');
-  assert.equal(await warnings(), 0);
+  assert.deepEqual(await shownWarnings(), [], 'no affected card warning remains');
   assert.deepEqual(await photosLetGo(photos), [], 'the photo shown is not let go of');
   assert.deepEqual(page.errors, []);
 });

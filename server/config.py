@@ -56,10 +56,56 @@ FRAME_FILES = {
     "spell-icon": "frames/Card-spell-icon.webp",
     "trap-icon": "frames/Card-trap-icon.webp",
     "skill": "frames/Card-skill.webp",
+    "pendulum-effect/medium": "frames/Card-pendulum-effect-medium.webp",
+    "pendulum-effect/small": "frames/Card-pendulum-effect-small.webp",
+    "pendulum-fusion/medium": "frames/Card-pendulum-fusion-medium.webp",
+    "pendulum-fusion/small": "frames/Card-pendulum-fusion-small.webp",
+    "pendulum-normal/medium": "frames/Card-pendulum-normal-medium.webp",
+    "pendulum-normal/small": "frames/Card-pendulum-normal-small.webp",
+    "pendulum-ritual/medium": "frames/Card-pendulum-ritual-medium.webp",
+    "pendulum-ritual/small": "frames/Card-pendulum-ritual-small.webp",
+    "pendulum-synchro/medium": "frames/Card-pendulum-synchro-medium.webp",
+    "pendulum-synchro/small": "frames/Card-pendulum-synchro-small.webp",
+    "pendulum-xyz/medium": "frames/Card-pendulum-xyz-medium.webp",
+    "pendulum-xyz/small": "frames/Card-pendulum-xyz-small.webp",
+    "style/hamon/link": "frames/Card-style-hamon-link.webp",
+    "style/hamon/monster": "frames/Card-style-hamon-monster.webp",
+    "style/hamon/pendulum": "frames/Card-style-hamon-pendulum.webp",
+    "style/hamon/pendulum/medium": "frames/Card-style-hamon-pendulum-medium.webp",
+    "style/hamon/pendulum/small": "frames/Card-style-hamon-pendulum-small.webp",
+    "style/raviel/link": "frames/Card-style-raviel-link.webp",
+    "style/raviel/monster": "frames/Card-style-raviel-monster.webp",
+    "style/raviel/pendulum": "frames/Card-style-raviel-pendulum.webp",
+    "style/raviel/pendulum/medium": "frames/Card-style-raviel-pendulum-medium.webp",
+    "style/raviel/pendulum/small": "frames/Card-style-raviel-pendulum-small.webp",
+    "style/rebirth/link": "frames/Card-style-rebirth-link.webp",
+    "style/rebirth/monster": "frames/Card-style-rebirth-monster.webp",
+    "style/rebirth/pendulum": "frames/Card-style-rebirth-pendulum.webp",
+    "style/rebirth/pendulum/medium": "frames/Card-style-rebirth-pendulum-medium.webp",
+    "style/rebirth/pendulum/small": "frames/Card-style-rebirth-pendulum-small.webp",
+    "style/uria/link": "frames/Card-style-uria-link.webp",
+    "style/uria/monster": "frames/Card-style-uria-monster.webp",
+    "style/uria/pendulum": "frames/Card-style-uria-pendulum.webp",
+    "style/uria/pendulum/medium": "frames/Card-style-uria-pendulum-medium.webp",
+    "style/uria/pendulum/small": "frames/Card-style-uria-pendulum-small.webp",
+    "style/zarc/link": "frames/Card-style-zarc-link.webp",
+    "style/zarc/monster": "frames/Card-style-zarc-monster.webp",
+    "style/zarc/pendulum": "frames/Card-style-zarc-pendulum.webp",
+    "style/zarc/pendulum/medium": "frames/Card-style-zarc-pendulum-medium.webp",
+    "style/zarc/pendulum/small": "frames/Card-style-zarc-pendulum-small.webp",
 }
 
 # Link frames: one file per arrow combination, Link Rating printed on the frame.
 LINK_ARROW_ORDER = ("TL", "T", "TR", "L", "R", "BL", "B", "BR")
+LINK_BASE_FILE = "frames/link frames/Card-link-base.webp"
+MARKER_FILES = {
+    f"link/{code}/{state}": f"icons/link markers/Marker-{code}-{state}.webp"
+    for code in LINK_ARROW_ORDER for state in ("on", "off")
+}
+BORDER_FILES = {
+    "foil": "frames/borders/Card-border-foil.webp",
+    "platinum": "frames/borders/Card-border-platinum.webp",
+}
 
 
 def link_frame_path(arrows) -> str | None:
@@ -80,6 +126,12 @@ ATTRIBUTE_FILES = {
     "DIVINE": "attributes/Divine_cn.webp",
     "SPELL": "attributes/Spell_cn.webp",
     "TRAP": "attributes/Trap_cn.webp",
+    "LAUGH": "attributes/Laugh.webp",
+    "MAGIC": "attributes/Magic.webp",
+    "BOSS-1": "attributes/Boss-1.webp",
+    "BOSS-2": "attributes/Boss-2.webp",
+    "BOSS-3": "attributes/Boss-3.webp",
+    "BOSS-START": "attributes/Boss-start.webp",
 }
 
 ICON_FILES = {
@@ -92,6 +144,7 @@ ICON_FILES = {
     "field": "icons/Field.webp",
     "ritual": "icons/Ritual.webp",
     "counter": "icons/Counter.webp",
+    **{f"link-rating/{n}": f"icons/link rating/Link-rating-{n}.webp" for n in range(9)},
 }
 
 BACK_FILES = {
@@ -111,6 +164,9 @@ FONT_FILES = {
     "type_bold": "fonts/card-type-bold.ttf",
     "effect": "fonts/card-effect.ttf",
     "lore_italic": "fonts/card-lore-italic.ttf",
+    "ocg": "typography/ocg-df-leisho-3.ttf",
+    "arial_bold": "typography/arial-bold.ttf",
+    "link_rating": "fonts/Link-Scale-rog2_sans_serif_std_b_by_hammerbro101_dd8d7hb.otf",
     # Passcode, set code and bottom watermark
     "small_print": "fonts/card-pack-and-serial-and-watermark_fontStoneSerifITCProMedium.OTF",
     # Edition texts; SPEED DUEL and DUEL TERMINAL in the second
@@ -120,21 +176,55 @@ FONT_FILES = {
     "attribute": "fonts/Attribute-text-StoneSerifITCProBold.OTF",
 }
 
+NAME_PATTERN_FILES = {
+    f"type{n}": f"typography/finish-name-type{n}.png" for n in range(1, 10)
+}
+
 # Asset modes: "standard" is the lossy set above (Lo-Fi), "lossless" the optional masters (Hi-Fi)
 ASSET_MODES = ("standard", "lossless")
 # Folders whose files have a lossless master, plus the one back that has one (resolveAssetPath in js/assets.js)
 _LOSSLESS_DIRS = ("frames/", "attributes/", "icons/")
 LOSSLESS_ASSETS_UNAVAILABLE = "lossless_assets_unavailable"
+REQUIRED_ASSET_UNAVAILABLE = "required_asset_unavailable"
+ASSET_PLAN_CHANGED = "asset_plan_changed"
 
 
 class AssetModeError(ValueError):
     """An assetMode value other than those in ASSET_MODES (or none)."""
 
 
-class LosslessAssetsUnavailableError(RuntimeError):
-    """A lossless request found the pack incomplete, or a master failed to open while rendering."""
+class AssetPlanError(RuntimeError):
+    """A card or PDF cannot be made with the images asked for. message is safe to show; issues has
+    one entry per source concerned (see resolve_plan in server/assets.py)."""
+
+    code = ""
+
+    def __init__(self, message: str = "The card images asked for cannot be used.", issues: list | None = None):
+        super().__init__(message)
+        self.message = message
+        self.issues = list(issues or ())
+
+
+class LosslessAssetsUnavailableError(AssetPlanError):
+    """A Hi-Fi file that the request needs is missing or cannot be used."""
 
     code = LOSSLESS_ASSETS_UNAVAILABLE
+
+
+class RequiredAssetUnavailableError(AssetPlanError):
+    """A standard or shared file that the request needs is missing or cannot be used."""
+
+    code = REQUIRED_ASSET_UNAVAILABLE
+
+
+class AssetPlanChangedError(AssetPlanError):
+    """The failed sources of a mixed-quality job are not the ones its approval named. issues is the
+    current list of the requested plan's failures, empty when everything can be used again."""
+
+    code = ASSET_PLAN_CHANGED
+
+    def __init__(self, issues: list | None = None):
+        super().__init__("The unavailable card images changed. Nothing was made.", issues)
 
 
 def normalize_asset_mode(mode: Any) -> str:
@@ -159,13 +249,16 @@ def resolve_asset_path(rel: str, mode: Any = "standard") -> str:
 @lru_cache(maxsize=1)
 def lossless_asset_paths() -> tuple[str, ...]:
     """Every lossless master the maps above can ask for, relative to ASSETS_DIR: the frames, a Link
-    frame for each nonempty set of Link Arrows, the attributes, the icons and the Original YGO back
-    (losslessAssetPaths in js/assets.js)."""
+    frame for each nonempty set of Link Arrows, the layered Link base and markers, the attributes,
+    icons, borders and the Original YGO back (losslessAssetPaths in js/assets.js)."""
     rels = list(FRAME_FILES.values())
+    rels.append(LINK_BASE_FILE)
     for n in range(1, len(LINK_ARROW_ORDER) + 1):
         rels.extend(link_frame_path(codes) for codes in combinations(LINK_ARROW_ORDER, n))
     rels.extend(ATTRIBUTE_FILES.values())
     rels.extend(ICON_FILES.values())
+    rels.extend(MARKER_FILES.values())
+    rels.extend(BORDER_FILES.values())
     rels.append(BACK_FILES["og"])
     return tuple(dict.fromkeys(resolve_asset_path(rel, "lossless") for rel in rels))
 

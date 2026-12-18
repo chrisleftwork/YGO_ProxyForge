@@ -981,6 +981,53 @@ select:focus {
   display: none;
 }
 
+/* Card image quality on a tile (see syncTileQuality in js/app.js): text, not colour alone */
+.tile-quality-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 4px 6px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  font-size: 0.78rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.tile-quality-warning[hidden] {
+  display: none;
+}
+
+.tile-quality-warning .tile-quality-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tile-quality-warning .tile-quality-retry {
+  flex: 0 0 auto;
+}
+
+.proxy-card-item.is-unavailable .proxy-canvas {
+  opacity: 0.55;
+}
+
+/* Print preview (js/print_preview.js creates the notice before #print-preview) */
+.print-preview-notice {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+}
+
+.print-preview-notice[hidden] {
+  display: none;
+}
+
+.print-sheet.is-stale {
+  opacity: 0.5;
+}
+
 .proxy-canvas {
   width: 100%;
   height: 100%;
@@ -1284,6 +1331,25 @@ select:focus {
   outline-offset: 1px;
 }
 
+/* The composition pickers also show the chosen chip without colour: a heavier border and a tick
+   (the tick is decoration: its empty alternative text keeps it out of the chip's accessible name) */
+#card-edit-frame-style .edit-chip:has(input:checked),
+#card-edit-border .edit-chip:has(input:checked),
+#card-edit-attribute .edit-chip:has(input:checked),
+#card-edit-icon .edit-chip:has(input:checked) {
+  border-width: 2px;
+  padding: 2px 9px 2px 3px;
+}
+
+#card-edit-frame-style .edit-chip:has(input:checked)::after,
+#card-edit-border .edit-chip:has(input:checked)::after,
+#card-edit-attribute .edit-chip:has(input:checked)::after,
+#card-edit-icon .edit-chip:has(input:checked)::after {
+  content: '\2713';
+  content: '\2713' / '';
+  font-weight: 700;
+}
+
 /* Thumbnail chips (artworks): a larger image with its number under it */
 .edit-chip-thumbs .edit-chip {
   flex-direction: column;
@@ -1385,6 +1451,9 @@ select:focus {
   min-width: 0;
 }
 
+/* Long captions (de "Beschwörung", fr "Syntoniseur") wrap inside their column at 320 px (P01 U3) */
+.edit-type-slots label span { overflow-wrap: anywhere; hyphens: auto; }
+
 .edit-type-slots input,
 .edit-type-slots select {
   padding: 5px 8px;
@@ -1431,8 +1500,38 @@ select:focus {
 .link-arrow-grid {
   display: grid;
   grid-template-columns: repeat(3, 34px);
-  grid-template-rows: repeat(3, 34px);
+  grid-template-rows: repeat(3, auto);
   gap: 4px;
+}
+
+/* Each marker: its on/off button with Hide / Unhide under it */
+.link-marker {
+  display: grid;
+  grid-template-rows: 34px 24px;
+  gap: 2px;
+}
+
+.link-marker-hide {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-mini);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.link-marker-hide:hover {
+  color: var(--text-main);
+  border-color: var(--border-hover-strong);
+}
+
+.edit-zero-output {
+  display: block;
+  padding: 6px 0;
+  font-weight: 700;
 }
 
 .link-arrow {
@@ -1473,6 +1572,43 @@ select:focus {
 .link-arrow-BL::before { clip-path: polygon(10% 12%, 10% 90%, 88% 90%); }
 .link-arrow-BR::before { clip-path: polygon(90% 12%, 90% 90%, 12% 90%); }
 
+/* The three states differ without colour: lit is a full triangle in a thick border, off a small
+   one, hidden a cross in a dashed border */
+.link-arrow.is-on {
+  border-width: 3px;
+}
+
+.link-arrow:not(.is-on)::before {
+  transform: scale(0.6);
+}
+
+.link-marker[data-state='hidden'] .link-arrow {
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+.link-marker[data-state='hidden'] .link-arrow::before {
+  content: '\2715';
+  background: none;
+  clip-path: none;
+  transform: none;
+  font-size: 0.9rem;
+  line-height: 18px;
+  text-align: center;
+}
+
+@media (forced-colors: active) {
+  .link-arrow::before {
+    forced-color-adjust: none;
+    background: ButtonText;
+  }
+
+  .link-marker[data-state='hidden'] .link-arrow::before {
+    background: none;
+    color: GrayText;
+  }
+}
+
 .link-arrow-centre {
   border: 1px dashed var(--border);
   border-radius: 4px;
@@ -1488,6 +1624,11 @@ select:focus {
 
 .edit-hint.is-warning {
   color: var(--warn);
+}
+
+/* Under the preview of the edit dialog: the draft cannot be drawn (js/card_edit.js) */
+.edit-preview-status {
+  margin: 8px 0 0;
 }
 
 /* What fits in the Effect and Pendulum boxes, with the choices when text loses lines (js/card_edit.js) */
@@ -1671,6 +1812,204 @@ select:focus {
   font-size: 1rem;
 }
 
+/* Deck input: its visible label and the load shortcut under it */
+.deck-input-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.deck-input-hint {
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+/* Header groups: a label and its controls wrap as one piece */
+.toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.toolbar-group-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* A mount for another feature's header controls: takes no room while empty */
+.toolbar-mount {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.toolbar-mount:empty {
+  display: none;
+}
+
+.section-counts {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.section-counts:empty {
+  display: none;
+}
+
+/* Desktop: the header stays at the top of the page as it scrolls, opaque, above the cards; the
+   focus never lands under it (its height is measured, see js/app.js). Dialogs open above it */
+/* Below 901 px the action area is part of the toolbar's own wrapping row, as before */
+.toolbar-actions {
+  display: contents;
+}
+
+@media (min-width: 901px) {
+  html {
+    scroll-padding-top: calc(var(--sticky-header-h, 0px) + 8px);
+  }
+
+  /* Only the action area is pinned (SPEC P02 Header: view switch, destination, Format/Banlist,
+     counts, exchange and project actions); the links above it and the quality, theme and badge
+     row below it stay in the page, reachable by scrolling up. Tab order is the document's */
+  .preview-toolbar {
+    display: contents;
+  }
+
+  .toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    margin: -8px -24px 0;
+    padding: 8px 24px;
+    background: var(--bg-main);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .toolbar-end {
+    justify-content: flex-end;
+  }
+}
+
+
+/* The cards of each section under its heading, across the whole grid */
+.deck-section-heading {
+  grid-column: 1 / -1;
+  margin: 6px 0 -4px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.deck-section-heading:first-child {
+  margin-top: 0;
+}
+
+/* The typed quantity between − and + */
+.qty-input {
+  width: 3.4em;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+}
+
+.qty-input[aria-invalid='true'] {
+  border-color: var(--danger);
+  outline: 2px solid var(--danger);
+  outline-offset: 1px;
+}
+
+/* P03's marker, right after +; nothing while empty */
+.qty-marker-slot {
+  display: inline-flex;
+  align-items: center;
+}
+
+.qty-marker-slot:empty {
+  display: none;
+}
+
+.qty-error {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--danger);
+}
+
+.qty-error[hidden] {
+  display: none;
+}
+
+/* Header buttons: smaller than the sidebar's */
+.btn-compact {
+  padding: 5px 10px;
+  font-size: 0.8rem;
+}
+
+/* The exchange review: its lists scroll, its buttons stay in reach on short screens */
+#exchange-modal {
+  max-width: 640px;
+}
+
+.exchange-card {
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+}
+
+.exchange-summary,
+.exchange-advisories,
+.exchange-rows {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.84rem;
+}
+
+.exchange-advisories {
+  color: var(--warn);
+}
+
+.exchange-rows {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.exchange-rows:empty,
+.exchange-advisories:empty {
+  display: none;
+}
+
+.exchange-notice {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  font-size: 0.84rem;
+}
+
+.exchange-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 @media (max-width: 900px) {
   .app-shell {
     grid-template-columns: 1fr;
@@ -1688,3 +2027,27 @@ select:focus {
   }
 }
 
+
+/* PDF job panel beside Export PDF (js/pdf_job.js createPdfJobPanel; P04 B04b, merged by P02) */
+.pdf-job { margin: 8px 0; }
+.pdf-job-heading { font-size: 0.9rem; margin: 0 0 4px; }
+.pdf-job:not(.is-active) .pdf-job-heading {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.pdf-job-status { margin: 0 0 6px; font-size: 0.85rem; overflow-wrap: anywhere; }
+.pdf-job-status:empty { display: none; }
+.pdf-job-panel { border: 1px solid var(--warn); border-radius: 8px; padding: 8px; }
+.pdf-job-panel[hidden] { display: none; }
+.pdf-job-disclosure { margin: 0 0 6px; padding-left: 1.1rem; font-size: 0.82rem; overflow-wrap: anywhere; }
+.pdf-job-disclosure ul { margin: 2px 0 4px; padding-left: 1rem; }
+.pdf-job-note { margin: 0 0 6px; font-size: 0.82rem; }
+.pdf-job-note:empty { display: none; }
+.pdf-job-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.pdf-job-actions [hidden] { display: none; }
+.pdf-job-help { flex-basis: 100%; margin: 0; font-size: 0.78rem; }
+.pdf-job-heading:focus-visible, .pdf-job-actions button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+/* Save / Open Project (P13 controller; markup in #project-mount) */
+.project-status { margin: 0; font-size: 0.85rem; overflow-wrap: anywhere; }
+.project-status:empty { display: none; }
+.project-modal-list { margin: 0.5rem 0 1rem; padding-left: 1.2rem; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }

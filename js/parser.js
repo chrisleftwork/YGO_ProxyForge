@@ -3,21 +3,74 @@
  * 1. ydke:// URLs (Base64 little-endian Uint32 passcodes)
  * 2. .ydk deck files
  * 3. Free-form text lines (e.g. "3 Blue-Eyes White Dragon", "2 74677422", "1 Cyber Dragon [1]")
+ *
+ * The result keeps the order of the list and the deck section each card is listed under.
  */
+
+/**
+ * A list that cannot be read. `code` is 'ydke-base64', 'ydke-partial' or 'ydke-sections' (a
+ * broken link), or 'quantity' (a count JavaScript cannot hold exactly, on line `line`, from 1).
+ */
+export class DeckInputError extends Error {
+  constructor(code, message, line) {
+    super(message);
+    this.name = 'DeckInputError';
+    this.code = code;
+    if (line !== undefined) this.line = line;
+  }
+}
+
+// The lookup key of a passcode: its digits without leading zeros
+const passcodeKey = (digits) => digits.replace(/^0+(?=\d)/, '');
+
+/**
+ * Adds one passcode of a numeric list: it joins the entry before it when that row is the same
+ * passcode in the same section, so A, A, B, A stays three entries. Each copy keeps the digits it was
+ * written with: `raws` lists them (one for each copy) once they differ, as in "04031928" then
+ * "4031928", and is null while every copy was written the same way (`raw`).
+ */
+function appendPasscode(entries, raw, section) {
+  const query = passcodeKey(raw);
+  const last = entries[entries.length - 1];
+  if (last && last.query === query && last.section === section) {
+    if (last.raws) last.raws.push(raw);
+    else if (raw !== last.raw) last.raws = [...Array(last.qty).fill(last.raw), raw];
+    last.qty++;
+    return;
+  }
+  entries.push({
+    query,
+    isId: true,
+    raw,
+    raws: null,
+    section,
+    qty: 1,
+    artIndex: 0,
+    explicitArt: false,
+  });
+}
 
 /**
  * Decodes a Base64 string into an array of uint32 passcodes (little-endian).
  */
 function decodeYdkeSection(b64) {
   if (!b64) return [];
-  const binary = atob(b64);
+  let binary;
+  try {
+    binary = atob(b64);
+  } catch {
+    throw new DeckInputError('ydke-base64', 'Invalid ydke:// link: a section is not Base64');
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
   // Every passcode is four bytes: a section that ends partway through one is not a real link
   if (bytes.length % 4 !== 0) {
-    throw new Error('Invalid ydke:// link: a section ends partway through a passcode');
+    throw new DeckInputError(
+      'ydke-partial',
+      'Invalid ydke:// link: a section ends partway through a passcode'
+    );
   }
   const view = new DataView(bytes.buffer);
   const ids = [];
@@ -26,6 +79,8 @@ function decodeYdkeSection(b64) {
   }
   return ids;
 }
+
+const YDKE_SECTIONS = ['main', 'extra', 'side'];
 
 /**
  * Parses a ydke://<main>!<extra>!<side>! link.
@@ -37,71 +92,65 @@ function parseYdke(raw, includeSide) {
   // Only main, extra and side exist. Anything after the side section, other than the empty
   // text after a closing "!", means the link is not one we can read.
   if (sections.slice(3).some((section) => section !== '')) {
-    throw new Error('Invalid ydke:// link: more than three sections');
+    throw new DeckInputError('ydke-sections', 'Invalid ydke:// link: more than three sections');
   }
   // Decode every section, the side too when it is left out, so a broken link fails before
   // anything is looked up or changed
   const decoded = sections.slice(0, 3).map(decodeYdkeSection);
-  const counts = new Map();
+  const entries = [];
 
   for (let i = 0; i < Math.min(decoded.length, includeSide ? 3 : 2); i++) {
-    const ids = decoded[i];
-    for (const id of ids) {
-      const key = String(id);
-      counts.set(key, (counts.get(key) || 0) + 1);
-    }
+    for (const id of decoded[i]) appendPasscode(entries, String(id), YDKE_SECTIONS[i]);
   }
 
-  return Array.from(counts.entries()).map(([query, qty]) => ({
-    query,
-    isId: true,
-    qty,
-    artIndex: 0,
-  }));
+  return entries;
 }
 
 /**
- * Parses .ydk content (ignores #comments, empty lines, groups numeric passcodes).
- * Passcodes after "!side" (until a whole "#main" or "#extra" header) count only when includeSide
- * is set.
+ * Parses .ydk content (ignores #comments and empty lines). Each passcode belongs to the section of
+ * the last whole header before it; side deck passcodes count only when includeSide is set.
  * A list of bare passcodes also comes here, so the headers of a text list ("#side",
- * "## Side Deck", "# Main Deck") start and end the side deck too.
+ * "## Side Deck", "# Main Deck") start a section too.
  */
 function parseYdk(raw, includeSide) {
-  const counts = new Map();
-  const lines = raw.split(/\r?\n/);
-  let inSide = false;
+  const entries = [];
+  let section = null;
 
-  for (const line of lines) {
+  for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
-    // Only a whole header counts: "#main", "#extra" and "# Main Deck (40)" end the side deck,
-    // a comment such as "#extra notes" or "#mainly for testing" does not
-    const header = trimmed.startsWith('#') ? readSectionHeader(trimmed) : null;
-    if (/^!side/i.test(trimmed) || SIDE_HEADERS.includes(header)) inSide = true;
-    else if (MAIN_OR_EXTRA_HEADERS.includes(header)) inSide = false;
-    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('!') || (inSide && !includeSide)) {
-      continue;
-    }
-    if (/^\d+$/.test(trimmed)) {
-      const normalized = String(parseInt(trimmed, 10));
-      counts.set(normalized, (counts.get(normalized) || 0) + 1);
-    }
+    section = headingSection(trimmed) ?? section;
+    if (!/^\d+$/.test(trimmed) || (section === 'side' && !includeSide)) continue;
+    appendPasscode(entries, trimmed, section);
   }
 
-  return Array.from(counts.entries()).map(([query, qty]) => ({
-    query,
-    isId: true,
-    qty,
-    artIndex: 0,
-  }));
+  return entries;
 }
 
-const MAIN_OR_EXTRA_HEADERS = ['main', 'main deck', 'maindeck', 'extra', 'extra deck', 'extradeck'];
+const MAIN_HEADERS = ['main', 'main deck', 'maindeck'];
+const EXTRA_HEADERS = ['extra', 'extra deck', 'extradeck'];
 const SIDE_HEADERS = ['side', 'side deck', 'sidedeck'];
+
+// The deck section a header starts, or null: type headers such as "Monsters" or "Fusion" start none
+function sectionOf(header) {
+  if (MAIN_HEADERS.includes(header)) return 'main';
+  if (EXTRA_HEADERS.includes(header)) return 'extra';
+  return SIDE_HEADERS.includes(header) ? 'side' : null;
+}
+
+/**
+ * The section started by a "#main", "## Side Deck (15)" or "!side" line, or null. Only a whole
+ * header counts: "#extra notes" and "!sideways" are comments.
+ */
+function headingSection(line) {
+  if (line.startsWith('#')) return sectionOf(readSectionHeader(line));
+  if (line.startsWith('!')) return sectionOf(readSectionHeader(line.slice(1))) === 'side' ? 'side' : null;
+  return null;
+}
 
 const SECTION_HEADER_KEYWORDS = new Set([
   // Deck sections
-  ...MAIN_OR_EXTRA_HEADERS,
+  ...MAIN_HEADERS,
+  ...EXTRA_HEADERS,
   ...SIDE_HEADERS,
   'deck', 'total', 'cards', 'carte',
   // Monster headers (IT, EN, FR, DE, PT)
@@ -153,30 +202,26 @@ function readSectionHeader(line) {
 function parseFreeText(raw, includeSide) {
   const entries = [];
   const lines = raw.split(/\r?\n/);
-  // Cards under a side deck header, until a main or extra deck header (type headers such as
-  // "Monsters" do not end it)
-  let inSide = false;
+  // The section of the last whole deck header (type headers such as "Monsters" do not end it);
+  // null before the first one
+  let section = null;
 
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     let trimmed = line.trim();
     if (!trimmed) continue;
 
-    // The .ydk side deck header
-    if (/^!side/i.test(trimmed)) {
-      inSide = true;
+    // The .ydk side deck header, and other "!" lines, which are not cards
+    if (trimmed.startsWith('!')) {
+      section = headingSection(trimmed) ?? section;
       continue;
     }
     // Read headers before skipping "#" comments: "## Side Deck" and "#side" are headers
     const header = readSectionHeader(trimmed);
     if (header !== null) {
-      if (SIDE_HEADERS.includes(header)) inSide = true;
-      else if (MAIN_OR_EXTRA_HEADERS.includes(header)) inSide = false;
+      section = sectionOf(header) ?? section;
       continue;
     }
-    if (trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('!')) {
-      continue;
-    }
-    if (inSide && !includeSide) {
+    if (trimmed.startsWith('#') || trimmed.startsWith('//')) {
       continue;
     }
 
@@ -194,27 +239,52 @@ function parseFreeText(raw, includeSide) {
     // Optional leading quantity: "3 ", "3x ", "x3 "
     const qtyMatch = trimmed.match(/^(\d+)\s*[xX×]?\s+(.+)$/);
     if (qtyMatch) {
-      qty = Math.max(1, parseInt(qtyMatch[1], 10));
+      qty = readQuantity(qtyMatch[1], index + 1);
       trimmed = qtyMatch[2].trim();
     }
 
-    if (!trimmed) continue;
+    // A side card left out is read all the same, so a count that is too large fails either way
+    if (!trimmed || (section === 'side' && !includeSide)) continue;
 
     const isId = /^\d{4,10}$/.test(trimmed);
-    const query = isId ? String(parseInt(trimmed, 10)) : trimmed;
-
-    entries.push({ query, isId, qty, artIndex, explicitArt: Boolean(artMatch) });
+    entries.push({
+      query: isId ? passcodeKey(trimmed) : trimmed,
+      isId,
+      raw: isId ? trimmed : null,
+      raws: null,
+      section,
+      qty,
+      artIndex,
+      explicitArt: Boolean(artMatch),
+    });
   }
 
   return entries;
 }
 
+// The count written before a card, at least 1. A count past the safe integers is refused rather
+// than rounded; how many copies a deck can hold is the deck's to check.
+function readQuantity(digits, line) {
+  const qty = Math.max(1, Number(digits));
+  if (!Number.isSafeInteger(qty)) {
+    throw new DeckInputError('quantity', `Count too large: ${digits}`, line);
+  }
+  return qty;
+}
+
 /**
  * Auto-detects format (ydke://, .ydk, or free text) and returns normalized entries.
  * @param {string} rawText
- * @param {{ includeSide?: boolean }} [options] includeSide: false leaves out the side deck
- * @returns {{ query: string, isId: boolean, qty: number, artIndex: number, explicitArt?: boolean }[]}
- *   explicitArt: the line ended in "[N]", an artwork chosen in the decklist
+ * @param {{ includeSide?: boolean }} [options] includeSide: false leaves out the cards listed under
+ *   the side deck
+ * @returns {{ query: string, isId: boolean, raw: string|null, raws: string[]|null,
+ *   section: 'main'|'extra'|'side'|null, qty: number, artIndex: number, explicitArt: boolean }[]}
+ *   in the order listed. query: the card's name, or its passcode without leading zeros. raw: that
+ *   passcode as written, null for a name. raws: when the copies of a numeric list's entry were
+ *   written with different digits, each copy's own (raws.length === qty), else null. section: null
+ *   before the first deck header. explicitArt: the line ended in "[N]", an artwork chosen in the
+ *   decklist. A numeric list joins only neighbouring rows of one passcode in one section.
+ * @throws {DeckInputError} for a broken ydke:// link or a count too large to hold
  */
 export function parseDeckInput(rawText, { includeSide = true } = {}) {
   if (!rawText || !rawText.trim()) return [];
@@ -226,17 +296,19 @@ export function parseDeckInput(rawText, { includeSide = true } = {}) {
 
   // Detect .ydk format: has #main / #extra / !side / #created by and only numbers otherwise, or all
   // non-comment lines are pure numeric passcodes. A list with any other line under such headers
-  // (card names, quantities) is read as text, where the same headers mark the side deck.
+  // (card names, quantities) is read as text, where the same headers mark the sections.
   const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const hasYdkHeader = lines.some((l) => /^#(main|extra|created)/i.test(l) || /^!side/i.test(l));
+  const hasYdkHeader = lines.some(
+    (l) => /^#(main|extra|created)/i.test(l) || (l.startsWith('!') && headingSection(l) === 'side')
+  );
   const nonCommentLines = lines.filter((l) => !l.startsWith('#') && !l.startsWith('!'));
   const allNumeric = nonCommentLines.length > 0 && nonCommentLines.every((l) => /^\d{4,10}$/.test(l));
   const onlyNumbers = nonCommentLines.every((l) => /^\d+$/.test(l));
 
+  // Both read the text as given, so a reported line number is the user's own
   if ((hasYdkHeader && onlyNumbers) || (allNumeric && nonCommentLines.length >= 2)) {
-    return parseYdk(trimmed, includeSide);
+    return parseYdk(rawText, includeSide);
   }
 
-  return parseFreeText(trimmed, includeSide);
+  return parseFreeText(rawText, includeSide);
 }
-

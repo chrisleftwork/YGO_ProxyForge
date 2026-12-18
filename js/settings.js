@@ -5,9 +5,14 @@
  */
 
 const STORAGE_KEY = 'gprx_settings';
-// The Lo-Fi / Hi-Fi switch (on = Hi-Fi). It stays hidden until the whole lossless pack is found,
-// and while it is hidden it holds the saved choice (see switchShown)
+// The Lo-Fi / Hi-Fi switch (on = Hi-Fi). Its checked state is the current selection whether or not
+// it is shown and whatever any pack check says: only a saved true starts in Hi-Fi (C04 v1)
 const ASSET_SWITCH = 'asset-mode-switch';
+
+/** The asset mode a set of settings selects (see readSettings): 'lossless' only for a true switch. */
+export function assetModeOf(values) {
+  return values?.[ASSET_SWITCH] === true ? 'lossless' : 'standard';
+}
 
 // The setting controls, by element id or radio group name, in the order they are applied: the
 // bleed before the card gap, which its handler resets, and the crop marks before the registration
@@ -17,6 +22,7 @@ const CONTROLS = [
   'include-side-toggle',
   'replace-list-toggle',
   'art-pref',
+  'deck-destination',
   'edison-errata-toggle',
   'magic-wording-toggle',
   'show-normal-toggle',
@@ -60,21 +66,6 @@ export function nextSettingsOrder() {
   return lastOrder;
 }
 
-/**
- * Whether the Lo-Fi / Hi-Fi switch can be used: shown, so the pack was found. While it is hidden
- * (no pack yet, or none this time, or Hi-Fi dropped after a failure) its value is the saved choice,
- * or the default with no saved copy: saving the other settings keeps a remembered Hi-Fi, resets
- * change only what is remembered, and the hidden switch never shows a reset button.
- */
-function switchShown() {
-  const el = document.getElementById(ASSET_SWITCH);
-  return !!el && !el.closest('[hidden]');
-}
-
-function heldSwitch() {
-  return saved ? saved[ASSET_SWITCH] : defaults?.[ASSET_SWITCH] ?? false;
-}
-
 function radios(name) {
   return [...document.querySelectorAll(`input[name="${name}"]`)];
 }
@@ -83,7 +74,6 @@ function radios(name) {
  * A control's value, or with initial set the value its markup gives it (the default).
  */
 function valueOf(key, initial) {
-  if (key === ASSET_SWITCH && !initial && !switchShown()) return heldSwitch();
   const el = document.getElementById(key);
   if (!el) {
     return radios(key).find((radio) => (initial ? radio.defaultChecked : radio.checked))?.value;
@@ -115,8 +105,6 @@ export function readSettings() {
  */
 function applySettings(values) {
   for (const key of CONTROLS) {
-    // A hidden switch has nothing to change: it holds the saved choice (see switchShown)
-    if (key === ASSET_SWITCH && !switchShown()) continue;
     const value = values[key];
     const el = document.getElementById(key);
     let target = el;
@@ -149,8 +137,7 @@ function sameValues(a, b) {
 
 /**
  * Shows Reset to saved while the settings differ from the saved copy, and Reset to defaults while
- * they differ from the defaults or a saved copy exists. The app runs it when the Lo-Fi / Hi-Fi
- * switch is shown or hidden (see switchShown).
+ * they differ from the defaults or a saved copy exists.
  */
 export function syncResetButtons() {
   if (!defaults) return;
@@ -188,6 +175,7 @@ export function saveSettings(values, order = nextSettingsOrder()) {
   }
   syncResetButtons();
   onSave(ok);
+  return ok;
 }
 
 /**
@@ -207,13 +195,12 @@ export function initSettings(onSaveResult) {
   } catch {
     // Storage blocked or a broken saved copy: the defaults
   }
-  if (stored && typeof stored === 'object') {
-    const values = { ...defaults, ...stored };
+  if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+    // Only a saved true selects Hi-Fi: false, a missing value (a copy saved before the switch
+    // existed) or anything else is Lo-Fi, the default
+    const values = { ...defaults, ...stored, [ASSET_SWITCH]: stored[ASSET_SWITCH] === true };
     applySettings(values);
-    // The switch is hidden at startup: the saved choice is held until the pack is found (a copy
-    // saved before the switch existed has none, so Lo-Fi)
-    const wanted = typeof values[ASSET_SWITCH] === 'boolean' ? values[ASSET_SWITCH] : defaults[ASSET_SWITCH];
-    saved = { ...readSettings(), [ASSET_SWITCH]: wanted };
+    saved = readSettings();
   }
 
   buttons.save.addEventListener('click', () => saveSettings(readSettings()));
@@ -232,9 +219,10 @@ export function initSettings(onSaveResult) {
   const sidebar = document.querySelector('.sidebar');
   sidebar.addEventListener('input', syncResetButtons);
   sidebar.addEventListener('change', syncResetButtons);
-  // The switch is in the toolbar, outside the sidebar
+  // The switch is in the toolbar and the Main/Side destination in the header, outside the sidebar
   const assetSwitch = document.getElementById(ASSET_SWITCH);
   assetSwitch?.addEventListener('input', syncResetButtons);
   assetSwitch?.addEventListener('change', syncResetButtons);
+  for (const radio of radios('deck-destination')) radio.addEventListener('change', syncResetButtons);
   syncResetButtons();
 }

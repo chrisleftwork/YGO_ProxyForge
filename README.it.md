@@ -87,31 +87,46 @@ La Web App su GitHub Pages elabora i PDF interamente nel browser: per mazzi molt
 Per stampare interi mazzi o più liste in **pochi secondi**, scarica la **versione locale con backend Python (Pillow + ReportLab)** dalla pagina **[Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)**:
 
 ### 1️⃣ Pacchetto pronto (Windows / macOS — consigliato, senza installare Python)
-1. Vai nella sezione **[Releases su GitHub](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)** e scarica `YGO-ProxyForge-Windows.zip` (oppure `YGO-ProxyForge-macOS.zip`).
-2. Estrai tutto lo `.zip` in una cartella.
-3. Fai doppio clic su **`YGO-ProxyForge.exe`**: il browser si aprirà automaticamente su `http://127.0.0.1:8000` (non chiudere la finestra nera finché usi l'app).
+
+**Windows (x64)**
+1. Vai nella sezione **[Releases su GitHub](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)** e scarica `YGO-ProxyForge-Windows.zip`.
+2. Estrai lo `.zip` in una cartella. Il percorso può contenere spazi.
+3. Fai doppio clic su **`YGO-ProxyForge.exe`**: il browser si aprirà automaticamente su `http://127.0.0.1:8000`. Non chiudere la finestra della console finché usi l'app.
+
+**macOS (Apple silicon; Mac Intel: usa Portable)**
+1. Scarica `YGO-ProxyForge-macOS.zip` ed estrailo.
+2. Nel Terminale vai nella cartella estratta ed esegui `./YGO-ProxyForge`. Il browser si apre all'indirizzo mostrato nella finestra del Terminale, che va lasciata aperta mentre usi l'app. [VERIFY-B08b: doppio clic ed eventuale approvazione al primo avvio su macOS]
 
 ### 2️⃣ Pacchetto Portable / Linux / da sorgente (con Python 3.10+)
-Scarica `YGO-ProxyForge-Portable.zip` dalle Releases (o clona il repository) ed esegui:
+Scarica `YGO-ProxyForge-Portable.zip` dalle Releases (o clona il repository), estrailo (si apre nella cartella `YGO-ProxyForge-Portable`) ed esegui dall'interno di quella cartella:
 - **Windows:** doppio clic su **`Start-Local-Windows.bat`**
-- **macOS / Linux:**
-```bash
-chmod +x start-local.sh
-./start-local.sh
-```
-*(Al primo avvio crea automaticamente `.venv`, installa le dipendenze e apre il browser).*
+- **macOS / Linux:** dalla cartella esegui `./start-local.sh`. Se lo script non è eseguibile, esegui prima `chmod +x start-local.sh`.
 
-### 🖼️ Facoltativo: immagini senza perdita per Hi-Fi
+*(Al primo avvio crea `.venv` e installa i pacchetti Python. Questo passaggio richiede internet; gli avvii successivi partono senza. Su macOS e Linux, se `uv` è installato, `start-local.sh` crea `.venv` con Python 3.12 tramite uv, che al primo avvio può scaricare quel Python; altrimenti usa il `python3` di sistema (3.10 o successivo). `Start-Local-Windows.bat` usa `py -3` o `python` dal PATH e non usa uv. [VERIFY-B08b: fabbisogno di rete e prova con Python 3.10])*
 
-L'app locale può usare anche cornici, attributi, icone e il retro «YGO Originale» senza perdita di qualità. Si scaricano a parte, con `YGO-ProxyForge-Masters.zip` (circa 125 MB), presente solo in alcune [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest). L'app non lo scarica mai da sola.
+### 🖼️ Immagini Hi-Fi senza perdita (facoltative)
 
-1. Estrai lo ZIP in una cartella nuova e vuota.
-2. Copia le quattro cartelle contenute nella sua cartella `assets` (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) nella cartella `assets` già presente nell'app. Non sostituire la cartella `assets`.
-   - Portable o sorgente: `assets` è accanto a `index.html`.
-   - Pacchetto Windows o macOS: `assets` è accanto a `index.html`, dentro `_internal`.
-3. Chiudi l'app, riavviala e ricarica la pagina.
+La scelta Hi-Fi usa cornici, attributi, icone e il retro «YGO Originale» senza perdita di qualità: 370 file aggiuntivi, 140,8 MB di dati logici prima della compressione degli archivi. Sono inclusi negli scaricabili predefiniti Windows, macOS e Portable. Lo-Fi resta la scelta iniziale. [VERIFY-B08b: confermare i contenuti dei pacchetti e le dimensioni degli archivi]
 
-Accanto al menu Tema compare allora l'interruttore **Lo-Fi / Hi-Fi**. Compare solo se ci sono tutti i file. Se hai clonato il repository, li hai già. Anche la [Web App su GitHub Pages](https://chrisleftwork.github.io/YGO_ProxyForge/) ha già tutti i file, quindi lì l'interruttore compare da solo dopo un breve controllo.
+- L'interruttore **Lo-Fi / Hi-Fi** (accanto al menu Tema) è sempre visibile. Ogni nuova pagina parte in **Lo-Fi**. Il cambio ridisegna le carte, l'anteprima dell'editor, l'anteprima di stampa e i PDF senza ricaricare il mazzo.
+- **Salva impostazioni** conserva la scelta per la visita successiva, sullo stesso indirizzo. **Torna alle impostazioni salvate** torna a quella scelta; **Ripristina le impostazioni predefinite** torna a Lo-Fi.
+- Se manca un file Hi-Fi (per esempio in una versione `-NoHiFi` o dopo una copia danneggiata), la carta interessata mostra Lo-Fi per quella parte, con un avviso e il pulsante **Riprova** accanto alla carta. Il resto della carta e del mazzo resta in Hi-Fi.
+- Se per l'esportazione PDF manca un file Hi-Fi necessario, l'esportazione si ferma. Puoi scegliere **Riprova**, **Esporta tutto in Lo-Fi** o **Annulla**. Dopo due tentativi falliti o dopo 30 secondi, a seconda di quale arriva prima, il pannello può proporre **Esporta qualità mista**: Hi-Fi ovunque tranne che per le immagini elencate, che usano Lo-Fi. Le immagini elencate vengono mostrate per prime, e non si esporta nulla finché non scegli **Esporta con queste immagini Lo-Fi** (oppure **Non ora**). Fino ad allora continua a riprovare. In una versione `-NoHiFi` non resta nessun file Hi-Fi da mescolare: il pannello offre **Esporta tutto in Lo-Fi** ma non quella mista. Un PDF non stampa mai una cornice mancante. [VERIFY-B08b: etichette dei pulsanti rispetto ai testi dell'interfaccia]
+
+**Versioni e file Hi-Fi**
+- **Versione predefinita** (Windows, macOS, Portable): include i file Hi-Fi. Nessuna azione.
+- **Versione `-NoHiFi`**: esclude i file Hi-Fi ed è più leggera. Si ottiene con l'opzione manuale `omit_hifi` della build (in locale con `--omit-hifi`).
+- **Web app e repository clonato**: i file ci sono già.
+- Per aggiungere i file a una versione `-NoHiFi`, scarica `YGO-ProxyForge-Masters.zip` dalla **stessa release**, se la release lo offre:
+  1. Estrai lo ZIP in una cartella nuova e vuota.
+  2. Copia le quattro cartelle contenute nella sua cartella `assets` (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) nella cartella `assets` già presente nell'app. Non sostituire la cartella `assets`.
+     - Portable o sorgente: `assets` è accanto a `index.html`.
+     - Pacchetto Windows o macOS: `assets` è accanto a `index.html`, dentro `_internal`.
+  3. Chiudi l'app, riavviala e ricarica la pagina.
+
+**Indirizzo e impostazioni salvate:** le impostazioni salvate valgono separatamente per ogni indirizzo. L'app usa `127.0.0.1` sulla porta indicata nella console. Se la porta 8000 è occupata, usa 8001, 8080 o un'altra porta libera: le impostazioni salvate su una porta non compaiono su un'altra, quindi salvale di nuovo.
+
+**Uso offline:** una volta avviata l'app locale, ripristinare un progetto salvato, modificarlo ed esportare PDF non richiede internet. Cercare carte e caricare artwork da YGOPRODeck, sincronizzare il catalogo e scaricare artwork da DeviantArt o Imgur richiedono internet. [VERIFY-B08b: prova offline a freddo con host remoti bloccati]
 
 ---
 
@@ -131,10 +146,22 @@ Stampa il PDF con la tua stampante, poi taglia le carte con un plotter Siser in 
 
 ---
 
+## 🧪 Controllo UI mirato (U1–U5)
+
+Dal root di un checkout del codice sorgente, esegui il controllo approvato di interfaccia e accessibilità con Node.js 22 o successivo:
+
+```sh
+node --test tests/lossless/js_app_ui.test.mjs
+```
+
+I controlli del dizionario vengono eseguiti anche senza browser. I controlli nel browser vengono saltati se Chrome o Chromium non sono disponibili; uno skip è incompleto, non un risultato positivo. [VERIFY-B08b: registrare il risultato del controllo mirato]
+
+---
+
 ## ⚖️ Note Legali e Fair Use
 
 - **Progetto Fan-Made non ufficiale:** **YGO Edison Proxy Forge** è uno strumento open-source indipendente e gratuito creato unicamente per **playtesting amichevole, cube e prototipazione mazzi**. Non è affiliato, approvato o sponsorizzato da Konami Digital Entertainment, Konami Group Corporation, Studio Dice, Shueisha o Kazuki Takahashi.
-- **Marchi e Dati Carte:** *Yu-Gi-Oh!* e tutti i relativi nomi, meccaniche e artwork appartengono ai rispettivi titolari dei diritti. I dati e le immagini delle carte vengono caricati dinamicamente dall'API pubblica [YGOPRODeck](https://ygoprodeck.com/api-guide/). L'app e i suoi download includono due piccole tabelle ricavate dal testo delle carte: `token_stats.json` (Attributo, Livello, ATK e DEF di 102 Segna-Mostri, letti dal testo delle carte di YGOPRODeck da `tools/gen_token_stats.py`) e `edison_errata.json` (il testo inglese pre-errata di 90 carte).
+- **Marchi e Dati Carte:** *Yu-Gi-Oh!* e tutti i relativi nomi, meccaniche e artwork appartengono ai rispettivi titolari dei diritti. I dati e le immagini delle carte vengono caricati dinamicamente dall'API pubblica [YGOPRODeck](https://ygoprodeck.com/api-guide/). L'app e i suoi download includono due piccole tabelle ricavate dal testo delle carte: `token_stats.json` (Attributo, Livello, ATK e DEF di 102 Segna-Mostri, letti dal testo delle carte di YGOPRODeck da `tools/gen_token_stats.py`) e `edison_errata.json` (il testo inglese pre-errata di 90 carte). Includono anche i dati di riferimento compatti e la tabella di errata GOAT. [VERIFY-B08b: elenco finale dei file dati inclusi, con fonti e licenze]
 - **Crediti dei dorsi:** le immagini ufficiali dei dorsi TCG, OCG e coreano provengono da [Yugipedia](https://yugipedia.com). I dorsi Master Duel, geroglifici e anime provengono dal progetto [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy).
 - **Uso non commerciale e divieto nei tornei:** le stampe generate riportano il watermark `PROXY - NOT FOR TOURNAMENT USE` e il codice set custom `GPRX`. Non vendere, scambiare o utilizzare mai proxy in tornei ufficiali sanzionati.
 - **Licenza Codice:** il codice sorgente originale è rilasciato sotto [Licenza MIT](./LICENSE). Asset, template e font di terze parti restano soggetti ai diritti dei rispettivi proprietari; per qualsiasi segnalazione, apri una issue su GitHub e verrà gestita tempestivamente.

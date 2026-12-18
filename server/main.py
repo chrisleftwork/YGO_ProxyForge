@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import logging
 from datetime import date
 from typing import Any
 
@@ -9,9 +10,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from .config import CLIENT_DIR, AssetModeError, LosslessAssetsUnavailableError, lossless_assets_available
-from .pdf_builder import build_deck_pdf
-from .renderer import checked_asset_mode, measure_card_text, render_card_image
+from . import assets
+from .config import CLIENT_DIR, AssetModeError, AssetPlanError, lossless_assets_available, normalize_asset_mode
+from .pdf_builder import Job, PdfRequestError, build_deck_pdf, parse_job
+from .renderer import (
+    CompositionModelError,
+    composition_sources,
+    measure_card_text,
+    prepare_source,
+    render_card_image,
+    validate_composition_model,
+)
+
+LOG = logging.getLogger("proxyforge")
 
 app = FastAPI(title="YGO ProxyForge Local", version="0.1.0")
 
@@ -30,18 +41,24 @@ def health() -> dict[str, Any]:
     an older server lacks, so that a server started before an update is told apart.
 
     losslessAssets says whether the whole optional lossless pack is installed under ASSETS_DIR,
-    checked anew on every call; a server without it offers the standard images only."""
+    checked anew on every call. It only informs: a request needs the files it draws and no others.
+    capabilities names the model features this server draws, beyond those of API 2."""
     return {
         "status": "ok",
         "engine": "python-pillow-reportlab",
-        "api": 2,
+        "api": 3,
         "losslessAssets": lossless_assets_available(),
+        "capabilities": {},
     }
 
 
-def _lossless_unavailable(exc: LosslessAssetsUnavailableError) -> HTTPException:
-    """409 for a lossless request that cannot use the whole pack: no image or PDF is sent."""
-    return HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)})
+def _asset_conflict(exc: AssetPlanError, job: Job | None = None) -> HTTPException:
+    """409 for images that cannot be used as asked: no image or PDF is sent. A job also gets its
+    identity and what failed, on which copies."""
+    detail: dict[str, Any] = {"code": exc.code, "message": exc.message}
+    if job:
+        detail.update(jobId=job.job_id, attempt=job.attempt, issues=exc.issues)
+    return HTTPException(status_code=409, detail=detail)
 
 
 @app.post("/api/render-card")
@@ -51,12 +68,15 @@ def api_render_card(payload: dict[str, Any]) -> Response:
         raise HTTPException(status_code=400, detail="Missing 'model' object.")
     watermark = payload.get("watermark") or {}
     try:
-        asset_mode = checked_asset_mode(payload.get("assetMode"))
-        img = render_card_image(model, watermark, asset_mode)
-    except AssetModeError as exc:
+        asset_mode = normalize_asset_mode(payload.get("assetMode"))
+        validate_composition_model(model)
+        needed = assets.requirements([(composition_sources(model, watermark), [])], "none")
+        images = assets.resolve_plan(needed, asset_mode, prepare_source)
+        img = render_card_image(model, watermark, asset_mode, load=images.__getitem__)
+    except (AssetModeError, CompositionModelError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except LosslessAssetsUnavailableError as exc:
-        raise _lossless_unavailable(exc) from exc
+    except AssetPlanError as exc:
+        raise _asset_conflict(exc) from exc
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return Response(content=buf.getvalue(), media_type="image/png")
@@ -74,21 +94,28 @@ def api_measure_text(payload: dict[str, Any]) -> dict[str, Any]:
 
 @app.post("/api/export-pdf")
 def api_export_pdf(payload: dict[str, Any]) -> Response:
+    job: Job | None = None
     try:
+        job = parse_job(payload)
         pdf_bytes = build_deck_pdf(payload)
-    except LosslessAssetsUnavailableError as exc:
-        raise _lossless_unavailable(exc) from exc
-    except ValueError as exc:
+    except AssetPlanError as exc:
+        raise _asset_conflict(exc, job) from exc
+    except (PdfRequestError, AssetModeError, CompositionModelError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        # Raised by a library for a value it cannot use: its words stay in this log
+        LOG.warning("PDF request rejected", exc_info=exc)
+        raise HTTPException(status_code=400, detail="The PDF request has a value that cannot be used.") from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"PDF generation failed: {exc}") from exc
+        LOG.error("PDF generation failed", exc_info=exc)
+        detail = "PDF generation failed. The server window has the details."
+        raise HTTPException(status_code=500, detail=detail) from exc
 
     filename = f"ygo-edison-proxies-{date.today().isoformat()}.pdf"
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if job:
+        headers.update({"X-PF-Job": job.job_id, "X-PF-Attempt": str(job.attempt), "X-PF-Policy": job.policy})
+    return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
 
 
 if CLIENT_DIR.exists():

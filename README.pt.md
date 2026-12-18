@@ -76,23 +76,53 @@ O gerador é construído em torno do **formato Edison** (porque é o formato que
 
 ## 🛠️ Versão Local Rápida (Recomendada para > 54 cartas)
 
-Para decks grandes (**mais de 54 cartas**), a geração de PDF no navegador pode levar vários minutos. Baixe a **versão local com backend em Python** na seção **[Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)** (`YGO-ProxyForge-Windows.zip`, `YGO-ProxyForge-macOS.zip` ou `YGO-ProxyForge-Portable.zip`), extraia o arquivo e execute **`YGO-ProxyForge.exe`** (ou `./start-local.sh` / `Start-Local-Windows.bat`).
+Para decks grandes (**mais de 54 cartas**), a geração de PDF no navegador pode levar vários minutos. Baixe a **versão local com backend em Python** na seção **[Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)**.
 
-### 🖼️ Opcional: imagens sem perdas para o Hi-Fi
+**Windows (x64):** baixe `YGO-ProxyForge-Windows.zip`, extraia em uma pasta (o caminho pode ter espaços) e clique duas vezes em **`YGO-ProxyForge.exe`**. O navegador abre `http://127.0.0.1:8000`; mantenha a janela do console aberta.
 
-O app local também pode usar molduras, atributos, ícones e o verso “YGO Original” sem perdas. Eles vêm em um download separado, `YGO-ProxyForge-Masters.zip` (cerca de 125 MB), incluído apenas em algumas [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest). O app nunca o baixa por conta própria.
+**macOS (Apple silicon; Mac Intel: use o Portable):** baixe `YGO-ProxyForge-macOS.zip` e extraia. No Terminal, dentro da pasta extraída, execute `./YGO-ProxyForge`. O navegador abre o endereço mostrado no Terminal; mantenha a janela aberta. [VERIFY-B08b: clique duplo e possível aprovação no primeiro início no macOS]
 
-1. Extraia o ZIP em uma pasta nova e vazia.
-2. Copie as quatro pastas que estão na pasta `assets` dele (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) para a pasta `assets` que já existe no app. Não substitua a pasta `assets`.
-   - Portable ou código-fonte: `assets` fica ao lado de `index.html`.
-   - Pacote Windows ou macOS: `assets` fica ao lado de `index.html`, dentro de `_internal`.
-3. Feche o app, abra-o novamente e recarregue a página.
+**Portable / Linux / código-fonte (Python 3.10+):** baixe `YGO-ProxyForge-Portable.zip` (ou clone o repositório), extraia (abre-se a pasta `YGO-ProxyForge-Portable`) e execute, de dentro dela, **`Start-Local-Windows.bat`** (Windows) ou `./start-local.sh` (macOS / Linux). No primeiro início, a instalação dos pacotes Python precisa de internet; os próximos inícios não. No macOS e Linux, se o `uv` estiver instalado, o `start-local.sh` cria o `.venv` com Python 3.12 pelo uv, que pode baixar esse Python no primeiro início; caso contrário usa o `python3` do sistema (3.10 ou mais novo). O `Start-Local-Windows.bat` usa `py -3` ou `python` do PATH e não usa uv. [VERIFY-B08b: necessidade de rede e teste com Python 3.10]
 
-Uma chave **Lo-Fi / Hi-Fi** aparece então ao lado do menu Tema. Ela só aparece quando todos os arquivos estão presentes. Se você clonou o repositório, já tem os arquivos. A [Web App no GitHub Pages](https://chrisleftwork.github.io/YGO_ProxyForge/) já tem todos os arquivos, então a chave aparece lá sozinha depois de uma breve verificação.
+### 🖼️ Imagens Hi-Fi sem perdas (opcional)
+
+O Hi-Fi usa molduras, atributos, ícones e o verso “YGO Original” sem perda de qualidade: 370 arquivos adicionais, 140,8 MB de dados lógicos antes da compressão dos arquivos compactados. Eles vêm nos downloads padrão Windows, macOS e Portable. O Lo-Fi é a escolha inicial. [VERIFY-B08b: confirmar o conteúdo dos pacotes e o tamanho dos arquivos compactados]
+
+- A chave **Lo-Fi / Hi-Fi** (ao lado do menu Tema) fica sempre visível. Cada página nova começa em **Lo-Fi**. Trocar redesenha as cartas, a prévia do editor, a prévia de impressão e os PDFs sem recarregar o seu deck.
+- **Salvar configurações** guarda a sua escolha para a próxima visita, no mesmo endereço. **Voltar às configurações salvas** retorna a essa escolha; **Restaurar as configurações padrão** volta ao Lo-Fi.
+- Se faltar um arquivo Hi-Fi (por exemplo numa versão `-NoHiFi` ou depois de uma cópia danificada), a carta afetada mostra Lo-Fi nessa parte, com um aviso e um botão **Tentar novamente** ao lado da carta. O resto da carta e do deck continua em Hi-Fi.
+- Se faltar um arquivo Hi-Fi necessário na exportação de PDF, a exportação pausa. Você pode escolher **Tentar novamente**, **Exportar tudo em Lo-Fi** ou **Cancelar**. Depois de duas tentativas falhas, ou 30 segundos, o que vier primeiro, o painel pode oferecer **Exportar qualidade mista**: Hi-Fi em tudo, exceto nas imagens listadas, que usam Lo-Fi. As imagens listadas aparecem primeiro, e nada é exportado até você escolher **Exportar com estas imagens Lo-Fi** (ou **Agora não**). Até lá, continua tentando. Numa versão `-NoHiFi` não sobra nenhum arquivo Hi-Fi para misturar: o painel oferece **Exportar tudo em Lo-Fi**, mas não a opção mista. Um PDF nunca imprime uma moldura faltando. [VERIFY-B08b: rótulos dos botões em relação à interface]
+
+**Versões e arquivos Hi-Fi**
+- **Versão padrão** (Windows, macOS, Portable): inclui os arquivos Hi-Fi. Nada a fazer.
+- **Versão `-NoHiFi`**: sem os arquivos Hi-Fi, mais leve. Gerada pela opção manual `omit_hifi` (ou `--omit-hifi` localmente).
+- **App online e repositório clonado**: os arquivos já estão lá.
+- Para acrescentar os arquivos a uma versão `-NoHiFi`, baixe `YGO-ProxyForge-Masters.zip` da **mesma release**, se ela oferecer:
+  1. Extraia o ZIP em uma pasta nova e vazia.
+  2. Copie as quatro pastas que estão na pasta `assets` dele (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) para a pasta `assets` que já existe no app. Não substitua a pasta `assets`.
+     - Portable ou código-fonte: `assets` fica ao lado de `index.html`.
+     - Pacote Windows ou macOS: `assets` fica ao lado de `index.html`, dentro de `_internal`.
+  3. Feche o app, abra-o novamente e recarregue a página.
+
+**Endereço e configurações salvas:** as configurações salvas valem separadamente para cada endereço. O app roda em `127.0.0.1` na porta mostrada no console. Se a porta 8000 estiver ocupada, ele usa 8001, 8080 ou outra porta livre; configurações salvas numa porta não aparecem em outra, então salve-as de novo.
+
+**Offline:** com o app local em execução, restaurar um projeto salvo, editá-lo e exportar PDFs não precisam de internet. Buscar cartas e carregar artes do YGOPRODeck, sincronizar o catálogo e baixar artes do DeviantArt ou Imgur precisam de internet. [VERIFY-B08b: teste offline a frio com hosts remotos bloqueados]
+
+---
+
+## 🧪 Verificação direcionada da interface (U1–U5)
+
+Na raiz de um checkout do código-fonte, execute a verificação aprovada da interface e acessibilidade com Node.js 22 ou superior:
+
+```sh
+node --test tests/lossless/js_app_ui.test.mjs
+```
+
+As verificações do dicionário são executadas sem navegador. As verificações no navegador são ignoradas se Chrome ou Chromium não estiver disponível; uma etapa ignorada continua incompleta, não é aprovação. [VERIFY-B08b: registrar o resultado da verificação direcionada]
 
 ---
 
 ## ⚖️ Aviso Legal & Fair Use
 
-Projeto de fã não oficial destinado exclusivamente a **playtest casual** (`PROXY - NOT FOR TOURNAMENT USE`). Sem afiliação com Konami Digital Entertainment, Studio Dice, Shueisha ou Kazuki Takahashi. Dados e artes obtidos dinamicamente da [API pública YGOPRODeck](https://ygoprodeck.com/api-guide/). O app e seus downloads incluem duas pequenas tabelas tiradas do texto das cartas: `token_stats.json` (Atributo, Nível, ATK e DEF de 102 Fichas, lidos do texto das cartas do YGOPRODeck por `tools/gen_token_stats.py`) e `edison_errata.json` (o texto em inglês de antes da errata de 90 cartas). Os versos oficiais TCG, OCG e coreano vêm da [Yugipedia](https://yugipedia.com); os versos Master Duel, hieróglifos e anime vêm do projeto [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy). Código-fonte original sob a [Licença MIT](./LICENSE).
+Projeto de fã não oficial destinado exclusivamente a **playtest casual** (`PROXY - NOT FOR TOURNAMENT USE`). Sem afiliação com Konami Digital Entertainment, Studio Dice, Shueisha ou Kazuki Takahashi. Dados e artes obtidos dinamicamente da [API pública YGOPRODeck](https://ygoprodeck.com/api-guide/). O app e seus downloads incluem duas pequenas tabelas tiradas do texto das cartas: `token_stats.json` (Atributo, Nível, ATK e DEF de 102 Fichas, lidos do texto das cartas do YGOPRODeck por `tools/gen_token_stats.py`) e `edison_errata.json` (o texto em inglês de antes da errata de 90 cartas). Também incluem os dados de referência compactos e a tabela de errata GOAT. [VERIFY-B08b: lista final dos arquivos de dados incluídos, com fontes e licenças] Os versos oficiais TCG, OCG e coreano vêm da [Yugipedia](https://yugipedia.com); os versos Master Duel, hieróglifos e anime vêm do projeto [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy). Código-fonte original sob a [Licença MIT](./LICENSE).
 

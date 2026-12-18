@@ -1,0 +1,790 @@
+/**
+ * Artwork intake (P07, C07 v1 revision 2): a picture's original bytes from a file, a DeviantArt or
+ * Imgur link, the selected catalog artwork or a generated blank, checked by the rules a project is
+ * saved and opened with (js/project/attachments.js), and held for as long as a draft, a card, a
+ * preview or a PDF uses them.
+ *
+ * A picture is only ever decoded from bytes this page holds (a File or a readable response), never
+ * from a remote image element, so none of them can taint a canvas. No address, file name or token of
+ * a source is kept in a result or an error, and nothing here writes to the console or to storage.
+ *
+ * Nothing starts by itself: a capture runs when its function is called, once, and a link is fetched
+ * only from the hosts named below, without the user's credentials, referrer or cache.
+ */
+
+import { LIMITS, ProjectError } from './project/archive.js';
+import { defaultDecode, describe } from './project/attachments.js';
+import { ORIGINS } from './art_placement.js';
+
+/** The C07 origins of a foreground or background (js/art_placement.js has the one list). Catalog and generated bases have none (null). */
+export const ART_ORIGINS = ORIGINS;
+
+/** What a file input offers: the types a project keeps. */
+export const ART_ACCEPT = 'image/png,image/jpeg,image/webp';
+
+/** One link attempt, its page lookup and its picture together. */
+export const ATTEMPT_TIMEOUT_MS = 15000;
+
+const METADATA_MAX_BYTES = 256 * 1024;
+
+// ---------------------------------------------------------------------------------------------
+// Errors
+
+/**
+ * Every reason an attempt can end without a picture, by the kind D13 tells apart. The editor gives
+ * each (kind, reason) its own localized words and a recovery; nothing else is ever shown.
+ *   unavailable  it could not be fetched or read. `unknown` is "retrieval failed, cause unknown",
+ *                for what a browser reports without a cause (a refused cross-origin read included).
+ *   restricted   the provider said no, with evidence: refused (401/403/451), rate (429), login (a
+ *                redirect to a sign-in), api-key (the provider needs a registration this build has not)
+ *   unusable     what was given cannot be artwork: link, site, page (a link this build cannot read),
+ *                redirect (left the provider's hosts), multiple (a post of several pictures), no-image,
+ *                substitute (decoded dimensions differ from the provider's stated work),
+ *                (the provider's answer names no readable picture), not-media (HTML, text, anything
+ *                that is no picture), type (a picture type a project does not keep), animated,
+ *                orientation (EXIF that decoders read differently), damaged (cut off, corrupt or too
+ *                odd to decode), too-large and too-many-pixels (over the shared budgets), empty,
+ *                insecure (no secure context to hash the bytes in)
+ *   cancelled    the caller gave up
+ */
+export const ART_FAILURES = Object.freeze({
+  unavailable: Object.freeze(['timeout', 'not-found', 'removed', 'server', 'unreadable', 'unknown']),
+  restricted: Object.freeze(['refused', 'rate', 'login', 'api-key']),
+  unusable: Object.freeze([
+    'link',
+    'site',
+    'page',
+    'redirect',
+    'multiple',
+    'no-image',
+    'substitute',
+    'not-media',
+    'type',
+    'animated',
+    'orientation',
+    'damaged',
+    'too-large',
+    'too-many-pixels',
+    'empty',
+    'insecure',
+  ]),
+  cancelled: Object.freeze(['cancelled']),
+});
+
+// A deleted picture will not come back; everything else unavailable, and a rate limit, may.
+const FINAL_REASONS = new Set(['not-found', 'removed']);
+
+/**
+ * Why a picture was not captured: `kind` and `reason` as ART_FAILURES lists them, `details` small
+ * facts for wording (a status, a limit, a count; never an address), `retryable` whether the same
+ * input may work a moment later.
+ */
+export class ArtSourceError extends Error {
+  constructor(kind, reason, details = {}) {
+    super(`${kind}: ${reason}`);
+    this.name = 'ArtSourceError';
+    this.kind = kind;
+    this.reason = reason;
+    this.details = Object.freeze({ ...details });
+    this.retryable = (kind === 'unavailable' && !FINAL_REASONS.has(reason)) || reason === 'rate';
+  }
+}
+
+const unavailable = (reason, details) => new ArtSourceError('unavailable', reason, details);
+const restricted = (reason, details) => new ArtSourceError('restricted', reason, details);
+const unusable = (reason, details) => new ArtSourceError('unusable', reason, details);
+const cancelled = () => new ArtSourceError('cancelled', 'cancelled');
+
+// ---------------------------------------------------------------------------------------------
+// One attempt: cancel and deadline
+
+/**
+ * Runs work(signal) until it ends, the caller's signal aborts or timeoutMs passes (0: no deadline),
+ * whichever is first. A late result of abandoned work is dropped.
+ */
+async function attempt(signal, timeoutMs, work) {
+  if (signal?.aborted) throw cancelled();
+  const controller = new AbortController();
+  let stop;
+  const stopped = new Promise((_, reject) => {
+    stop = (error) => {
+      reject(error); // first, so the abort's own failure does not win the race
+      controller.abort();
+    };
+  });
+  const onAbort = () => stop(cancelled());
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = timeoutMs ? setTimeout(() => stop(unavailable('timeout')), timeoutMs) : null;
+  try {
+    return await Promise.race([work(controller.signal), stopped]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The check every source passes
+
+/** Images are decoded one at a time, so the decoder never holds two full pictures. */
+let decoding = Promise.resolve();
+
+function inTurn(task) {
+  const run = decoding.then(task);
+  decoding = run.catch(() => {});
+  return run;
+}
+
+const ascii = (bytes, at, length) => String.fromCharCode(...bytes.subarray(at, at + length));
+
+/** A picture of a type a project does not keep, as against something that is not a picture. */
+function isOtherImage(bytes) {
+  const head = ascii(bytes, 0, Math.min(bytes.length, 256));
+  return (
+    /^(GIF8|BM|II\*\0|MM\0\*|\0\0\x01\0)/.test(head) ||
+    (head.slice(4, 8) === 'ftyp' && /^(avif|avis|heic|heix|mif1)/.test(head.slice(8))) ||
+    /<svg[\s>]/i.test(head)
+  );
+}
+
+/** A refusal of js/project/attachments.js as an intake error. */
+function fromProjectError(error, bytes) {
+  if (!(error instanceof ProjectError)) return error;
+  const { limit, max, reason } = error.details;
+  if (error.code === 'limit') return unusable(limit === 'sourcePixels' ? 'too-many-pixels' : 'too-large', { max });
+  if (reason === 'unsupported') return unusable(isOtherImage(bytes) ? 'type' : 'not-media');
+  if (reason === 'animated' || reason === 'orientation' || reason === 'insecure') return unusable(reason);
+  return unusable('damaged');
+}
+
+/** { id, mime, byteLength, widthPx, heightPx, bytes } of a whole, still, decodable picture. */
+function checked(bytes, { signal, limits, decode }) {
+  if (bytes.length === 0) return Promise.reject(unusable('empty'));
+  return inTurn(async () => {
+    if (signal.aborted) throw cancelled();
+    try {
+      return { ...(await describe(bytes, { limits, decode })), bytes };
+    } catch (error) {
+      throw fromProjectError(error, bytes);
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Retrieval
+
+const DEVIANTART_MEDIA = /^images-wixmp-[0-9a-f]+\.wixmp\.com$/;
+
+/** The hosts a picture may come from, by provider. A redirect may not leave them. */
+const MEDIA_HOSTS = {
+  deviantart: (host) => DEVIANTART_MEDIA.test(host),
+  imgur: (host) => host === 'i.imgur.com',
+  catalog: (host) => host === 'images.ygoprodeck.com',
+};
+
+const isPlainHttps = (url) => url.protocol === 'https:' && !url.username && !url.password && !url.port;
+
+/** Where the response came from in the end. */
+function checkArrival(address, allowed) {
+  const url = new URL(address);
+  if (!isPlainHttps(url)) throw unusable('redirect');
+  // Imgur answers a deleted picture with a redirect to a stand-in
+  if (url.hostname === 'i.imgur.com' && url.pathname === '/removed.png') throw unavailable('removed');
+  if (allowed(url.hostname)) return;
+  const providerPage = /^(?:www\.|m\.)?imgur\.com$/.test(url.hostname) ||
+    /^(?:[a-z0-9-]+\.)?deviantart\.com$/.test(url.hostname);
+  if (providerPage && /\/(log-?in|sign-?in|join|register)(\/|$)/i.test(url.pathname)) throw restricted('login');
+  throw unusable('redirect');
+}
+
+function checkStatus(status) {
+  if (status >= 200 && status < 300) return;
+  if (status === 401 || status === 403 || status === 451) throw restricted('refused', { status });
+  if (status === 429) throw restricted('rate', { status });
+  if (status === 404 || status === 410) throw unavailable('not-found', { status });
+  throw unavailable(status >= 500 ? 'server' : 'unknown', { status });
+}
+
+/** The whole body, refused as soon as it passes maxBytes (equal is accepted). */
+async function readCapped(response, maxBytes) {
+  if (Number(response.headers.get('content-length')) > maxBytes) {
+    response.body?.cancel().catch(() => {});
+    throw unusable('too-large', { max: maxBytes });
+  }
+  if (!response.body) {
+    // No stream to cap while reading (a stand-in response): read it, then refuse what is over
+    let whole;
+    try {
+      whole = new Uint8Array(await response.arrayBuffer());
+    } catch {
+      throw unavailable('unknown');
+    }
+    if (whole.length > maxBytes) throw unusable('too-large', { max: maxBytes });
+    return whole;
+  }
+  const chunks = [];
+  let total = 0;
+  const reader = response.body.getReader();
+  try {
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      total += next.value.byteLength;
+      if (total > maxBytes) {
+        reader.cancel().catch(() => {});
+        throw unusable('too-large', { max: maxBytes });
+      }
+      chunks.push(next.value);
+    }
+  } catch (error) {
+    if (error instanceof ArtSourceError) throw error;
+    throw unavailable('unknown'); // the connection broke off
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/** A readable, uncredentialed GET from an allowed host: its bytes. */
+async function retrieve(address, { fetch: get, signal, allowed, maxBytes, headers }) {
+  let requested;
+  try {
+    requested = new URL(address);
+    requested.hash = ''; // fragments are not sent in an HTTP request
+  } catch {
+    throw unusable('redirect');
+  }
+  checkArrival(requested.href, allowed); // validate before issuing the request
+  let response;
+  try {
+    response = await get(requested.href, {
+      mode: 'cors',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      redirect: 'manual',
+      cache: 'no-store',
+      signal,
+      ...(headers && { headers }),
+    });
+  } catch {
+    // A browser reports a refused cross-origin read and a network failure alike, without a cause
+    throw unavailable('unknown');
+  }
+  try {
+    // Never accept a response from an already-followed redirect, even to an allowed host.
+    if (response.redirected) throw unusable('redirect');
+    if (response.url) {
+      let actual;
+      try {
+        actual = new URL(response.url);
+        actual.hash = '';
+      } catch {
+        throw unusable('redirect');
+      }
+      if (actual.href !== requested.href) throw unusable('redirect');
+    }
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      // Browsers usually hide cross-origin Location on manual redirects. Refuse every hop;
+      // a readable location can only supply evidence for a login or removed classification.
+      const location = response.headers?.get('location');
+      if (location) {
+        let target;
+        try { target = new URL(location, requested); } catch { throw unusable('redirect'); }
+        checkArrival(target.href, allowed);
+      }
+      throw unusable('redirect');
+    }
+    checkStatus(response.status);
+  } catch (error) {
+    response.body?.cancel().catch(() => {});
+    throw error;
+  }
+  return readCapped(response, maxBytes);
+}
+
+/** A provider's JSON answer about one public page. */
+async function retrieveJson(address, options) {
+  const bytes = await retrieve(address, { ...options, maxBytes: METADATA_MAX_BYTES });
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw unusable('no-image');
+  }
+}
+
+/** The picture's address as a provider's answer names it, only on its own media host. */
+function mediaAddress(value, provider) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw unusable('no-image');
+  }
+  if (!isPlainHttps(url) || !MEDIA_HOSTS[provider](url.hostname)) throw unusable('no-image');
+  return url.href;
+}
+
+/** The size a provider states, for the record of an attempt; never a requirement. */
+function statedSize(width, height) {
+  const widthPx = Number(width);
+  const heightPx = Number(height);
+  return widthPx > 0 && heightPx > 0 ? { widthPx, heightPx } : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Links
+
+const IMGUR_PAGE_HOSTS = new Set(['imgur.com', 'www.imgur.com', 'm.imgur.com']);
+const IMGUR_ANIMATED = /^(gif|gifv|mp4|webm)$/i;
+
+/** An Imgur page id: the last part of a slug such as "a-title-AbCdE12". */
+function imgurId(segment) {
+  const id = segment?.split('-').pop();
+  return /^[A-Za-z0-9]{5,8}$/.test(id ?? '') ? id : null;
+}
+
+function imgurPage(parts) {
+  const [first, second, third] = parts;
+  if (parts.length === 1 && /^(?:upload|log-?in|sign-?in|join|register|gallery)$/i.test(first)) throw unusable('page');
+  let api = null;
+  let segment = null;
+  if (parts.length === 1) [api, segment] = ['image', first];
+  else if (parts.length === 2 && first === 'a') [api, segment] = ['album', second];
+  else if (parts.length === 2 && first === 'gallery') [api, segment] = ['gallery', second];
+  else if (parts.length === 3 && first === 't') [api, segment] = ['gallery', third];
+  const id = imgurId(segment);
+  if (!id) throw unusable('page');
+  return { provider: 'imgur', form: 'page', origin: 'imgur-page', api, id };
+}
+
+/** A picture on Imgur's media host, as { provider, form: 'direct', origin, url }. */
+function imgurDirect(id, extension) {
+  if (extension && IMGUR_ANIMATED.test(extension)) throw unusable('animated');
+  return {
+    provider: 'imgur',
+    form: 'direct',
+    origin: 'imgur-direct',
+    url: `https://i.imgur.com/${id}${extension ? `.${extension}` : ''}`,
+  };
+}
+
+/**
+ * What a pasted link is, without asking anyone: { provider, form: 'page' | 'direct', origin, url },
+ * an Imgur page also { api, id }. Only https links to DeviantArt and Imgur pages and pictures pass.
+ * Throws unusable (link, site, page, animated) for the rest.
+ */
+export function parseArtLink(text) {
+  let url;
+  try {
+    url = new URL(String(text ?? '').trim());
+  } catch {
+    throw unusable('link');
+  }
+  if (!isPlainHttps(url)) throw unusable('link');
+  url.hash = '';
+  const host = url.hostname;
+  const parts = url.pathname.split('/').filter(Boolean);
+
+  if (host === 'i.imgur.com') {
+    // A picture, with or without its file extension; a size letter after the id is left to the provider
+    const match = parts.length === 1 && /^([A-Za-z0-9]{5,8})(?:\.([A-Za-z0-9]+))?$/.exec(parts[0]);
+    if (!match) throw unusable('page');
+    return imgurDirect(match[1], match[2]);
+  }
+  if (DEVIANTART_MEDIA.test(host)) {
+    return { provider: 'deviantart', form: 'direct', origin: 'deviantart-direct', url: url.href };
+  }
+
+  url.search = ''; // a page is named by its path; what follows may carry a token
+  url.pathname = url.pathname.replace(/\/+$/, '') || '/'; // a trailing slash is no part of the name
+  if (IMGUR_PAGE_HOSTS.has(host)) {
+    // imgur.com/AbCdE12.jpg is the picture itself
+    const named = parts.length === 1 && /^([A-Za-z0-9]{5,8})\.([A-Za-z0-9]+)$/.exec(parts[0]);
+    if (named) return imgurDirect(named[1], named[2]);
+    return { ...imgurPage(parts), url: url.href };
+  }
+  const main = host === 'deviantart.com' || host === 'www.deviantart.com';
+  const isPage =
+    (main && parts.length === 3 && parts[1] === 'art') ||
+    (main && parts.length === 2 && parts[0] === 'deviation' && /^\d+$/.test(parts[1])) ||
+    (!main &&
+      host !== 'backend.deviantart.com' &&
+      host.endsWith('.deviantart.com') &&
+      parts.length === 2 &&
+      parts[0] === 'art') ||
+    (host === 'fav.me' && parts.length === 1);
+  if (isPage) return { provider: 'deviantart', form: 'page', origin: 'deviantart-page', url: url.href };
+  if (main || /(^|\.)(deviantart\.com|imgur\.com)$|^(fav\.me|sta\.sh)$/.test(host)) throw unusable('page');
+  throw unusable('site');
+}
+
+const PAGE_LOOKUPS = {
+  // The documented oEmbed request (JSON, never JSONP). Its thumbnail is never used instead.
+  async deviantart(link, options) {
+    const api = new URL('https://backend.deviantart.com/oembed');
+    api.searchParams.set('url', link.url);
+    api.searchParams.set('format', 'json');
+    const data = await retrieveJson(api.href, { ...options, allowed: (host) => host === 'backend.deviantart.com' });
+    if (data?.type !== 'photo') throw unusable('no-image');
+    return { address: mediaAddress(data.url, 'deviantart'), stated: statedSize(data.width, data.height) };
+  },
+
+  // Imgur's read API needs a registered application's Client-ID. The build bundles none.
+  async imgur(link, options, { imgurClientId }) {
+    if (!imgurClientId) throw restricted('api-key');
+    const body = await retrieveJson(`https://api.imgur.com/3/${link.api}/${link.id}`, {
+      ...options,
+      allowed: (host) => host === 'api.imgur.com',
+      headers: { Authorization: `Client-ID ${imgurClientId}` },
+    });
+    let image = body?.data;
+    if (link.api === 'album' || image?.is_album) {
+      const images = image?.images;
+      const count = Math.max(Number(image?.images_count) || 0, images?.length ?? 0);
+      if (count > 1) throw unusable('multiple', { count });
+      image = images?.[0];
+    }
+    if (!image?.link) throw unusable('no-image');
+    if (image.animated) throw unusable('animated');
+    return { address: mediaAddress(image.link, 'imgur'), stated: statedSize(image.width, image.height) };
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// Capture. Each resolves with { origin, id, mime, byteLength, widthPx, heightPx, bytes } or rejects
+// with ArtSourceError. The caller owns bytes until a store holds them.
+
+const defaultFetch = (address, init) => globalThis.fetch(address, init);
+
+/** Bytes this page already holds (a Blob read elsewhere, a generated image): checked as any source. */
+export function captureBytes(bytes, { origin = null, signal, limits = LIMITS, decode = defaultDecode } = {}) {
+  return attempt(signal, 0, async (live) => ({ origin, ...(await checked(bytes, { signal: live, limits, decode })) }));
+}
+
+/** A file the user picked. */
+export function captureFile(file, { signal, limits = LIMITS, decode = defaultDecode } = {}) {
+  return attempt(signal, 0, async (live) => {
+    if (file.size > limits.sourceBytes) throw unusable('too-large', { max: limits.sourceBytes });
+    let bytes;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      throw unavailable('unreadable');
+    }
+    return { origin: 'upload', ...(await checked(bytes, { signal: live, limits, decode })) };
+  });
+}
+
+/**
+ * A pasted DeviantArt or Imgur link, fetched once, when the user asks. `stated` is the size the
+ * provider's page lookup names, or null.
+ */
+export function captureLink(text, {
+  signal,
+  fetch = defaultFetch,
+  timeoutMs = ATTEMPT_TIMEOUT_MS,
+  imgurClientId = '',
+  limits = LIMITS,
+  decode = defaultDecode,
+} = {}) {
+  return attempt(signal, timeoutMs, async (live) => {
+    const link = parseArtLink(text);
+    const options = { fetch, signal: live };
+    const { address, stated } = link.form === 'page'
+      ? await PAGE_LOOKUPS[link.provider](link, options, { imgurClientId })
+      : { address: link.url, stated: null };
+    const bytes = await retrieve(address, {
+      ...options,
+      allowed: MEDIA_HOSTS[link.provider],
+      maxBytes: limits.sourceBytes,
+    });
+    const image = await checked(bytes, { signal: live, limits, decode });
+    if (stated && (image.widthPx !== stated.widthPx || image.heightPx !== stated.heightPx)) {
+      throw unusable('substitute');
+    }
+    return { origin: link.origin, stated, ...image };
+  });
+}
+
+/**
+ * The address of a card's chosen catalog artwork (C01 artworkId), as js/model.js draws it, or null
+ * when the card no longer lists that artwork: never another one in its place.
+ */
+export function catalogArtAddress(cardJson, artworkId) {
+  const image = (cardJson?.card_images ?? []).find((entry) => String(entry?.id) === String(artworkId));
+  return image?.image_url_cropped || image?.image_url || null;
+}
+
+/** The catalog artwork's own bytes, never the converting image proxy's. */
+export function captureCatalog(address, {
+  signal,
+  fetch = defaultFetch,
+  timeoutMs = ATTEMPT_TIMEOUT_MS,
+  limits = LIMITS,
+  decode = defaultDecode,
+} = {}) {
+  return attempt(signal, timeoutMs, async (live) => {
+    let url;
+    try {
+      url = new URL(address);
+    } catch {
+      throw unusable('link');
+    }
+    if (!isPlainHttps(url) || !MEDIA_HOSTS.catalog(url.hostname)) throw unusable('site');
+    const bytes = await retrieve(url.href, {
+      fetch,
+      signal: live,
+      allowed: MEDIA_HOSTS.catalog,
+      maxBytes: limits.sourceBytes,
+    });
+    return { origin: null, ...(await checked(bytes, { signal: live, limits, decode })) };
+  });
+}
+
+/** A picture made here as a base64 data URL, such as a blank Token's artwork. */
+export function captureGenerated(dataUrl, { signal, limits = LIMITS, decode = defaultDecode } = {}) {
+  return attempt(signal, 0, async (live) => {
+    const match = /^data:image\/[a-z]+;base64,([A-Za-z0-9+/]*={0,2})$/.exec(dataUrl ?? '');
+    if (!match) throw unusable('damaged');
+    let bytes;
+    try {
+      bytes = Uint8Array.from(atob(match[1]), (char) => char.charCodeAt(0));
+    } catch {
+      throw unusable('damaged');
+    }
+    return { origin: null, ...(await checked(bytes, { signal: live, limits, decode })) };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lifetime of originals
+
+/**
+ * The originals in memory, one per sha256 ID, kept while at least one holder holds it: the live
+ * deck, an editing draft, a preview, a PDF job, a project save. Each holder's object URLs are its
+ * own, so revoking one leaves the bytes and everyone else's URLs alone.
+ */
+export function createArtStore({
+  createUrl = (blob) => URL.createObjectURL(blob),
+  revokeUrl = (url) => URL.revokeObjectURL(url),
+} = {}) {
+  const originals = new Map(); // id -> { row, bytes, blob, holds }
+  const holders = new Set();
+
+  const entryOf = (id) => {
+    const entry = originals.get(id);
+    if (!entry) throw new Error(`Unknown original ${id}`);
+    return entry;
+  };
+
+  const blobOf = (entry) => (entry.blob ??= new Blob([entry.bytes], { type: entry.row.mime }));
+
+  const holder = (label) => {
+    const held = new Map(); // id -> object URL or null
+    let released = false;
+
+    const hold = (id) => {
+      if (released) throw new Error(`Holder ${label} was released`);
+      if (held.has(id)) return id;
+      entryOf(id).holds += 1;
+      held.set(id, null);
+      return id;
+    };
+
+    const revoke = (id) => {
+      const url = held.get(id);
+      if (!url) return;
+      revokeUrl(url);
+      held.set(id, null);
+    };
+
+    const drop = (id) => {
+      if (!held.has(id)) return;
+      revoke(id);
+      held.delete(id);
+      const entry = entryOf(id);
+      entry.holds -= 1;
+      if (entry.holds === 0) originals.delete(id);
+    };
+
+    const self = {
+      label,
+      /** Keeps a captured or restored original ({ id, mime, byteLength, widthPx, heightPx, bytes }). */
+      add({ id, mime, byteLength, widthPx, heightPx, bytes }) {
+        if (released) throw new Error(`Holder ${label} was released`);
+        if (!originals.has(id)) {
+          const row = Object.freeze({ id, mime, byteLength, widthPx, heightPx });
+          originals.set(id, { row, bytes, blob: null, holds: 0 });
+        }
+        return hold(id);
+      },
+      /** Also holds an original another holder has. */
+      keep: hold,
+      drop,
+      /** Holds exactly these, all of which must be in the store. */
+      set(ids) {
+        const next = new Set(ids);
+        for (const id of next) entryOf(id);
+        for (const id of next) hold(id);
+        for (const id of [...held.keys()]) if (!next.has(id)) drop(id);
+      },
+      has: (id) => held.has(id),
+      ids: () => [...held.keys()],
+      /** A view of one held original, the same until revoked or dropped. */
+      url(id) {
+        if (!held.has(id)) throw new Error(`Holder ${label} does not hold ${id}`);
+        if (!held.get(id)) held.set(id, createUrl(blobOf(entryOf(id))));
+        return held.get(id);
+      },
+      revoke,
+      release() {
+        if (released) return;
+        for (const id of [...held.keys()]) drop(id);
+        released = true;
+        holders.delete(self);
+      },
+    };
+    holders.add(self);
+    return self;
+  };
+
+  return {
+    holder,
+    has: (id) => originals.has(id),
+    /** The C03 attachment row. */
+    row: (id) => entryOf(id).row,
+    /** The original's bytes themselves: read, never write. */
+    bytes: (id) => entryOf(id).bytes,
+    blob: (id) => blobOf(entryOf(id)),
+    /** Map id -> bytes, as js/project/controller.js capture() hands to Save. */
+    originals: (ids) => new Map([...ids].map((id) => [id, entryOf(id).bytes])),
+    stats() {
+      const all = [...originals.values()];
+      return {
+        originals: all.length,
+        bytes: all.reduce((sum, entry) => sum + entry.row.byteLength, 0),
+        holders: [...holders].map((h) => ({ label: h.label, ids: h.ids() })),
+      };
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// One editor opening
+
+let openings = 0;
+
+/**
+ * The captures of one opening of the artwork editor. Each role ('foreground', 'background', 'base')
+ * takes only its latest request: an older one that still ends, well or not, changes nothing. A
+ * failure keeps the last good picture until it is retried, cleared or replaced. Make a new one for
+ * each opening, and close it on Save (after the deck holds the IDs) or on dismissal.
+ *
+ * `binding` names what the opening edits (document instance, tile, group, revision: whatever the
+ * editor compares); the opening adds its own unique `generation`. isCurrent(opening) says whether
+ * the editor still shows that same target, and is asked when a request ends. onChange() runs after
+ * every change of pending or failed.
+ *
+ * request(role, load) resolves with { status: 'ready', source, role, request }, { status: 'failed',
+ * error, role, request } or { status: 'stale', role, request } (ignore it). `request` is the role's
+ * request number, counting up from 1.
+ */
+export function createArtIntake(store, { binding = {}, isCurrent = () => true, onChange = () => {} } = {}) {
+  const opening = Object.freeze({ ...binding, generation: (openings += 1) });
+  const roles = new Map(); // role -> { serial, controller, load, error, holder }
+  let closed = false;
+
+  const roleOf = (role) => {
+    let state = roles.get(role);
+    if (!state) {
+      state = { serial: 0, controller: null, load: null, error: null, holder: store.holder(`draft:${opening.generation}:${role}`) };
+      roles.set(role, state);
+    }
+    return state;
+  };
+
+  /** Ends a running request and forgets a failure; the last good picture stays. */
+  const cancel = (role) => {
+    const state = roles.get(role);
+    if (!state) return;
+    state.serial += 1;
+    state.controller?.abort();
+    state.controller = null;
+    state.load = null;
+    state.error = null;
+    onChange();
+  };
+
+  /** load(signal) captures one picture. */
+  const request = async (role, load) => {
+    if (closed) return { status: 'stale', role, request: 0 };
+    const state = roleOf(role);
+    state.controller?.abort();
+    const serial = (state.serial += 1);
+    const controller = new AbortController();
+    Object.assign(state, { controller, load, error: null });
+    onChange();
+
+    const latest = () => !closed && state.serial === serial;
+    let source = null;
+    let error = null;
+    try {
+      source = await load(controller.signal);
+    } catch (thrown) {
+      error = thrown;
+    }
+    if (!latest()) return { status: 'stale', role, request: serial };
+    state.controller = null;
+    if (!isCurrent(opening)) {
+      state.load = null;
+      onChange();
+      return { status: 'stale', role, request: serial };
+    }
+    if (error) {
+      state.error = error;
+      onChange();
+      return { status: 'failed', error, role, request: serial };
+    }
+    state.holder.add(source);
+    state.holder.set([source.id]);
+    state.load = null;
+    onChange();
+    return { status: 'ready', source, role, request: serial };
+  };
+
+  return {
+    opening,
+    request,
+    retry(role) {
+      const load = roles.get(role)?.load;
+      return load ? request(role, load) : Promise.resolve({ status: 'stale', role, request: 0 });
+    },
+    cancel,
+    /** Cancels and lets the role's captured picture go (reset, or a changed selection). */
+    reset(role) {
+      cancel(role);
+      roles.get(role)?.holder.set([]);
+    },
+    /** The original this role holds now, or null. */
+    held: (role) => roles.get(role)?.holder.ids()[0] ?? null,
+    failure: (role) => roles.get(role)?.error ?? null,
+    pending: (role) => Boolean(roles.get(role)?.controller),
+    /** Why Save must wait: 'pending', 'failed' or null. */
+    blocked() {
+      const states = [...roles.values()];
+      if (states.some((state) => state.controller)) return 'pending';
+      return states.some((state) => state.error) ? 'failed' : null;
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const state of roles.values()) {
+        state.controller?.abort();
+        state.holder.release();
+      }
+      roles.clear();
+    },
+  };
+}

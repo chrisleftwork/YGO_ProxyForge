@@ -4,11 +4,43 @@
  */
 
 import { t, SUPPORTED_LANGS } from './i18n.js';
-import { parseDeckInput } from './parser.js';
+import { parseDeckInput, DeckInputError } from './parser.js';
+import {
+  MAX_DECK_COPIES,
+  DeckStateError,
+  randomIds,
+  createDeck,
+  bumpRevision,
+  clearDeck,
+  tilesOf,
+  tileOf,
+  runsOf,
+  sectionTotals,
+  heldArtworks,
+  classifySection,
+  checkCapacity,
+  appendTiles,
+  replaceImported,
+  setQuantity,
+  removeTile,
+  moveTile,
+  splitCopy,
+  duplicateAdd,
+  setTileArtwork,
+  snapshotOf,
+} from './deck_state.js';
+import { projectExchange, toYdk, toYdke, groupRows, ExchangeError, SIZE_ADVISORY } from './deck_exchange.js';
+import { loadReference, getReferenceState, onReferenceChange, openSnapshot } from './reference.js';
+import { createProjectController, isProjectFile } from './project/controller.js';
+import { createSelection, SelectionError } from './selection.js';
+import { createSelectionView } from './selection_view.js';
+import { settingsDataOf, globalRecordsOf } from './project/bindings.js';
+import { attachmentIdOf } from './project/attachments.js';
+import { ProjectError } from './project/archive.js';
 import { resolveDeckCards, fetchAllArtworks } from './api.js';
-import { mapYgoProToRenderModel } from './model.js';
+import { mapYgoProToRenderModel, compositionSources } from './model.js';
 import { isBlankToken, createBlankTokenCardJson, mapBlankTokenToRenderModel } from './blank_token.js';
-import { isCustomCard, createCustomCardJson, mapCustomCardToRenderModel } from './custom_card.js';
+import { isCustomCard, createCustomCardJson, creatorTypeOf, mapCustomCardToRenderModel, CUSTOM_CARD_TYPES } from './custom_card.js';
 import { initCatalog } from './catalog.js';
 import { initEdisonErrata, getEdisonErrataOverride } from './errata.js';
 import { initTokenStats, needsTokenStats, refetchTokenStats } from './tokens.js';
@@ -18,10 +50,13 @@ import {
   releaseObjectUrl,
   ASSET_MODE_STANDARD,
   ASSET_MODE_LOSSLESS,
-  LosslessAssetError,
-  verifyLosslessAssetsStatic,
+  AssetSourceError,
+  retryAssetSources,
+  sourceGeneration,
 } from './assets.js';
 import {
+  CARD_WIDTH,
+  CARD_HEIGHT,
   prepareCard,
   measureCardText,
   textFitLayouts,
@@ -40,12 +75,12 @@ import {
 } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
-import { computeLayout, downloadCutFile, exportDeckToPdf } from './pdf.js';
+import { computeLayout, downloadCutFile, createBrowserPdfAdapter, jobRequirements } from './pdf.js';
+import { createPdfJobController, createPdfJobPanel } from './pdf_job.js';
 import {
   detectLocalBackend,
-  exportDeckViaPythonServer,
+  requestServerPdf,
   measureTextViaPythonServer,
-  LosslessAssetsUnavailableError,
   ServerOutdatedError,
   TextFitCheckError,
 } from './pdf_server.js';
@@ -105,6 +140,10 @@ const state = {
   back: {
     mode: 'none',
     customImage: null,
+    // The picked file itself: a PDF job prints these bytes (C04: no page URL is read later)
+    customFile: null,
+    // The winning pick's original bytes and their attachment ID, for Save Project (P13)
+    original: null,
   },
   pdf: {
     format: 'a4',
@@ -116,19 +155,26 @@ const state = {
     bleed: true,
     registrationMarks: false,
   },
-  // Array of { uid, cardJson, qty, artIndex, customArtUrl, model, canvas }
+  // The tiles of the committed deck (see deckDoc), Main's then Extra's then Side's, each
+  // { uid, tileId, section, qty, editKey, artLinkId, copyIds, cardJson, artIndex, customArtUrl,
+  // model, canvas, … }: qty is its number of copies and editKey its edit group (see applyDoc)
   deck: [],
-  // Card ID -> the model fields the user edited ({ name, desc, attribute, level, linkArrows, ... },
-  // only those that differ from the generated model); applies to every copy of that card
+  // Edit group ID -> the model fields the user edited ({ name, desc, attribute, level, linkArrows,
+  // ... }, only those that differ from the generated model); applies to every copy of that group
   textOverrides: new CardEdits(),
+  // Shared replacements and historical choices, keyed like the other edits. The tile's catalog
+  // art is independent of these values.
+  photosByGroup: new Map(),
+  errataByGroup: new Map(),
+  // The generator type of a custom card is shared as well; artwork and placement belong to tiles.
+  customTypesByGroup: new Map(),
   // An import or a language refresh is running (see syncBusyControls)
   isLoading: false,
   hasPythonBackend: false,
-  // The card images: Lo-Fi ('standard') or Hi-Fi ('lossless', see setAssetMode). Every page starts
-  // in Lo-Fi; a saved Hi-Fi is turned on once the lossless pack is found (see offerLossless)
+  // The card images requested: Lo-Fi ('standard') or Hi-Fi ('lossless', see setAssetMode). Every
+  // page starts in Lo-Fi; a saved Hi-Fi is selected by the saved settings (see initSettings), and
+  // each card then tries its own Hi-Fi files, whatever is installed (C04 v1)
   assetMode: ASSET_MODE_STANDARD,
-  // Whether the whole lossless pack was found (see detectLossless): only then can Hi-Fi be chosen
-  losslessAvailable: false,
 };
 
 let uidCounter = 1;
@@ -144,6 +190,11 @@ const isBusy = () => importing || refreshingRevision !== 0;
 // PDFs being made (Export PDF is disabled meanwhile, so normally one): while there is one, Export
 // PDF and the card area say so
 let pdfExports = 0;
+// The PDF job is waiting for the user's choice (see createPdfJobPanel): no spinner, no overlay
+let pdfPaused = false;
+// The PDF job controller and its panel (see bindEvents)
+let pdfJobs = null;
+let pdfPanel = null;
 // How a language refresh that ended while an import ran went ({ error, untranslated }, see
 // lookUpTranslations): the import reports it when it ends, whichever way (see runImport)
 let refreshOutcome = null;
@@ -151,6 +202,285 @@ let refreshOutcome = null;
 // Blank Tokens and custom cards are made in the app: they have no online data, and only Clear
 // removes them
 const isMadeHere = (cardJson) => isBlankToken(cardJson) || isCustomCard(cardJson);
+
+// ---------------------------------------------------------------------------------------------
+// The committed deck (C01, see js/deck_state.js): one document, replaced whole by each change.
+// state.deck is its tiles' runtime items, in the same order (see applyDoc).
+
+let deckDoc = createDeck();
+// New IDs never repeat one the live deck already holds, a reopened project's IDs included (P13):
+// random IDs, checked against a set of the deck's IDs that is rebuilt once per committed revision
+const deckIds = (() => {
+  const base = randomIds();
+  let seen = { doc: null, ids: null };
+  const taken = () => {
+    if (seen.doc !== deckDoc) {
+      const ids = new Set();
+      for (const c of deckDoc.copies) ids.add(c.copyId).add(c.tileId).add(c.editGroupId).add(c.artLinkId);
+      for (const g of Object.keys(deckDoc.editGroups)) ids.add(g);
+      seen = { doc: deckDoc, ids };
+    }
+    return seen.ids;
+  };
+  const fresh = (make) => () => {
+    for (;;) {
+      const id = make();
+      if (!taken().has(id)) return taken().add(id), id;
+    }
+  };
+  return { copy: fresh(base.copy), tile: fresh(base.tile), group: fresh(base.group), link: fresh(base.link) };
+})();
+// Tile ID -> the tile's runtime item (canvas, card data, model…)
+const tilesById = new Map();
+
+// A catalog card that is a Token by its own type or frame (the check js/tokens.js makes)
+const isCatalogToken = (cardJson) =>
+  (cardJson?.frameType || '').toLowerCase() === 'token' || (cardJson?.type || '').toLowerCase() === 'token';
+
+/** The origin of a card (C01 kind), decided when it is added and never changed by edits. */
+function kindOf(cardJson) {
+  if (isBlankToken(cardJson)) return cardJson.blankToken === 'nonmonster' ? 'blankNonMonsterToken' : 'blankMonsterToken';
+  if (isCustomCard(cardJson)) return 'custom';
+  return isCatalogToken(cardJson) ? 'catalogToken' : 'catalog';
+}
+
+/** The stable ID of a catalog card's artwork at `index` (counted from 0), or null. */
+function artworkIdAt(cardJson, index) {
+  const id = cardJson?.card_images?.[index]?.id;
+  return id === undefined || id === null ? null : String(id);
+}
+
+/** Where the artwork with `artworkId` is in a card's artworks now, or -1. */
+function artIndexOfId(cardJson, artworkId) {
+  if (artworkId === null) return -1;
+  return (cardJson?.card_images ?? []).findIndex((img) => String(img?.id) === artworkId);
+}
+
+/** The section a card added now goes to (see classifySection): its own, else by its type. */
+function sectionFor(cardJson, explicit, destination) {
+  return classifySection({ explicit, type: cardJson?.type, frameType: cardJson?.frameType }, destination);
+}
+
+/**
+ * The section of a card made here (creator, blank Token): its creator type decides it like a
+ * catalog frame (a custom Fusion, Synchro, Dark Synchro, Xyz, Link, Skill or Pendulum hybrid goes to
+ * Extra), else the header's Main/Side destination. Never a decorative frame style.
+ */
+function sectionForMadeHere(item, destination) {
+  const frameType = item.cardJson?.customCard ?? item.model?.frameType ?? item.cardJson?.frameType;
+  return classifySection({ explicit: null, type: item.cardJson?.type, frameType }, destination);
+}
+
+// The Main / Side destination chosen in the header for additions that are not Extra Deck cards
+function currentDestination() {
+  return dom.destinationPicker?.querySelector('input:checked')?.value === 'side' ? 'side' : 'main';
+}
+
+/** A tile's runtime item, before it is in the deck: what it draws and its controls. */
+function newItem(fields) {
+  return {
+    uid: uidCounter++,
+    tileId: null,
+    section: 'main',
+    qty: 1,
+    artIndex: 0,
+    useEdisonErrata: null,
+    customArtUrl: null,
+    model: null,
+    canvas: null,
+    errataBtn: null,
+    ...fields,
+  };
+}
+
+/** The deck's copies by section: { main, extra, side, total }. */
+const deckTotals = () => sectionTotals(deckDoc);
+
+/**
+ * Makes `next` the committed deck: the one place the deck changes. Every tile of it gets its
+ * runtime item (an existing one, or the one given in `added` by tile ID), with its section,
+ * number of copies, edit group and artwork link; items of tiles no longer there leave the deck
+ * (their draws end, and groups no longer retained release their photos). The cards area, the counts and the print preview
+ * follow. Tiles are not drawn here: the caller draws the new ones.
+ */
+function applyDoc(next, added = new Map()) {
+  deckDoc = next;
+  const tiles = tilesOf(next);
+  const live = new Set(tiles.map((tile) => tile.tileId));
+  const gone = [...tilesById].filter(([tileId]) => !live.has(tileId));
+  for (const [tileId] of gone) tilesById.delete(tileId);
+  state.deck = tiles.map((tile) => {
+    const item = tilesById.get(tile.tileId) ?? added.get(tile.tileId);
+    if (!item) throw new Error(`No item for tile ${tile.tileId}`);
+    tilesById.set(tile.tileId, item);
+    item.tileId = tile.tileId;
+    item.section = tile.section;
+    item.qty = tile.qty;
+    item.copyIds = tile.copyIds;
+    item.editKey = tile.editGroupId;
+    item.artLinkId = tile.artLinkId;
+    item.artworkId = tile.artworkId;
+    if (isCustomCard(item.cardJson)) {
+      const type = state.customTypesByGroup.get(item.editKey) ?? item.cardJson.customCard;
+      state.customTypesByGroup.set(item.editKey, type);
+      if (item.cardJson.customCard !== type) item.cardJson = { ...item.cardJson, customCard: type };
+    }
+    if (added.has(tile.tileId) && item.customArtUrl && !state.photosByGroup.has(item.editKey)) {
+      state.photosByGroup.set(item.editKey, item.customArtUrl);
+    }
+    if (added.has(tile.tileId) && item.useEdisonErrata != null && !state.errataByGroup.has(item.editKey)) {
+      state.errataByGroup.set(item.editKey, item.useEdisonErrata);
+    }
+    item.customArtUrl = state.photosByGroup.get(item.editKey) ?? null;
+    item.useEdisonErrata = state.errataByGroup.get(item.editKey) ?? null;
+    return item;
+  });
+  // Edits of a group the deck no longer holds (a detached split group removed, replaced or shrunk
+  // away) go with it; groups that keep a default sharing key stay, as does a split being edited
+  for (const key of [...state.textOverrides.keys()]) {
+    if (!Object.hasOwn(next.editGroups, key) && key !== pendingSplit?.editGroupId) state.textOverrides.delete(key);
+  }
+  for (const [, item] of gone) {
+    leaveDeck(item);
+    item.cardEl?.remove();
+  }
+  for (const [key, photo] of state.photosByGroup) {
+    if (Object.hasOwn(next.editGroups, key)) continue;
+    state.photosByGroup.delete(key);
+    releasePhoto(photo);
+  }
+  for (const key of state.errataByGroup.keys()) {
+    if (!Object.hasOwn(next.editGroups, key)) state.errataByGroup.delete(key);
+  }
+  for (const key of state.customTypesByGroup.keys()) {
+    if (!Object.hasOwn(next.editGroups, key)) state.customTypesByGroup.delete(key);
+  }
+  syncGrid();
+  updateTotalBadge();
+}
+
+/**
+ * A change of the deck's content that its rows do not show (edits saved, a photo, an errata
+ * choice, a custom card's artwork): the deck takes its next revision, so a PDF or an exchange
+ * reviewed before it is out of date.
+ */
+function touchDeck() {
+  deckDoc = bumpRevision(deckDoc);
+  syncSelection();
+}
+
+// Format and Banlist (P03, X03): the pair and per-tile markers for the card view only (never
+// drawn, printed or exchanged)
+let selection = null;
+let selectionView = null;
+
+/** Hands the committed deck and the tiles' marker slots to the selection (P03); idempotent. */
+function syncSelection() {
+  if (!selection) return;
+  selection.deckChanged(deckDoc);
+  selectionView?.syncTiles(
+    state.deck.map((it) => ({
+      tileId: it.tileId,
+      slot: it.markerSlot,
+      name: it.model?.name ?? it.cardJson?.name ?? '',
+      sectionName: sectionName(it.section),
+    }))
+  );
+}
+
+const SECTION_KEYS = { main: 'sectionMain', extra: 'sectionExtra', side: 'sectionSide' };
+const sectionName = (section) => t(state.lang, SECTION_KEYS[section]);
+
+// The heading of each section in the cards area (see syncGrid)
+const sectionHeads = {};
+
+function sectionHead(section) {
+  if (!sectionHeads[section]) {
+    const head = document.createElement('h2');
+    head.className = 'deck-section-heading';
+    head.dataset.section = section;
+    head.tabIndex = -1;
+    sectionHeads[section] = head;
+  }
+  return sectionHeads[section];
+}
+
+/**
+ * Puts the cards area in the deck's order: each section that has cards under its heading, with
+ * its count of copies. Tiles already shown keep their element (and canvas); only the elements
+ * out of place move.
+ */
+function syncGrid() {
+  const totals = deckTotals();
+  // Copies per edit group, counted once for every tile's ✂ (see syncTileControls)
+  const groupCopies = new Map();
+  for (const item of state.deck) groupCopies.set(item.editKey, (groupCopies.get(item.editKey) ?? 0) + item.qty);
+  const wanted = [];
+  for (const section of ['main', 'extra', 'side']) {
+    const items = state.deck.filter((item) => item.section === section);
+    const head = sectionHead(section);
+    if (items.length === 0) continue;
+    head.textContent = t(state.lang, 'sectionHeading', { section: sectionName(section), count: totals[section] });
+    wanted.push(head);
+    items.forEach((item, i) => {
+      if (!item.cardEl) item.cardEl = createCardElement(item);
+      syncTileControls(item, { tile: i + 1, tiles: items.length, groupCopies: groupCopies.get(item.editKey) ?? 0 });
+      wanted.push(item.cardEl);
+    });
+  }
+  const grid = dom.previewGrid;
+  let at = grid.firstChild;
+  for (const node of wanted) {
+    if (node === at) {
+      at = at.nextSibling;
+      continue;
+    }
+    grid.insertBefore(node, at);
+  }
+  while (at) {
+    const next = at.nextSibling;
+    at.remove();
+    at = next;
+  }
+  syncSelection();
+}
+
+/**
+ * The copies of each run of the deck in order, for the print preview: a tile's item, or a view
+ * of it with the run's own quantity when its copies are not all next to each other.
+ */
+function deckRuns() {
+  return runsOf(deckDoc).map((run) => {
+    const item = tilesById.get(run.tileId);
+    return run.copyIds.length === item.qty ? item : Object.create(item, { qty: { value: run.copyIds.length } });
+  });
+}
+
+// What the print preview reads (see initPrintPreview): the deck as runs of copies in order
+const previewState = {
+  get deck() {
+    return deckRuns();
+  },
+  get pdf() {
+    return state.pdf;
+  },
+  get back() {
+    return state.back;
+  },
+  get lang() {
+    return state.lang;
+  },
+  get assetMode() {
+    return state.assetMode;
+  },
+};
+
+/** How many copies share a tile's edits, in all sections: { copies, tiles }. */
+function editScopeOf(item) {
+  const key = item.editKey;
+  const tiles = state.deck.filter((d) => d.editKey === key);
+  return { copies: tiles.reduce((sum, d) => sum + d.qty, 0), tiles: tiles.length };
+}
 
 const dom = {};
 
@@ -211,6 +541,23 @@ function cacheDom() {
   dom.pdfSafetyMargin = document.getElementById('pdf-safety-margin');
   dom.pdfRegistrationMarks = document.getElementById('pdf-registration-marks');
   dom.exportPdfBtn = document.getElementById('export-pdf-btn');
+  dom.pdfJob = {
+    section: document.getElementById('pdf-job'),
+    heading: document.getElementById('pdf-job-heading'),
+    status: document.getElementById('pdf-job-status'),
+    panel: document.getElementById('pdf-job-panel'),
+    list: document.getElementById('pdf-job-disclosure'),
+    note: document.getElementById('pdf-job-note'),
+    exportButton: dom.exportPdfBtn,
+    buttons: {
+      retry: document.getElementById('pdf-job-retry'),
+      allStandard: document.getElementById('pdf-job-all-standard'),
+      mixed: document.getElementById('pdf-job-mixed'),
+      approve: document.getElementById('pdf-job-approve'),
+      decline: document.getElementById('pdf-job-decline'),
+      cancel: document.getElementById('pdf-job-cancel'),
+    },
+  };
   dom.exportCutFileBtn = document.getElementById('export-cut-file-btn');
 
   dom.previewGrid = document.getElementById('preview-grid');
@@ -236,6 +583,34 @@ function cacheDom() {
   dom.textFitHint = document.getElementById('text-fit-hint');
   dom.textFitList = document.getElementById('text-fit-list');
   dom.textFitShrinkBtn = document.getElementById('text-fit-shrink-btn');
+
+  dom.destinationPicker = document.getElementById('destination-picker');
+  dom.viewSwitch = document.getElementById('view-switch');
+  dom.deckInputHint = document.getElementById('deck-input-hint');
+  // The pinned part of the header (its height sets the focus scroll margin on desktop)
+  dom.previewToolbar = document.querySelector('.toolbar-actions') ?? document.querySelector('.preview-toolbar');
+  dom.sectionCounts = document.getElementById('section-counts');
+  dom.deckAnnouncer = document.getElementById('deck-announcer');
+  dom.duplicateAddBtn = document.getElementById('duplicate-add-btn');
+  dom.moveModal = document.getElementById('move-modal');
+  dom.moveTitle = document.getElementById('move-title');
+  dom.moveTargets = document.getElementById('move-targets');
+  dom.movePartGroup = document.getElementById('move-part-group');
+  dom.movePartOne = document.getElementById('move-part-one');
+  dom.movePartAll = document.getElementById('move-part-all');
+  dom.movePartOneLabel = document.getElementById('move-part-one-label');
+  dom.movePartAllLabel = document.getElementById('move-part-all-label');
+  dom.exchangeYdkBtn = document.getElementById('exchange-ydk-btn');
+  dom.exchangeYdkeBtn = document.getElementById('exchange-ydke-btn');
+  dom.exchangeModal = document.getElementById('exchange-modal');
+  dom.exchangeTitle = document.getElementById('exchange-title');
+  dom.exchangeNotice = document.getElementById('exchange-notice');
+  dom.exchangeSummary = document.getElementById('exchange-summary');
+  dom.exchangeAdvisories = document.getElementById('exchange-advisories');
+  dom.exchangeRows = document.getElementById('exchange-rows');
+  dom.exchangeCancel = document.getElementById('exchange-cancel-btn');
+  dom.exchangeSave = document.getElementById('exchange-save-btn');
+  dom.exchangeProceed = document.getElementById('exchange-proceed-btn');
 }
 
 function applyTranslations() {
@@ -255,10 +630,23 @@ function applyTranslations() {
   document.querySelectorAll('[data-i18n-aria-label]').forEach((el) => {
     el.setAttribute('aria-label', t(lang, el.getAttribute('data-i18n-aria-label')));
   });
+  pdfPanel?.retranslate();
 
+  // The load shortcut of this computer: ⌘ Return on a Mac, Ctrl+Enter elsewhere
+  if (dom.deckInputHint) {
+    dom.deckInputHint.textContent = t(lang, isMacPlatform() ? 'deckShortcutHintMac' : 'deckShortcutHintOther');
+  }
   // A button at work keeps saying so, in the new language
   syncBusyLabels();
+  selectionView?.retranslate();
+  if (dom.previewGrid) syncGrid();
   updateTotalBadge();
+}
+
+/** Whether this is a Mac (or an iPad or iPhone), whose shortcuts use ⌘ rather than Ctrl. */
+function isMacPlatform() {
+  const platform = navigator.userAgentData?.platform || navigator.platform || '';
+  return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
 // The kind of message on the status line ('info', 'success', 'warn' or 'error')
@@ -302,8 +690,7 @@ function writeStatus(owner, message, type = 'info') {
   return true;
 }
 
-// A PDF that fails says so even when newer work has the status line (CL-Q09), and so does Hi-Fi
-// switched off because its files failed (see losslessFailed). Such messages stay on the status
+// A PDF that fails says so even when newer work has the status line (CL-Q09). Such messages stay on the status
 // line until newer work takes it: noticeLine is that line (an owner, see takeStatus) and notices
 // what it shows after its own work's message, so that what ends later (a language refresh, an
 // import, a Token stats refetch) is said after them, with the graver kind, rather than replacing
@@ -417,18 +804,21 @@ function languageOutcomeText(outcome) {
 
 /**
  * Load, Clear, Export PDF, the drop zone and the file picker are unavailable while an import or a
- * language refresh runs, until both have ended. The language picker stays available. Export PDF
- * is also unavailable while it makes a PDF. See syncBusyLabels for what they say meanwhile.
+ * language refresh runs, until both have ended. Import entry points also wait for a split draft,
+ * including its asynchronous photo and editor preparation. The language picker stays available.
+ * Export PDF is also unavailable while it makes a PDF. See syncBusyLabels for what they say meanwhile.
  */
 function syncBusyControls() {
   const busy = isBusy();
+  const importBlocked = busy || pendingSplit !== null;
   state.isLoading = busy;
-  dom.loadDeckBtn.disabled = busy;
+  dom.loadDeckBtn.disabled = importBlocked;
   dom.clearDeckBtn.disabled = busy;
   dom.exportPdfBtn.disabled = busy || pdfExports > 0 || state.deck.length === 0;
-  dom.ydkFileInput.disabled = busy;
-  dom.ydkDropzone.classList.toggle('is-busy', busy);
-  dom.ydkDropzone.setAttribute('aria-disabled', String(busy));
+  syncExchangeButtons();
+  dom.ydkFileInput.disabled = importBlocked;
+  dom.ydkDropzone.classList.toggle('is-busy', importBlocked);
+  dom.ydkDropzone.setAttribute('aria-disabled', String(importBlocked));
   syncBusyLabels();
 }
 
@@ -441,7 +831,7 @@ function syncBusyLabels() {
   let loadWork = null;
   if (importing) loadWork = 'busyLoadingCards';
   else if (refreshingRevision) loadWork = 'busyChangingLanguage';
-  const exporting = pdfExports > 0;
+  const exporting = pdfExports > 0 && !pdfPaused;
   const work = loadWork ?? (exporting ? 'busyMakingPdf' : null);
   dom.loadDeckBtn.textContent = t(state.lang, loadWork ?? 'loadDeckBtn');
   dom.loadDeckBtn.classList.toggle('is-working', loadWork !== null);
@@ -483,11 +873,23 @@ function syncCoveredCards(covered) {
   }
 }
 
+// Both exchanges need a deck, and none while an import or a language refresh runs
+function syncExchangeButtons() {
+  const off = state.deck.length === 0 || isBusy();
+  if (dom.exchangeYdkBtn) dom.exchangeYdkBtn.disabled = off;
+  if (dom.exchangeYdkeBtn) dom.exchangeYdkeBtn.disabled = off;
+}
+
 function updateTotalBadge() {
-  const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
+  const totals = deckTotals();
+  const totalCopies = totals.total;
   dom.totalCardsBadge.textContent = t(state.lang, 'totalCardsBadge', { count: totalCopies });
+  if (dom.sectionCounts) {
+    dom.sectionCounts.textContent = t(state.lang, 'sectionCounts', totals);
+  }
   dom.previewEmpty.hidden = state.deck.length > 0;
   dom.exportPdfBtn.disabled = state.deck.length === 0 || isBusy() || pdfExports > 0;
+  syncExchangeButtons();
 
   if (dom.largeDeckWarning && dom.largeDeckWarningText) {
     const showLargeWarning = totalCopies > 54 && !state.hasPythonBackend;
@@ -517,6 +919,9 @@ function syncCardErrataButton(item) {
  * artwork, photo, errata choice and edits, as they are now.
  */
 function tileInput(item) {
+  // The chosen artwork by its ID: where it is now, even if the card's artworks came in another order
+  const at = artIndexOfId(item.cardJson, item.artworkId ?? null);
+  if (at >= 0) item.artIndex = at;
   return {
     cardJson: item.cardJson,
     artIndex: item.artIndex,
@@ -572,7 +977,7 @@ async function buildModel(input, view) {
     model.artworkFallbackUrl = '';
   }
   const base = { ...model };
-  applyCardEdits(model, input.edits, view.lang);
+  applyCardEdits(model, input.edits, view.lang, { magicWording: view.useMagicWording });
   applyCardText(model, view.cardText, input.edits);
   return { base, model };
 }
@@ -583,17 +988,13 @@ function paintKey(model, watermark, assetMode) {
   return JSON.stringify([model, watermark, assetMode]);
 }
 
-// Whether an error is a lossless file that could not be used, in the page or by the local server
-function isLosslessFailure(err) {
-  return err instanceof LosslessAssetError || err instanceof LosslessAssetsUnavailableError;
-}
-
 /**
  * Rebuilds CardRenderModel for an item (preserving customArtUrl if set) and re-renders its canvas.
  * item.paintPlan says what this draw paints, once it knows (see drawDeckItem).
  */
-function renderDeckItem(item) {
-  return drawDeckItem(item);
+function renderDeckItem(item, { qualityOnly = false } = {}) {
+  if (qualityOnly) item.qualityRefreshing = true;
+  return drawDeckItem(item, qualityOnly);
 }
 
 /**
@@ -605,29 +1006,30 @@ function renderDeckItem(item) {
  * tile as it is shown, no less and no more. A replaced draw stops waiting for its own images then,
  * so an image only it asked for holds nothing up.
  */
-async function drawDeckItem(item) {
+async function drawDeckItem(item, qualityOnly) {
   const draw = (item.draws ?? 0) + 1;
   item.draws = draw;
   const isLatest = () => draw === item.draws;
   // Settles once the tile's latest draw has ended; the draws under way meanwhile share it
   const drawn = (item.drawn ??= settler());
   // What this draw paints, once its model is built: { key, done }, done settling once the tile
-  // shows it or the draw has ended without it; null when it paints nothing (see matchingPaints)
+  // shows it or the draw has ended without it; null when it paints nothing
   let plan;
   item.paintPlan = new Promise((resolve) => {
     plan = resolve;
   });
   try {
-    await paintTile(item, isLatest, plan, drawn.promise);
+    await paintTile(item, isLatest, plan, drawn.promise, qualityOnly);
   } finally {
     plan(null);
     if (isLatest()) {
       // The tile's latest draw has ended, whether it painted or not (see tileShowsMode)
       item.drawEnded = draw;
+      item.qualityRefreshing = false;
       drawn.settle();
       if (item.drawn === drawn) item.drawn = null;
       // A print preview that waits for this tile looks again, even if it painted nothing
-      refreshPrintPreview();
+      if (tilesById.get(item.tileId) === item) refreshPrintPreview();
     }
   }
   // Replaced meanwhile: settles with the draw that replaced it
@@ -648,18 +1050,25 @@ function leaveDeck(item) {
   item.drawn?.settle();
 }
 
-async function paintTile(item, isLatest, plan, replaced) {
+async function paintTile(item, isLatest, plan, replaced, qualityOnly) {
   syncCardErrataButton(item);
   const view = cardView();
   // Taken before anything is waited for: the draw keeps to the images chosen when it started
   const assetMode = state.assetMode;
   const { base, model } = await buildModel(tileInput(item), view);
-  if (!isLatest()) return;
+  const current = () => isLatest() && tilesById.get(item.tileId) === item;
+  if (!current()) return;
+  const modelChanged =
+    !qualityOnly ||
+    JSON.stringify(item.baseModel) !== JSON.stringify(base) ||
+    JSON.stringify(item.model) !== JSON.stringify(model);
   // Keep the generated model so the edit dialog can diff against it and restore it
   item.baseModel = base;
   item.model = model;
+  selectionView?.updateTileName(item.tileId, model.name ?? item.cardJson?.name ?? '');
+  syncQuantityLabel(item);
   // An open edit dialog for this card catches up with the new base (late Token stats, language)
-  refreshCardEditDialog(item);
+  if (modelChanged) refreshCardEditDialog(item);
   syncCardEditButtons(item);
   const fitChecked = syncTextFitWarning(item, model);
   if (item.canvas) {
@@ -668,23 +1077,40 @@ async function paintTile(item, isLatest, plan, replaced) {
     plan({ key, done: new Promise((resolve) => (painted = resolve)) });
     try {
       let paint;
-      const prepared = prepareCard(model, view.watermark, assetMode);
+      const generations = compositionSources(model, view.watermark).map((id) => [id, sourceGeneration(id)]);
+      const restartIfRetired = () => {
+        if (generations.every(([id, generation]) => sourceGeneration(id) === generation)) return false;
+        if (current()) {
+          renderDeckItem(item, { qualityOnly: true }).catch((err) => console.error(err));
+          refreshPrintPreview();
+        }
+        return true;
+      };
+      // A Hi-Fi file that fails is replaced by its own Lo-Fi file on this card only (C04 view)
+      const prepared = prepareCard(model, view.watermark, assetMode, { policy: 'view' });
       // What it gives once the draw has stopped waiting for it is not used (see drawDeckItem)
       prepared.catch(() => {});
       try {
         paint = await Promise.race([prepared, replaced]);
       } catch (err) {
-        if (!isLosslessFailure(err)) throw err;
-        // The tile keeps its last whole picture. Only the latest draw of a tile still in the
-        // deck switches to Lo-Fi, which draws it again (see losslessFailed): a draw replaced
-        // since, or a tile removed, was left behind, and its failure changes nothing
-        if (isLatest() && state.deck.includes(item)) losslessFailed(err, assetMode);
+        if (!current() || restartIfRetired()) return;
+        if (!(err instanceof AssetSourceError)) throw err;
+        // A source the card needs has no usable file: the tile is not ready and shows no earlier
+        // picture as if it were this card. Only the latest draw of a tile still in the deck says
+        // so: a draw replaced since, or a tile removed, was left behind
+        showTileUnavailable(item, err.results ?? []);
         return;
       }
-      if (!paint || !isLatest() || !state.deck.includes(item)) return;
+      if (!paint || !current() || restartIfRetired()) return;
+      // The picture and what it was drawn from change together
       paint(item.canvas);
-      item.painted = key;
+      // The C04 result of every source drawn (js/renderer.js names them `results`)
+      const sources = paint.results ?? [];
+      const degraded = sources.some((s) => s.failures.length > 0);
+      // A tile drawn with a Lo-Fi stand-in is never taken for the Hi-Fi card
+      item.painted = degraded ? `${key}#degraded` : key;
       item.paintedMode = assetMode;
+      syncTileQuality(item, sources, false);
       // The count says which artwork the tile shows now
       syncArtLabel(item, model.artIndex ?? item.artIndex);
     } finally {
@@ -694,7 +1120,7 @@ async function paintTile(item, isLatest, plan, replaced) {
     syncArtLabel(item, model.artIndex ?? item.artIndex);
   }
   await fitChecked;
-  refreshPrintPreview();
+  if (current()) refreshPrintPreview();
 }
 
 /**
@@ -723,6 +1149,7 @@ function syncTileLabels(item) {
     el.title = t(state.lang, key);
     if (named) el.setAttribute('aria-label', el.title);
   }
+  syncTileQuality(item);
   syncCardErrataButton(item);
   if (item.fitWarning) {
     const tip = t(state.lang, 'fitTileWarning');
@@ -810,6 +1237,7 @@ function flushTypedRedraw() {
  * a blank card then. Until every tile can, the print preview keeps its last sheets.
  */
 function tileShowsMode(item, assetMode, changing = false) {
+  if (item.qualityRefreshing) return false;
   if (item.paintedMode === assetMode || item.drawEnded === item.draws) return true;
   return item.paintedMode === undefined && !changing;
 }
@@ -822,7 +1250,7 @@ function tileShowsMode(item, assetMode, changing = false) {
  * started with and only the latest draw paints, so of quick switches the last one wins.
  */
 function setAssetMode(mode) {
-  const next = mode === ASSET_MODE_LOSSLESS && state.losslessAvailable ? ASSET_MODE_LOSSLESS : ASSET_MODE_STANDARD;
+  const next = mode === ASSET_MODE_LOSSLESS ? ASSET_MODE_LOSSLESS : ASSET_MODE_STANDARD;
   if (dom.assetModeSwitch) dom.assetModeSwitch.checked = next === ASSET_MODE_LOSSLESS;
   if (next === state.assetMode) return;
   state.assetMode = next;
@@ -831,67 +1259,119 @@ function setAssetMode(mode) {
   refreshPrintPreview();
 }
 
-/**
- * Shows the Lo-Fi / Hi-Fi switch once the whole lossless pack is known to be there (see
- * detectLossless), set to the saved choice: off, or on with the cards drawn again in Hi-Fi. Until
- * then the hidden switch holds that choice (see js/settings.js), and a reset or a Save meanwhile
- * changes what it holds.
- */
-function offerLossless() {
-  if (!dom.assetModeGroup || !dom.assetModeSwitch) return;
-  const wanted = readSettings()['asset-mode-switch'] === true;
-  state.losslessAvailable = true;
-  dom.assetModeGroup.hidden = false;
-  setAssetMode(wanted ? ASSET_MODE_LOSSLESS : ASSET_MODE_STANDARD);
-  syncResetButtons();
-}
+// ---------------------------------------------------------------------------------------------
+// Card image quality on each tile (C04 v1): a Hi-Fi file that fails is replaced by its own Lo-Fi
+// file on the cards that use it, with a warning and Retry beside the card; a source with no usable
+// file leaves the card unavailable, never drawn without it.
 
-/**
- * The lossless files cannot be used: the switch goes away and the cards are drawn again in Lo-Fi,
- * once (see setAssetMode). Drawings still under way in Hi-Fi are dropped by it: each tile, the
- * edit dialog and the print preview keep their last whole picture meanwhile.
- */
-function dropLossless() {
-  state.losslessAvailable = false;
-  if (dom.assetModeGroup) {
-    dom.assetModeGroup.hidden = true;
-    dom.assetModeGroup.classList.remove('help-dismissed');
+// The tile part each source role names in a warning
+const QUALITY_PART_KEYS = {
+  frame: 'qualityPartFrame',
+  donor: 'qualityPartLinkRating',
+  attribute: 'qualityPartAttribute',
+  stars: 'qualityPartStars',
+  icon: 'qualityPartIcon',
+  logo: 'qualityPartLogo',
+  marker: 'qualityPartLinkMarker',
+  digit: 'qualityPartLinkRating',
+  border: 'qualityPartBorder',
+};
+
+/** The parts of a card named by results (role and all), in the interface language, as a list. */
+function qualityParts(results) {
+  const names = [...new Set(results.map((r) => t(state.lang, QUALITY_PART_KEYS[r.role] ?? 'qualityPartFrame')))];
+  try {
+    return new Intl.ListFormat(state.lang, { type: 'conjunction' }).format(names);
+  } catch {
+    return names.join(', ');
   }
-  setAssetMode(ASSET_MODE_STANDARD);
-  // The saved choice is kept as it is: the hidden switch holds it again (see js/settings.js)
-  syncResetButtons();
 }
 
 /**
- * A lossless file failed while the cards were drawn in `assetMode` (a tile, the edit dialog or
- * the print preview; an export says it in its own words). While that is the mode shown, Hi-Fi is
- * switched off (see dropLossless) and the status line says so, never silently. A drawing that
- * started in Hi-Fi before a switch back to Lo-Fi is out of date: it changes nothing. Each of them
- * tells this only for work still shown: a failure that only work left behind waited for (a draw
- * replaced since, a removed tile, a closed dialog, sheets no longer asked for) keeps Hi-Fi.
+ * Writes a tile's quality warning and Retry from the results of what it shows (sources, see
+ * prepareCard), or from item.quality when sources is left out (a language change). A tile with no
+ * failed source shows neither; focus on a Retry that goes away moves to the tile's Edit button.
  */
-function losslessFailed(err, assetMode) {
-  console.warn('[Assets] Lossless file unavailable:', err);
-  if (assetMode !== ASSET_MODE_LOSSLESS || state.assetMode !== ASSET_MODE_LOSSLESS) return;
-  dropLossless();
-  reportAlways(null, 'losslessUnavailable', undefined, 'warn');
-}
-
-/**
- * Shows the switch when the whole lossless pack is there. The local server says so for its own
- * files, and only it: the page's own check is never used then. A page with no local server checks
- * the files itself, in the background, once the standard files have loaded, so it holds up no
- * startup, import or export. No pack, or any doubt, leaves the switch hidden, silently.
- */
-async function detectLossless(backend, coreAssets) {
-  const { python, losslessAssets } = await backend;
-  if (python) {
-    if (losslessAssets) offerLossless();
-    return;
+function syncTileQuality(item, sources = item.quality?.sources ?? [], unavailable = item.quality?.unavailable) {
+  item.quality = { sources, unavailable: !!unavailable };
+  if (!item.qualityWarning) return;
+  const failed = sources.filter((s) => s.failures.length > 0);
+  const unusable = failed.filter((s) => s.drawn === null);
+  const show = failed.length > 0 || !!unavailable;
+  if (show) {
+    const key = unavailable ? 'qualityTileUnavailable' : 'qualityTileFallback';
+    item.qualityText.textContent = t(state.lang, key, { parts: qualityParts(unavailable ? unusable : failed) });
+    const tiles = state.deck.filter((d) => d.section === item.section);
+    item.qualityRetry.textContent = t(state.lang, 'qualityRetry');
+    item.qualityRetry.setAttribute(
+      'aria-label',
+      t(state.lang, 'qualityRetryName', {
+        name: item.model?.name ?? item.cardJson?.name ?? '',
+        section: sectionName(item.section),
+        position: tiles.indexOf(item) + 1,
+      })
+    );
   }
-  await coreAssets.catch(() => {});
-  if (await verifyLosslessAssetsStatic()) offerLossless();
+  const hadFocus = document.activeElement === item.qualityRetry;
+  item.qualityWarning.hidden = !show;
+  item.canvas?.closest('.proxy-card-item')?.classList.toggle('is-unavailable', !!unavailable);
+  if (!show && hadFocus) (item.editBtn ?? item.qtyInput)?.focus();
 }
+
+/**
+ * The tile cannot be drawn: a source it needs has no usable file (results say which). It shows a
+ * plain placeholder, never an earlier picture, and is not ready for the print preview or a PDF.
+ */
+function showTileUnavailable(item, results) {
+  const canvas = item.canvas;
+  canvas.width = CARD_WIDTH;
+  canvas.height = CARD_HEIGHT;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#2b2b2b';
+  ctx.fillRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
+  item.painted = null;
+  item.paintedMode = undefined;
+  syncTileQuality(item, results, true);
+  refreshPrintPreview();
+}
+
+/** Whether a tile cannot be drawn at all (see showTileUnavailable): the print preview says so. */
+function tileBlocked(item) {
+  return !!item.quality?.unavailable;
+}
+
+/**
+ * Retry on a tile: its failed sources are read again from the network (see retryAssetSources),
+ * then every card still using one of them is drawn again, once, with the editor and print preview.
+ * Warnings clear only when those fresh draws succeed.
+ */
+function retryTileSources(item) {
+  if (!state.deck.includes(item)) return;
+  const ids = [...new Set((item.quality?.sources ?? []).filter((s) => s.failures.length > 0).map((s) => s.assetId))];
+  if (ids.length === 0) return;
+  retryAssetSources(ids);
+  refreshQualitySubscribers(ids);
+  refreshCardEditAssets();
+}
+
+/** Redraws the current tile and sheet subscribers of sources already invalidated by Retry. */
+function refreshQualitySubscribers(assetIds) {
+  const ids = new Set(assetIds);
+  if (ids.size === 0) return;
+  const users = state.deck.filter((item) => {
+    const sources = item.quality?.sources ?? [];
+    return sources.some((source) => ids.has(source.assetId)) ||
+      (item.model && compositionSources(item.model, state.watermark).some((id) => ids.has(id)));
+  });
+  Promise.all(users.map((item) => renderDeckItem(item, { qualityOnly: true }))).catch((err) => console.error(err));
+  refreshPrintPreview();
+}
+
+/** A view (editor or print preview) reports a source problem it handles itself: logged only. */
+function viewSourceProblem(err) {
+  console.warn('[Assets] Source unavailable in a view:', err);
+}
+
 
 // Tokens loaded before ./token_stats.json arrived were drawn without their stats. Once it has
 // loaded, the ones it fills are drawn again; if it is missing they keep what they have.
@@ -955,19 +1435,41 @@ function tokenStatsForExport(owner) {
  * isTileUnchanged), only the images the PDF prints.
  */
 function takeExportSnapshot() {
+  const deck = snapshotOf(deckDoc);
+  // One photo read per tile, shared by its runs
+  const photos = new Map();
+  const photoOf = (item) => {
+    if (!photos.has(item)) {
+      const photo = readPhoto(item);
+      // Waited for when the PDF job seals its cards (Export PDF): unread if the export ends first
+      photo.catch(() => {});
+      photos.set(item, photo);
+    }
+    return photos.get(item);
+  };
   return {
     settings: readSettings(),
     assetMode: state.assetMode,
     view: cardView(),
     pdf: { ...state.pdf },
     back: { ...state.back },
-    tiles: state.deck.map((item) => {
-      const photo = readPhoto(item);
-      // Waited for when the cards are made (see exportItems): unread if the export ends first
-      photo.catch(() => {});
+    // The committed deck it prints (C01): its instance, revision and copies in order
+    deck,
+    // The copies in order, as runs of one tile each (see runsOf), with that tile's card as it is now
+    tiles: runsOf(deck).map((run) => {
+      const item = tilesById.get(run.tileId);
       const key = editKeyOf(item);
       const revision = state.textOverrides.revision(key);
-      return { item, qty: item.qty, input: tileInput(item), key, revision, photo };
+      return {
+        item,
+        qty: run.copyIds.length,
+        copyIds: run.copyIds,
+        section: run.section,
+        input: tileInput(item),
+        key,
+        revision,
+        photo: photoOf(item),
+      };
     }),
   };
 }
@@ -987,41 +1489,6 @@ function isTileUnchanged(snapshot, tile) {
     editKeyOf(item) === key &&
     state.textOverrides.revision(key) === revision
   );
-}
-
-/**
- * The cards of a snapshot (see takeExportSnapshot) as the exporters take them: each card's model
- * and quantity, and tileCanvas, which gives the tile while it shows that very card drawn in full
- * (else null: the card is drawn on its own); tile and shown are its tile and what that tile shows
- * then (see matchingPaints). A photo is printed from its copy, through an object URL added to
- * urls, which the caller releases; the URLs are made once every card is ready, so a card that
- * fails leaves none behind.
- */
-async function exportItems(snapshot, urls) {
-  const cards = await Promise.all(
-    snapshot.tiles.map(async ({ item, qty, input, photo }) => {
-      const { model } = await buildModel(input, snapshot.view);
-      return { item, qty, model, copy: await photo };
-    })
-  );
-  // The photos' URLs are made only once every card is ready: a card that fails leaves none
-  return cards.map(({ item, qty, model, copy }) => {
-    // A tile is printed only while it shows the card in the images the PDF prints
-    const shown = paintKey(model, snapshot.view.watermark, snapshot.assetMode);
-    let printed = model;
-    if (copy) {
-      const url = URL.createObjectURL(copy);
-      urls.push(url);
-      printed = { ...model, artworkUrl: url };
-    }
-    return {
-      model: printed,
-      qty,
-      tile: item,
-      shown,
-      tileCanvas: () => (item.painted === shown ? item.canvas : null),
-    };
-  });
 }
 
 /**
@@ -1083,7 +1550,11 @@ async function unsettledTextFit(snapshot, viaServer, extra = new Map()) {
 // The layout of each box (see textFitLayouts) of a card drawn from `base`, a generated model (see
 // buildModel), with `edits`, by box key
 function fitLayoutsWith(base, edits) {
-  const model = applyCardText(applyCardEdits({ ...base }, edits, state.lang), state.cardText, edits);
+  const model = applyCardText(
+    applyCardEdits({ ...base }, edits, state.lang, { magicWording: state.useMagicWording }),
+    state.cardText,
+    edits
+  );
   return new Map(textFitLayouts(model).map(({ key, signature }) => [key, signature]));
 }
 
@@ -1205,7 +1676,7 @@ async function settleTextFit(snapshot, viaServer) {
   } else if (answer !== 'shrink') {
     const uid = answer.startsWith('edit:') ? answer.slice(5) : null;
     const item = uid && state.deck.find((d) => String(d.uid) === uid);
-    if (item) openCardEditDialog(item);
+    if (item) openOtherEditor(item);
     return false;
   }
   for (const [key, chosen] of choices) {
@@ -1220,22 +1691,6 @@ async function settleTextFit(snapshot, viaServer) {
     }
   }
   return true;
-}
-
-/**
- * Settles once the tiles about to show the cards a PDF prints show them, so the PDF can print
- * those tiles as they are. A tile that shows its card already, or whose draw paints something
- * else (a change made since, which can wait on an image the PDF does not need), is not waited
- * for: the PDF prints that card from its own drawing (see exportItems' tileCanvas).
- */
-async function matchingPaints(items) {
-  await Promise.all(
-    items.map(async ({ tile, shown }) => {
-      if (tile.painted === shown) return;
-      const plan = await tile.paintPlan;
-      if (plan?.key === shown) await plan.done;
-    })
-  );
 }
 
 /**
@@ -1258,70 +1713,89 @@ async function handleRefetchTokenStats() {
 }
 
 /**
- * Adds a card made in the app, or a duplicate, to the deck, drawing only its tile: right after
- * `after` while that is in the deck, else at the end.
+ * Commits a change made by `change(doc)` (a deck_state transition giving { doc, … }), with the
+ * runtime items of its new tiles (`added`, by tile ID). A refused change (DeckStateError) changes
+ * nothing and says why on the status line.
+ * @returns {object|null} what the transition gave, or null when it was refused
  */
-async function appendDeckItem(item, after = null) {
-  const at = state.deck.indexOf(after);
-  const cardEl = createCardElement(item);
-  if (at >= 0) {
-    state.deck.splice(at + 1, 0, item);
-    dom.previewGrid.querySelector(`[data-uid="${after.uid}"]`).after(cardEl);
-  } else {
-    state.deck.push(item);
-    dom.previewGrid.appendChild(cardEl);
+function commitChange(change, added = new Map(), owner = null) {
+  let result;
+  try {
+    result = change(deckDoc);
+  } catch (err) {
+    if (!(err instanceof DeckStateError)) throw err;
+    reportDeckError(err, owner);
+    return null;
   }
-  updateTotalBadge();
-  await renderDeckItem(item);
-  cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (result.doc !== deckDoc) applyDoc(result.doc, added);
+  return result;
+}
+
+/** Says why the deck refused a change, in place of the status line's message. */
+function reportDeckError(err, owner = null) {
+  const key = err.code === 'capacity' ? 'errorDeckTooLarge' : err.code === 'quantity' ? 'qtyInvalid' : 'errorDeckChange';
+  const text = t(state.lang, key, { max: MAX_DECK_COPIES });
+  // An import's refusal belongs to that import's status line (its owner), like its other results
+  if (owner) writeStatus(owner, text, 'error');
+  else setStatus(text, 'error');
 }
 
 /**
- * Adds one blank Token ('monster' or 'nonmonster') to the end of the deck.
+ * Adds a card made in the app (a blank Token, a custom card) to the deck as a new tile of one
+ * copy, in its own new edit group (the item's editKey, see openCardCreator), and draws it: in the
+ * section its type or the header's destination gives, or right after the tile `after` in that
+ * tile's section (a custom copy of it).
+ */
+async function appendMadeHere(item, after = null) {
+  const source = after && state.deck.includes(after) ? after : null;
+  const section = source ? source.section : sectionForMadeHere(item, currentDestination());
+  const spec = {
+    section,
+    kind: kindOf(item.cardJson),
+    canonicalId: null,
+    artworkId: null,
+    rawPasscode: null,
+    qty: 1,
+    defaultKey: null,
+    editGroupId: item.editKey ?? deckIds.group(),
+  };
+  const added = new Map();
+  const done = commitChange((doc) => {
+    const result = appendTiles(doc, [spec], deckIds, { after: source?.tileId ?? null });
+    added.set(result.tileIds[0], item);
+    return result;
+  }, added);
+  if (!done) return;
+  await renderDeckItem(item);
+  item.cardEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+/**
+ * Adds one blank Token ('monster' or 'nonmonster') at the end of the header's destination.
  */
 async function addBlankToken(kind) {
   const uid = uidCounter++;
-  await appendDeckItem({
-    uid,
-    cardJson: createBlankTokenCardJson(kind, uid),
-    qty: 1,
-    artIndex: 0,
-    useEdisonErrata: null,
-    customArtUrl: null,
-    model: null,
-    canvas: null,
-    errataBtn: null,
-  });
+  await appendMadeHere(newItem({ uid, cardJson: createBlankTokenCardJson(kind, uid), editKey: deckIds.group() }));
 }
 
 /**
- * Opens the card creator on a new Normal monster; its Save adds the card to the end of the deck.
+ * Opens the card creator on a new Normal monster; its Save adds the card at the end of its
+ * section (Extra for an Extra Deck type, else the header's destination). Its edits are kept
+ * under the new card's own edit group from the start.
  */
 function openCardCreator() {
   const uid = uidCounter++;
-  const item = {
-    uid,
-    cardJson: createCustomCardJson('normal', uid),
-    qty: 1,
-    artIndex: 0,
-    useEdisonErrata: null,
-    customArtUrl: null,
-    model: null,
-    canvas: null,
-    errataBtn: null,
-  };
-  openCardEditDialog(item, { context: 'new', onCreate: appendDeckItem });
+  const item = newItem({ uid, cardJson: createCustomCardJson('normal', uid), editKey: deckIds.group() });
+  openOtherEditor(item, { context: 'new', onCreate: (created) => appendMadeHere(created) });
 }
 
 // Photos let go of while the edit dialog was open (see releasePhoto)
 const photosToRelease = new Set();
 
 /**
- * Lets go of a photo's object URL a tile no longer shows (its photo stepped off, replaced or
- * reset, the tile removed, the list replaced or cleared): revoked, and its image forgotten (see
- * releaseObjectUrl). Every tile, custom copy and PDF has its own URL of a photo, so no other card
- * loses it; a tile that still shows the URL keeps it. While the edit dialog is open, which shows a
- * tile's photo, it is let go of once the dialog closes.
+ * Lets go of a group's photo when it is replaced, reset or no longer retained. All of the group's
+ * tiles use the same URL, and detached drafts have their own. If the edit dialog might still show
+ * the old photo, defer releasing it until the dialog closes. PDF snapshots capture the bytes.
  */
 function releasePhoto(url) {
   if (!url) return;
@@ -1333,8 +1807,23 @@ function releaseUnusedPhotos() {
   if (dom.cardEditModal.open) return;
   for (const url of photosToRelease) {
     photosToRelease.delete(url);
-    if (!state.deck.some((item) => item.customArtUrl === url)) releaseObjectUrl(url);
+    const inUse =
+      [...state.photosByGroup.values()].includes(url) ||
+      state.deck.some((item) => item.customArtUrl === url) ||
+      pendingSplit?.item.customArtUrl === url;
+    if (!inUse) releaseObjectUrl(url);
   }
+}
+
+/** Changes a shared replacement and returns the URL to release after the group redraws. */
+function setGroupPhoto(key, url) {
+  const previous = state.photosByGroup.get(key) ?? null;
+  if (url) state.photosByGroup.set(key, url);
+  else state.photosByGroup.delete(key);
+  for (const item of state.deck) {
+    if (item.editKey === key) item.customArtUrl = url;
+  }
+  return previous === url ? null : previous;
 }
 
 /**
@@ -1351,7 +1840,8 @@ function readPhoto(item) {
  * Opens the card creator on a copy of a deck item's card, of the same type, starting from the
  * tile's model (its edits included) and showing the same artwork, from the card's own artworks or
  * a copy of its photo (`photo`, a Blob read with readPhoto). Its Save adds the custom card right
- * after the item, or at the end once the item has left the deck.
+ * after the item in its section, or at the end of its own once the item has left the deck. It is
+ * a new card with its own edits and no artwork link.
  */
 function openCustomCopy(source, photo) {
   const { cardJson } = source;
@@ -1360,83 +1850,94 @@ function openCustomCopy(source, photo) {
   const hasLevel = model.cardCategory === 'monster' && model.frameType !== 'link';
   if (hasLevel && typeof model.level !== 'number') model.level = 0;
   const uid = uidCounter++;
-  const copy = createCustomCardJson(model.frameType, uid);
+  // The creator's type comes from what the card is, never from a decorative frame (P05 creatorTypeOf)
+  const copy = createCustomCardJson(creatorTypeOf(model), uid);
   if (cardJson.card_images?.length > 0) copy.card_images = cardJson.card_images;
   // A copy of a real card, or of such a copy, prints that card's set code
   const sourceId = isMadeHere(cardJson) ? cardJson.sourceId : cardJson.id;
   if (sourceId) copy.sourceId = sourceId;
   // Never share an object URL between two cards: the dialog owns its own URL of the same photo
   const art = photo ? URL.createObjectURL(photo) : null;
-  const item = {
-    uid,
-    cardJson: copy,
-    qty: 1,
-    artIndex: model.artIndex,
-    useEdisonErrata: null,
-    customArtUrl: null,
-    model,
-    canvas: null,
-    errataBtn: null,
-  };
-  return openCardEditDialog(item, { context: 'copy', art, onCreate: (created) => appendDeckItem(created, source) });
+  const item = newItem({ uid, cardJson: copy, artIndex: model.artIndex, model, editKey: deckIds.group() });
+  return openCardEditDialog(item, {
+    context: 'copy',
+    art,
+    // The source group's record, so the copy starts from its choices (dormant ones included, P05)
+    edits: state.textOverrides.get(editKeyOf(source)),
+    onCreate: (created) => appendMadeHere(created, source),
+  });
 }
 
 /**
- * The artworks shown by the tiles linked to a deck item. Tiles are linked when ⧉ adds the same
- * card again (see duplicateCard): they share one `artLink` key and keep to different artworks. A
- * tile never duplicated that way is linked to nothing.
+ * The artworks a tile may not show, by index into its card's artworks: those its artwork link's
+ * other tiles show (see heldArtworks). An ordinary tile holds none, whatever shares its edits.
  */
-function linkedArtworks(item) {
-  if (!item.artLink) return new Set();
-  const linked = state.deck.filter((d) => d !== item && d.artLink === item.artLink);
-  return new Set(linked.map((d) => d.model.artIndex));
+function heldArtIndexes(item) {
+  const held = heldArtworks(deckDoc, item.tileId);
+  const images = item.cardJson.card_images ?? [];
+  return new Set(images.map((img, n) => (held.has(String(img?.id)) ? n : -1)).filter((n) => n >= 0));
 }
 
 /**
- * ⧉ on a tile. A real card with an artwork that neither it nor a linked tile shows offers those
- * artworks: Add puts the card in again right after the tile with the one picked, linked to it.
- * Any other card, or "Make a custom card", opens the card creator on a copy of the tile.
+ * ⧉ on a tile. A catalog card with an artwork that neither it nor a tile of its artwork link
+ * shows offers those artworks: Add puts one new copy right after the tile, in its section, on a
+ * new tile with the artwork picked, sharing its edits and its artwork link (both get a new one if
+ * it had none). The choice is checked again against the deck as it is when Add is clicked. Any
+ * other card, or "Make a custom card", opens the card creator on a copy of the tile instead.
  */
 async function duplicateCard(item) {
   // There is nothing to copy before the tile's first draw
-  if (!item.model) return;
-  const held = linkedArtworks(item).add(item.model.artIndex);
-  const free = isMadeHere(item.cardJson)
-    ? []
-    : item.cardJson.card_images.map((_, n) => n).filter((n) => !held.has(n));
+  if (!item.model || !commitPendingQuantities()) return;
+  const catalog = ['catalog', 'catalogToken'].includes(kindOf(item.cardJson)) && item.artworkId !== null;
+  const held = heldArtIndexes(item);
+  const shown = artIndexOfId(item.cardJson, item.artworkId ?? null);
+  const free = catalog
+    ? item.cardJson.card_images.map((_, n) => n).filter((n) => n !== shown && !held.has(n))
+    : [];
   // Read the photo before the dialog: the list can be replaced while it is open
   const photo = readPhoto(item);
   // Only Make a custom card waits for it: Add and closing the dialog leave it, read or failed
   photo.catch(() => {});
   const copyWithPhoto = async () => {
+    const request = beginEditorRequest();
     try {
-      await openCustomCopy(item, await photo);
+      const original = await photo;
+      if (request === editorRequest && !dom.cardEditModal.open) await openCustomCopy(item, original);
     } catch (err) {
       console.error(err);
     }
   };
   if (free.length === 0) return copyWithPhoto();
 
+  // Add says where the copy goes: the source's section
+  if (dom.duplicateAddBtn) {
+    dom.duplicateAddBtn.textContent = t(state.lang, 'duplicateAddToSection', { section: sectionName(item.section) });
+  }
+  const revision = deckDoc.revision;
   const { choice, artIndex } = await openDuplicateDialog(item, free);
+  if (dom.duplicateAddBtn) dom.duplicateAddBtn.textContent = t(state.lang, 'duplicateAddBtn');
   if (choice === 'custom') return copyWithPhoto();
   if (choice !== 'add') return;
-  item.artLink ??= item.uid;
-  await appendDeckItem(
-    {
-      uid: uidCounter++,
-      cardJson: item.cardJson,
-      qty: 1,
-      artIndex,
-      useEdisonErrata: item.useEdisonErrata,
-      customArtUrl: null,
-      model: null,
-      canvas: null,
-      errataBtn: null,
-      artLink: item.artLink,
-      editKey: editKeyOf(item),
-    },
-    item
-  );
+  // Out of date: the deck changed while the dialog was open, so the choice is not made
+  if (deckDoc.revision !== revision || !state.deck.includes(item)) {
+    setStatus(t(state.lang, 'errorDeckChanged'), 'warn');
+    return;
+  }
+  const copy = newItem({
+    cardJson: item.cardJson,
+    artIndex,
+    useEdisonErrata: item.useEdisonErrata,
+  });
+  const added = new Map();
+  const done = commitChange((doc) => {
+    const result = duplicateAdd(doc, item.tileId, artworkIdAt(item.cardJson, artIndex), deckIds);
+    added.set(result.tileId, copy);
+    return result;
+  }, added);
+  if (!done) return;
+  announce(t(state.lang, 'duplicatedStatus', { name: item.model.name, section: sectionName(item.section) }));
+  await renderDeckItem(copy);
+  copy.cardEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function createCardElement(item) {
@@ -1463,10 +1964,26 @@ function createCardElement(item) {
   item.fitWarning = fitWarning;
   canvasWrap.appendChild(fitWarning);
 
+  // Quality warning and Retry (see syncTileQuality), outside the canvas and the quantity controls
+  const qualityWarning = document.createElement('div');
+  qualityWarning.className = 'tile-quality-warning';
+  qualityWarning.hidden = true;
+  const qualityText = document.createElement('span');
+  qualityText.className = 'tile-quality-text';
+  const qualityRetry = document.createElement('button');
+  qualityRetry.type = 'button';
+  qualityRetry.className = 'btn-mini tile-quality-retry';
+  qualityRetry.addEventListener('click', () => retryTileSources(item));
+  qualityWarning.append(qualityText, qualityRetry);
+  item.qualityWarning = qualityWarning;
+  item.qualityText = qualityText;
+  item.qualityRetry = qualityRetry;
+
   const controls = document.createElement('div');
   controls.className = 'proxy-card-controls';
 
-  // Quantity controls: [-] N [+]
+  // Quantity controls, unbroken: [−] [N] [+] [marker]. N is typed: a draft until Enter or leaving
+  // the field commits it (see commitQuantity); Escape puts the committed quantity back
   const qtyGroup = document.createElement('div');
   qtyGroup.className = 'qty-group';
 
@@ -1474,29 +1991,55 @@ function createCardElement(item) {
   minusBtn.type = 'button';
   minusBtn.className = 'btn-mini';
   minusBtn.textContent = '−';
-  minusBtn.addEventListener('click', () => {
-    if (item.qty > 1) {
-      item.qty--;
-      qtySpan.textContent = String(item.qty);
-      updateTotalBadge();
+  minusBtn.addEventListener('click', () => stepQuantity(item, -1));
+
+  const qtyInput = document.createElement('input');
+  qtyInput.type = 'text';
+  qtyInput.inputMode = 'numeric';
+  qtyInput.autocomplete = 'off';
+  qtyInput.spellcheck = false;
+  qtyInput.className = 'qty-input';
+  qtyInput.value = String(item.qty);
+  item.qtyInput = qtyInput;
+  qtyInput.addEventListener('input', () => {
+    item.qtyDraft = qtyInput.value;
+    clearQuantityError(item);
+  });
+  qtyInput.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitQuantity(item);
+    } else if (e.key === 'Escape' && item.qtyDraft !== undefined && item.qtyDraft !== null) {
+      // Escape takes back what was typed; it is not passed on to close anything
+      e.preventDefault();
+      e.stopPropagation();
+      revertQuantity(item);
     }
   });
-
-  const qtySpan = document.createElement('span');
-  qtySpan.className = 'qty-value';
-  qtySpan.textContent = String(item.qty);
+  qtyInput.addEventListener('blur', () => {
+    if (item.qtyDraft !== undefined && item.qtyDraft !== null) commitQuantity(item, { focusOnError: false });
+  });
 
   const plusBtn = document.createElement('button');
   plusBtn.type = 'button';
   plusBtn.className = 'btn-mini';
   plusBtn.textContent = '+';
-  plusBtn.addEventListener('click', () => {
-    item.qty++;
-    qtySpan.textContent = String(item.qty);
-    updateTotalBadge();
-  });
+  plusBtn.addEventListener('click', () => stepQuantity(item, 1));
 
-  qtyGroup.append(minusBtn, qtySpan, plusBtn);
+  // P03's marker goes right after +, inside the group (one slot; nothing in print)
+  const markerSlot = document.createElement('span');
+  markerSlot.className = 'qty-marker-slot';
+  markerSlot.dataset.markerSlot = '';
+  item.markerSlot = markerSlot;
+
+  const qtyError = document.createElement('p');
+  qtyError.className = 'qty-error';
+  qtyError.id = `qty-error-${item.uid}`;
+  qtyError.hidden = true;
+  item.qtyError = qtyError;
+
+  qtyGroup.append(minusBtn, qtyInput, plusBtn, markerSlot);
 
   // Artwork switcher: < 1/N >
   // The < > buttons' rows for item.tileLabels below; none on a card with a single artwork
@@ -1521,34 +2064,8 @@ function createCardElement(item) {
     nextArtBtn.className = 'btn-mini';
     nextArtBtn.textContent = '›';
 
-    const cycleArt = async (delta) => {
-      let next;
-      if (item.artLink) {
-        // A linked tile steps from the artwork it shows to the next one no linked tile shows, and
-        // stays where it is when there is none
-        const held = linkedArtworks(item);
-        const shown = item.model.artIndex;
-        next = shown;
-        do {
-          next = (next + delta + artCount) % artCount;
-        } while (held.has(next) && next !== shown);
-        if (next === shown) return;
-      } else {
-        next = (shownArtIndex(item) + delta + artCount) % artCount;
-      }
-      // Stepping drops the tile's photo, let go of once the tile shows the artwork instead
-      const photo = item.customArtUrl;
-      item.customArtUrl = null;
-      item.artIndex = next;
-      try {
-        await renderDeckItem(item);
-      } finally {
-        releasePhoto(photo);
-      }
-    };
-
-    prevArtBtn.addEventListener('click', () => cycleArt(-1));
-    nextArtBtn.addEventListener('click', () => cycleArt(1));
+    prevArtBtn.addEventListener('click', () => cycleArt(item, -1));
+    nextArtBtn.addEventListener('click', () => cycleArt(item, 1));
     artGroup.append(prevArtBtn, artLabel, nextArtBtn);
     artTileLabels.push([prevArtBtn, 'cardPrevArtLabel', true], [nextArtBtn, 'cardNextArtLabel', true]);
   }
@@ -1563,9 +2080,14 @@ function createCardElement(item) {
   item.errataBtn = errataBtn;
   syncCardErrataButton(item);
   errataBtn.addEventListener('click', async () => {
+    if (!commitPendingQuantities() || !state.deck.includes(item)) return;
     const current = item.useEdisonErrata ?? state.useEdisonErrata;
-    item.useEdisonErrata = !current;
-    await renderDeckItem(item);
+    state.errataByGroup.set(item.editKey, !current);
+    for (const sibling of state.deck) {
+      if (sibling.editKey === item.editKey) sibling.useEdisonErrata = !current;
+    }
+    touchDeck();
+    await rerenderItemsWithId(item.editKey);
   });
 
   // A button, so the photo can be picked from the keyboard too; it opens the hidden file input
@@ -1582,12 +2104,13 @@ function createCardElement(item) {
   uploadInput.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const replaced = item.customArtUrl;
-    item.customArtUrl = URL.createObjectURL(file);
     // Clear the input so picking the same file again after a reset still fires 'change'
     e.target.value = '';
+    if (!commitPendingQuantities() || !state.deck.includes(item)) return;
+    const replaced = setGroupPhoto(item.editKey, URL.createObjectURL(file));
+    touchDeck();
     try {
-      await renderDeckItem(item);
+      await rerenderItemsWithId(item.editKey);
     } finally {
       releasePhoto(replaced);
     }
@@ -1600,11 +2123,11 @@ function createCardElement(item) {
   resetArtBtn.hidden = !item.customArtUrl;
   item.resetArtBtn = resetArtBtn;
   resetArtBtn.addEventListener('click', async () => {
-    const photo = item.customArtUrl;
-    if (!photo) return;
-    item.customArtUrl = null;
+    if (!commitPendingQuantities() || !state.deck.includes(item) || !item.customArtUrl) return;
+    const photo = setGroupPhoto(item.editKey, null);
+    touchDeck();
     try {
-      await renderDeckItem(item);
+      await rerenderItemsWithId(item.editKey);
     } finally {
       releasePhoto(photo);
     }
@@ -1615,10 +2138,29 @@ function createCardElement(item) {
   editBtn.className = 'btn-mini btn-edit-text';
   editBtn.textContent = '✎';
   item.editBtn = editBtn;
-  editBtn.addEventListener('click', () => openCardEditDialog(item));
+  const edit = () => {
+    if (commitPendingQuantities()) openOtherEditor(item);
+  };
+  editBtn.addEventListener('click', edit);
   // A click or tap on the card itself does the same
-  canvasWrap.addEventListener('click', () => openCardEditDialog(item));
+  canvasWrap.addEventListener('click', edit);
   syncCardActionButtons(item);
+
+  // ✂ Split one copy off to edit it alone (see startSplit): shown while its edits are shared
+  const splitBtn = document.createElement('button');
+  splitBtn.type = 'button';
+  splitBtn.className = 'btn-mini btn-split';
+  splitBtn.textContent = '✂';
+  item.splitBtn = splitBtn;
+  splitBtn.addEventListener('click', () => startSplit(item));
+
+  const moveBtn = document.createElement('button');
+  moveBtn.type = 'button';
+  moveBtn.className = 'btn-mini btn-move';
+  moveBtn.textContent = '⇄';
+  moveBtn.setAttribute('aria-haspopup', 'dialog');
+  item.moveBtn = moveBtn;
+  moveBtn.addEventListener('click', () => openMoveDialog(item));
 
   const duplicateBtn = document.createElement('button');
   duplicateBtn.type = 'button';
@@ -1630,13 +2172,7 @@ function createCardElement(item) {
   removeBtn.type = 'button';
   removeBtn.className = 'btn-mini btn-remove';
   removeBtn.textContent = '×';
-  removeBtn.addEventListener('click', () => {
-    state.deck = state.deck.filter((d) => d.uid !== item.uid);
-    leaveDeck(item);
-    releasePhoto(item.customArtUrl);
-    cardEl.remove();
-    updateTotalBadge();
-  });
+  removeBtn.addEventListener('click', () => removeDeckTile(item));
 
   // Their tooltips and names, written again when the language changes (see syncTileLabels): a
   // button that shows a symbol (−, +, ×, ⧉, ✎…) is named by its tooltip, so it is announced by
@@ -1648,25 +2184,1031 @@ function createCardElement(item) {
     [uploadBtn, 'cardUploadArtTooltip', true],
     [resetArtBtn, 'cardResetArtTooltip', true],
     [editBtn, 'cardEditTooltip', true],
+    [splitBtn, 'cardSplitTooltip', true],
+    [moveBtn, 'cardMoveTooltip', true],
     [duplicateBtn, 'cardDuplicateTooltip', true],
     [removeBtn, 'cardRemoveTooltip', true],
   ];
   syncTileLabels(item);
 
-  actionsGroup.append(errataBtn, uploadBtn, uploadInput, editBtn, resetArtBtn, duplicateBtn, removeBtn);
+  actionsGroup.append(errataBtn, uploadBtn, uploadInput, editBtn, resetArtBtn, splitBtn, moveBtn, duplicateBtn, removeBtn);
   controls.append(qtyGroup, artGroup, actionsGroup);
-  cardEl.append(canvasWrap, controls);
+  cardEl.append(canvasWrap, qualityWarning, controls, qtyError);
 
   return cardEl;
 }
 
-function renderPreviewGrid() {
-  dom.previewGrid.innerHTML = '';
-  for (const item of state.deck) {
-    const cardEl = createCardElement(item);
-    dom.previewGrid.appendChild(cardEl);
+/**
+ * A tile's controls as its deck row is now: the committed quantity (unless a draft is being
+ * typed), the quantity field's name with the card, section and tile, and ✂ while its edits are
+ * shared with other copies or it has an artwork link.
+ */
+function syncTileControls(item, place = null) {
+  if (!item.qtyInput) return;
+  const typing = item.qtyDraft !== undefined && item.qtyDraft !== null;
+  if (!typing) item.qtyInput.value = String(item.qty);
+  let where = place;
+  if (!where) {
+    const tiles = state.deck.filter((d) => d.section === item.section);
+    where = { tile: tiles.indexOf(item) + 1, tiles: tiles.length, groupCopies: editScopeOf(item).copies };
   }
-  updateTotalBadge();
+  item.qtyPlacement = where;
+  syncQuantityLabel(item);
+  if (item.splitBtn) item.splitBtn.hidden = !(where.groupCopies > 1 || item.artLinkId !== null);
+}
+
+/** Refresh the quantity label from the accepted model and the placement assigned by syncGrid. */
+function syncQuantityLabel(item) {
+  if (!item.qtyInput || !item.qtyPlacement) return;
+  const { tile, tiles } = item.qtyPlacement;
+  const name = item.model?.name ?? item.cardJson?.name ?? '';
+  item.qtyInput.setAttribute(
+    'aria-label',
+    t(state.lang, 'cardQtyInputLabel', { name, section: sectionName(item.section), tile, tiles })
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Quantities: typed drafts, committed whole
+
+/**
+ * The quantity typed in a tile's field, read strictly: ASCII digits only (spaces around them
+ * ignored), a positive safe integer, leading zeros dropped. Null for anything else.
+ */
+function readQuantity(text) {
+  const trimmed = String(text ?? '').trim();
+  if (!/^[0-9]+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 1 ? n : null;
+}
+
+function showQuantityError(item, key) {
+  item.qtyError.textContent = t(state.lang, key, { max: MAX_DECK_COPIES });
+  item.qtyError.hidden = false;
+  item.qtyInput.setAttribute('aria-invalid', 'true');
+  item.qtyInput.setAttribute('aria-describedby', item.qtyError.id);
+}
+
+function clearQuantityError(item) {
+  if (!item.qtyError || item.qtyError.hidden) return;
+  item.qtyError.hidden = true;
+  item.qtyError.textContent = '';
+  item.qtyInput.removeAttribute('aria-invalid');
+  item.qtyInput.removeAttribute('aria-describedby');
+}
+
+/** Puts back a tile's committed quantity in place of what was typed. */
+function revertQuantity(item) {
+  item.qtyDraft = null;
+  clearQuantityError(item);
+  item.qtyInput.value = String(item.qty);
+}
+
+/**
+ * Whether a typed quantity is one the deck can take, as the error key to show when it is not.
+ * Checked before any copy is made: a huge but safe number is refused here, not by trying it.
+ */
+function quantityProblem(item, n) {
+  if (n === null) return 'qtyInvalid';
+  try {
+    checkCapacity(deckTotals().total - item.qty + n);
+  } catch {
+    return 'qtyTooLarge';
+  }
+  return null;
+}
+
+/**
+ * The error key for what was typed in a tile's quantity field, or null. Whole digits too large to
+ * count exactly (beyond 9007199254740991) are too many copies, not a malformed number; like any
+ * other amount they are refused here, read as text, before any copy is made.
+ */
+function typedQuantityProblem(item, text) {
+  const n = readQuantity(text);
+  if (n === null && /^0*[1-9][0-9]*$/.test(String(text ?? '').trim())) return 'qtyTooLarge';
+  return quantityProblem(item, n);
+}
+
+/**
+ * Commits what was typed in a tile's quantity field (Enter, or leaving it). An invalid quantity
+ * changes nothing: the field says why, is marked invalid and (unless focusOnError is false) keeps
+ * the focus. The same quantity, even typed with leading zeros, only tidies the field.
+ * @returns {boolean} whether the tile has a valid committed quantity now
+ */
+function commitQuantity(item, { focusOnError = true } = {}) {
+  if (item.qtyDraft === undefined || item.qtyDraft === null) return true;
+  const n = readQuantity(item.qtyDraft);
+  const problem = typedQuantityProblem(item, item.qtyDraft);
+  if (problem) {
+    showQuantityError(item, problem);
+    if (focusOnError) item.qtyInput.focus();
+    return false;
+  }
+  item.qtyDraft = null;
+  clearQuantityError(item);
+  if (n === item.qty) {
+    item.qtyInput.value = String(n);
+    return true;
+  }
+  return applyQuantity(item, n);
+}
+
+/** Sets a tile's committed quantity and says so. */
+function applyQuantity(item, n) {
+  const done = commitChange((doc) => setQuantity(doc, item.tileId, n, deckIds));
+  if (!done) {
+    item.qtyInput.value = String(item.qty);
+    return false;
+  }
+  item.qtyInput.value = String(item.qty);
+  const totals = deckTotals();
+  announce(
+    t(state.lang, 'qtyStatus', {
+      name: item.model?.name ?? item.cardJson?.name ?? '',
+      count: item.qty,
+      section: sectionName(item.section),
+      total: totals[item.section],
+    })
+  );
+  return true;
+}
+
+/**
+ * Commits every quantity still being typed, all or none: before ±, a move, an edit, an import, a
+ * change of view, a PDF or an exchange. When one is invalid nothing is committed, the first
+ * invalid field shows why and takes the focus, and the action does not happen.
+ * @returns {boolean} whether the action can go ahead
+ */
+function commitPendingQuantities() {
+  const typing = state.deck.filter((item) => item.qtyDraft !== undefined && item.qtyDraft !== null);
+  if (typing.length === 0) return true;
+  const problems = typing.map((item) => [item, typedQuantityProblem(item, item.qtyDraft)]);
+  const bad = problems.filter(([, problem]) => problem);
+  if (bad.length > 0) {
+    for (const [item, problem] of bad) showQuantityError(item, problem);
+    bad[0][0].qtyInput.focus();
+    return false;
+  }
+  const total = typing.reduce((sum, item) => sum - item.qty + readQuantity(item.qtyDraft), deckTotals().total);
+  try {
+    checkCapacity(total);
+  } catch {
+    showQuantityError(typing[0], 'qtyTooLarge');
+    typing[0].qtyInput.focus();
+    return false;
+  }
+  return typing.every((item) => commitQuantity(item));
+}
+
+/**
+ * − and +: one step from the committed quantity, once, after any typed quantity is committed (a
+ * typed 3 then + gives 4). Never below one: − on one does nothing (× removes a tile).
+ */
+function stepQuantity(item, delta) {
+  if (!commitPendingQuantities()) return;
+  const n = item.qty + delta;
+  if (n < 1) return;
+  if (quantityProblem(item, n)) {
+    showQuantityError(item, 'qtyTooLarge');
+    return;
+  }
+  applyQuantity(item, n);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Removal, artwork, move
+
+/**
+ * × on a tile: removes it, its copies only (an artwork link it leaves with one tile is cleared).
+ * The focus goes to the next tile's ×, else the previous one's, else the section's heading.
+ */
+function removeDeckTile(item) {
+  if (!state.deck.includes(item)) return;
+  const at = state.deck.indexOf(item);
+  const name = item.model?.name ?? item.cardJson?.name ?? '';
+  const done = commitChange((doc) => removeTile(doc, item.tileId));
+  if (!done) return;
+  const next = state.deck[at] ?? state.deck[at - 1] ?? null;
+  const target = next?.cardEl?.querySelector('.btn-remove');
+  if (target) target.focus();
+  else (state.deck.length > 0 ? sectionHead(state.deck[0].section) : dom.deckTextarea)?.focus();
+  announce(t(state.lang, 'removedStatus', { name }));
+}
+
+/**
+ * ‹ and › on a tile: the previous or next artwork of its card. A tile with an artwork link skips
+ * the artworks its link's other tiles show, and stays where it is when there is none; an
+ * ordinary tile can show any. A shared replacement stays until explicitly reset.
+ */
+async function cycleArt(item, delta) {
+  if (!item.model || !commitPendingQuantities() || !state.deck.includes(item)) return;
+  const artCount = item.cardJson.card_images?.length ?? 1;
+  if (artCount < 2) return;
+  const held = heldArtIndexes(item);
+  const shown = shownArtIndex(item);
+  let next = shown;
+  do {
+    next = (next + delta + artCount) % artCount;
+  } while (held.has(next) && next !== shown);
+  if (next === shown) return;
+  const artworkId = artworkIdAt(item.cardJson, next);
+  if (kindOf(item.cardJson) === 'custom' || artworkId === null) {
+    touchDeck();
+  } else if (!commitChange((doc) => setTileArtwork(doc, item.tileId, artworkId))) {
+    return;
+  }
+  item.artIndex = next;
+  await renderDeckItem(item);
+}
+
+// The tile whose move dialog is open (see openMoveDialog)
+let moving = null;
+
+/**
+ * ⇄ on a tile: asks where to move it (each other section, by name) and, for a tile of two or
+ * more, whether to move one copy or all of them.
+ */
+function openMoveDialog(item) {
+  if (!commitPendingQuantities() || !state.deck.includes(item)) return;
+  moving = { item, revision: deckDoc.revision };
+  const lang = state.lang;
+  const name = item.model?.name ?? item.cardJson?.name ?? '';
+  dom.moveTitle.textContent = t(lang, 'moveTitle', { name, section: sectionName(item.section) });
+  const targets = ['main', 'extra', 'side'].filter((s) => s !== item.section);
+  dom.moveTargets.replaceChildren(
+    ...targets.map((section, i) => {
+      const label = document.createElement('label');
+      label.className = 'edit-chip';
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'move-target';
+      input.value = section;
+      input.checked = i === 0;
+      const text = document.createElement('span');
+      text.className = 'edit-chip-label';
+      text.textContent = sectionName(section);
+      label.append(input, text);
+      return label;
+    })
+  );
+  dom.movePartGroup.hidden = item.qty < 2;
+  dom.movePartOne.checked = true;
+  dom.movePartOneLabel.textContent = t(lang, 'moveOne');
+  dom.movePartAllLabel.textContent = t(lang, 'moveAll', { count: item.qty });
+  dom.moveModal.returnValue = '';
+  dom.moveModal.showModal();
+}
+
+/** The move dialog's Move: moves the tile (or its last copy) to the end of the section chosen. */
+async function finishMove() {
+  const job = moving;
+  moving = null;
+  if (!job) return;
+  const { item } = job;
+  // Out of date: the deck changed meanwhile
+  if (deckDoc.revision !== job.revision || !state.deck.includes(item)) {
+    setStatus(t(state.lang, 'errorDeckChanged'), 'warn');
+    return;
+  }
+  const section = dom.moveTargets.querySelector('input:checked')?.value;
+  const part = item.qty > 1 && dom.movePartOne.checked ? 'last' : 'whole';
+  const partial = part === 'last';
+  const arrived = partial
+    ? newItem({
+        cardJson: item.cardJson,
+        artIndex: item.artIndex,
+        useEdisonErrata: item.useEdisonErrata,
+      })
+    : item;
+  // Both moves keep the existing edit group, including its shared photo. applyDoc gives the
+  // arriving tile that group's replacement while preserving the tile's own selected base.
+  const added = new Map();
+  const done = commitChange((doc) => {
+    const result = moveTile(doc, item.tileId, section, part, deckIds);
+    if (partial) added.set(result.tileId, arrived);
+    return result;
+  }, added);
+  if (!done) return;
+  if (partial) await renderDeckItem(arrived);
+  arrived.moveBtn?.focus();
+  arrived.cardEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const totals = deckTotals();
+  announce(
+    t(state.lang, 'movedStatus', {
+      name: item.model?.name ?? item.cardJson?.name ?? '',
+      count: partial ? 1 : item.qty,
+      section: sectionName(section),
+      main: totals.main,
+      extra: totals.extra,
+      side: totals.side,
+    })
+  );
+}
+
+/** One polite announcement of a finished change (the cards area's live region). */
+function announce(message) {
+  if (!dom.deckAnnouncer) return;
+  dom.deckAnnouncer.textContent = '';
+  // A new node each time, so the same words said twice are read twice
+  requestAnimationFrame(() => {
+    dom.deckAnnouncer.textContent = message;
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Deck exchange: Download .ydk and Copy YDKE (one loss preview, then one output on consent)
+
+// The open review: { id, action, instance, revision, key, payload, projection, trigger, used }
+let exchangeReview = null;
+let exchangeReviews = 0;
+// A clipboard write under way (only one at a time; see proceedExchange)
+let clipboardWrite = null;
+
+// The installed card reference (C02), or null while it is loading or unavailable
+function referenceView() {
+  const ref = getReferenceState();
+  return ref.state === 'ready' ? ref.view : null;
+}
+
+/**
+ * The resolved catalog card and artwork of a card loaded now, by the installed card reference:
+ * its passcode as given (a numeric entry) or the card service's ID. Without a reference, or for a
+ * card it does not know, the card service's ID stands.
+ */
+function catalogIdentity(cardJson, raw) {
+  const fallback = String(cardJson.id);
+  const view = referenceView();
+  if (!view) return fallback;
+  for (const code of [raw, fallback]) {
+    if (code === null || code === undefined) continue;
+    const found = view.resolve(String(code));
+    if ((found?.match === 'primary' || found?.match === 'alias') && found.canonicalId) return found.canonicalId;
+  }
+  return fallback;
+}
+
+/** What each edit group would lose in an exchange: its edits, photos and text choices. */
+function exchangeLosses() {
+  const losses = {};
+  const add = (group, code) => {
+    losses[group] ??= [];
+    if (!losses[group].includes(code)) losses[group].push(code);
+  };
+  for (const [group, edits] of state.textOverrides) {
+    for (const key of Object.keys(edits ?? {})) {
+      add(group, /^(name|desc|pendDesc|typeLine|flavor|text)/i.test(key) ? 'text' : 'style');
+    }
+  }
+  for (const group of state.photosByGroup.keys()) add(group, 'upload');
+  for (const group of state.errataByGroup.keys()) add(group, 'history');
+  return losses;
+}
+
+/** The tiles whose card is a Token now, or is drawn as one (an edited frame). */
+function tokenTiles() {
+  const tiles = new Set();
+  for (const item of state.deck) {
+    const drawnAsToken = item.model?.cardCategory === 'token' || /token/i.test(item.model?.frameType ?? '');
+    if (isCatalogToken(item.cardJson) || drawnAsToken) tiles.add(item.tileId);
+  }
+  return tiles;
+}
+
+/**
+ * The exchange of the committed deck for `action` ('ydk' or 'ydke'), as it is now: the projection
+ * (see projectExchange), the payload, and the key consent is bound to (instance, revision, card
+ * reference, every row's copy, section, code and reasons, the payload). { error } when no
+ * exchange is possible (the card reference unavailable, a broken deck).
+ */
+function buildExchange(action) {
+  const view = referenceView();
+  const ref = getReferenceState();
+  // Why there is no reference: still loading, or the stable code it failed with (see unavailableText)
+  if (!view) return { error: 'reference', reason: ref.state === 'unavailable' ? ref.reason ?? 'unavailable' : ref.state };
+  const snapshot = snapshotOf(deckDoc);
+  const labels = {};
+  for (const item of state.deck) labels[item.tileId] = item.model?.name ?? item.cardJson?.name ?? '';
+  let projection;
+  try {
+    projection = projectExchange(snapshot, { c02: view, labels, losses: exchangeLosses(), tokenTiles: tokenTiles() });
+  } catch (err) {
+    if (!(err instanceof ExchangeError)) throw err;
+    return { error: err.code, reason: err.code };
+  }
+  const payload = action === 'ydk' ? toYdk(projection) : toYdke(projection);
+  const key = JSON.stringify([
+    action,
+    snapshot.instance,
+    liveRevision(),
+    readSettings(),
+    state.back.original?.id ?? null,
+    view.descriptor,
+    projection.rows.map((r) => [r.copyId, r.section, r.code, r.reasons]),
+    payload,
+  ]);
+  return { action, snapshot, projection, payload, key };
+}
+
+const REASON_KEYS = {
+  custom: 'exchangeReasonCustom',
+  token: 'exchangeReasonToken',
+  'token-unknown': 'exchangeReasonTokenUnknown',
+  unresolved: 'exchangeReasonUnresolved',
+  ambiguous: 'exchangeReasonAmbiguous',
+  conflict: 'exchangeReasonConflict',
+  unsupported: 'exchangeReasonUnsupported',
+  'unknown-origin': 'exchangeReasonUnknownOrigin',
+  art: 'exchangeLossArt',
+  split: 'exchangeLossSplit',
+  link: 'exchangeLossLink',
+  shared: 'exchangeLossShared',
+  text: 'exchangeLossText',
+  style: 'exchangeLossStyle',
+  upload: 'exchangeLossUpload',
+  history: 'exchangeLossHistory',
+};
+const reasonText = (code) => t(state.lang, REASON_KEYS[code] ?? 'exchangeLossOther');
+
+// Why no exchange can be prepared, in the page's language (stable codes from js/reference.js and
+// ExchangeError, never their English messages)
+const REFERENCE_REASON_KEYS = {
+  idle: 'exchangeRefLoading',
+  loading: 'exchangeRefLoading',
+  'fetch-failed': 'exchangeRefRead',
+  reference: 'exchangeRefRead',
+  'incompatible-version': 'exchangeRefVersion',
+};
+function unavailableText(lang, built) {
+  if (built.error === 'deck') return t(lang, 'exchangeDeckBroken');
+  if (built.error === 'too-large') return t(lang, 'exchangeTooLarge');
+  return t(lang, 'exchangeUnavailable', { reason: t(lang, REFERENCE_REASON_KEYS[built.reason] ?? 'exchangeRefDamaged') });
+}
+
+/** Writes the open review for `built` (see buildExchange); `notice` says why it was rebuilt. */
+function showExchangeReview(built, notice = null) {
+  const lang = state.lang;
+  const action = exchangeReview.action;
+  dom.exchangeTitle.textContent = t(lang, action === 'ydk' ? 'exchangeTitleYdk' : 'exchangeTitleYdke');
+  dom.exchangeNotice.hidden = !notice;
+  dom.exchangeNotice.textContent = notice ?? '';
+  const sections = ['main', 'extra', 'side'];
+  if (built.error) {
+    dom.exchangeSummary.replaceChildren(listItem(unavailableText(lang, built)));
+    dom.exchangeAdvisories.replaceChildren();
+    dom.exchangeRows.replaceChildren();
+    dom.exchangeProceed.hidden = true;
+    dom.exchangeProceed.disabled = true;
+    return;
+  }
+  const { projection, payload } = built;
+  const { totals, advisories } = projection;
+  dom.exchangeSummary.replaceChildren(
+    ...sections.map((s) =>
+      listItem(t(lang, 'exchangeSectionTotals', { section: sectionName(s), full: totals.full[s], projected: totals.projected[s] }))
+    )
+  );
+  dom.exchangeAdvisories.replaceChildren(
+    ...sections
+      .filter((s) => advisories[s].full || advisories[s].projected)
+      .map((s) => {
+        const args = { section: sectionName(s), full: totals.full[s], projected: totals.projected[s], max: SIZE_ADVISORY[s] };
+        return listItem(t(lang, advisories[s].projected ? 'exchangeAdvisoryOver' : 'exchangeAdvisoryFullOnly', args));
+      })
+  );
+  const grouped = groupRows(projection.rows);
+  const lossy = projection.rows.some((r) => r.reasons.length > 0);
+  // Every copy, identical rows joined for display (each keeps its copy IDs), in deck order
+  dom.exchangeRows.replaceChildren(
+    ...grouped
+      .map((g) => {
+        const sent = g.code
+          ? t(lang, g.converted ? 'exchangeRowConverted' : 'exchangeRowSent', { code: g.code })
+          : t(lang, 'exchangeRowOmitted');
+        const why = g.reasons.map(reasonText).join(', ');
+        return listItem(
+          t(lang, 'exchangeRow', { count: g.count, name: g.label, section: sectionName(g.section), sent, why: why || '—' })
+        );
+      })
+  );
+  if (payload === null) {
+    // Nothing can go out: the reasons, Cancel and Save Project only
+    dom.exchangeAdvisories.prepend(listItem(t(lang, 'exchangeNothing')));
+    dom.exchangeProceed.hidden = true;
+    dom.exchangeProceed.disabled = true;
+    return;
+  }
+  dom.exchangeProceed.hidden = false;
+  dom.exchangeProceed.disabled = false;
+  const label = action === 'ydk' ? (lossy ? 'exchangeProceedYdkLossy' : 'exchangeProceedYdk') : lossy ? 'exchangeProceedYdkeLossy' : 'exchangeProceedYdke';
+  dom.exchangeProceed.textContent = t(lang, label);
+}
+
+function listItem(text) {
+  const li = document.createElement('li');
+  li.textContent = text;
+  return li;
+}
+
+/**
+ * Download .ydk or Copy YDKE: commits any typed quantity first, then opens the review of what
+ * the committed deck gives for that action. Nothing goes out before its own Proceed.
+ */
+function openExchange(action, trigger) {
+  if (state.deck.length === 0 || isBusy()) return;
+  // A clipboard write still waiting for its answer: one at a time, and say so
+  if (clipboardWrite) {
+    setStatus(t(state.lang, 'exchangeWriteWaiting'), 'info');
+    return;
+  }
+  if (!commitPendingQuantities()) return;
+  const built = buildExchange(action);
+  exchangeReview = { id: ++exchangeReviews, action, key: built.key ?? null, trigger, used: false };
+  showExchangeReview(built);
+  dom.exchangeSave.hidden = !projectSaveHook;
+  dom.exchangeModal.returnValue = '';
+  dom.exchangeModal.showModal();
+  dom.exchangeCancel.focus();
+}
+
+/**
+ * Proceed in the review: only if the deck, the card reference and every row are exactly as
+ * reviewed (even a change back to the same values is a new revision). Otherwise nothing goes out,
+ * the review is rebuilt for the deck as it is now and needs its own Proceed. Runs in the click
+ * itself, so the clipboard write has the user's activation.
+ */
+function proceedExchange() {
+  const review = exchangeReview;
+  if (!dom.exchangeModal.open || !review || review.used || clipboardWrite) return;
+  const hadDraft = state.deck.some((item) => item.qtyDraft !== undefined && item.qtyDraft !== null);
+  if (hadDraft && !commitPendingQuantities()) {
+    const bad = state.deck.find((item) => item.qtyInput?.getAttribute('aria-invalid') === 'true');
+    review.trigger = bad?.qtyInput ?? review.trigger;
+    closeExchange();
+    return;
+  }
+  const built = buildExchange(review.action);
+  if (hadDraft || built.error || built.key !== review.key || built.payload === null) {
+    // Stale or no longer possible: a fresh review for the deck as it is, and a fresh consent
+    exchangeReview = { ...review, id: ++exchangeReviews, key: built.key ?? null, used: false };
+    showExchangeReview(built, t(state.lang, 'exchangeStale'));
+    dom.exchangeCancel.focus();
+    return;
+  }
+  review.used = true;
+  if (review.action === 'ydk') {
+    let message;
+    try {
+      downloadText(built.payload, 'deck.ydk');
+      message = [t(state.lang, 'exchangeDownloadStarted'), 'success'];
+    } catch (err) {
+      console.error(err);
+      review.used = false;
+      showExchangeError(t(state.lang, 'exchangeDownloadFailed', { msg: err.message }));
+      return;
+    }
+    closeExchange();
+    setStatus(...message);
+    return;
+  }
+  if (!navigator.clipboard?.writeText) {
+    review.used = false;
+    showExchangeError(t(state.lang, 'exchangeClipboardMissing'));
+    return;
+  }
+  // One write, of the reviewed payload; its result is said for that deck only
+  const write = { review };
+  clipboardWrite = write;
+  dom.exchangeProceed.disabled = true;
+  let pending;
+  try {
+    pending = navigator.clipboard.writeText(built.payload);
+  } catch (err) {
+    pending = Promise.reject(err);
+  }
+  Promise.resolve(pending).then(
+    () => {
+      if (clipboardWrite === write) clipboardWrite = null;
+      if (exchangeReview === review) closeExchange();
+      setStatus(t(state.lang, 'exchangeCopied'), 'success');
+    },
+    (err) => {
+      if (clipboardWrite === write) clipboardWrite = null;
+      console.error(err);
+      const text = t(state.lang, 'exchangeClipboardFailed', { msg: err?.message ?? String(err) });
+      if (exchangeReview === review && dom.exchangeModal.open) {
+        // Retry: Proceed again checks the deck again and needs a new click
+        review.used = false;
+        dom.exchangeProceed.disabled = false;
+        showExchangeError(text);
+      } else {
+        setStatus(text, 'error');
+      }
+    }
+  );
+}
+
+function showExchangeError(text) {
+  dom.exchangeNotice.hidden = false;
+  dom.exchangeNotice.textContent = text;
+}
+
+function closeExchange() {
+  if (dom.exchangeModal.open) dom.exchangeModal.close();
+}
+
+/** One download of `text` (UTF-8, no BOM) as `name`; its URL is let go of once it has started. */
+function downloadText(text, name) {
+  downloadBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), name);
+}
+
+/** One download of `blob` as `name`; its URL is let go of once it has started. Throws if it cannot start. */
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.hidden = true;
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+}
+
+// P13's Save Project for the full committed deck (set when the project controller is there)
+let projectSaveHook = null;
+
+/** The review's Save Project: the whole committed deck, never the exchange's projection. */
+async function saveProjectFromExchange() {
+  if (!projectSaveHook) return;
+  closeExchange();
+  await projectSaveHook({ deck: snapshotOf(deckDoc), trigger: 'exchange' });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Save Project / Open Project (P13 controller, C03 v1): the host the controller calls
+
+// A back image still being read (see the back picker): Save and Open wait for it
+let backPicking = false;
+// Any committed change outside the deck document (settings controls, language, quality, selectors)
+let projectTick = 0;
+const liveRevision = () => `${deckDoc.revision}.${projectTick}`;
+
+/** What generated a group's cards, from its first tile's unedited source (C03 deck record). */
+function generatorOf(item) {
+  const card = item?.cardJson ?? {};
+  return {
+    type: typeof card.type === 'string' ? card.type : '',
+    race: typeof card.race === 'string' ? card.race : '',
+    typeline: Array.isArray(card.typeline) ? [...card.typeline] : null,
+    customType: isCustomCard(card) ? card.customCard : null,
+  };
+}
+
+/** A readable owner for the project dialogs' lists: tile, edit group, copy or the back. */
+function projectLabelOf(owner) {
+  if (owner?.role === 'back') return t(state.lang, 'backCustom');
+  if (owner?.role === 'selection') {
+    const key = owner.path === 'data.formatId' ? 'selectionFormatLabel'
+      : owner.path === 'data.banlistId' ? 'selectionBanlistLabel' : 'selectionGroupLabel';
+    return t(state.lang, key);
+  }
+  const item =
+    (owner?.tileId && tilesById.get(owner.tileId)) ||
+    (owner?.editGroupId && state.deck.find((i) => i.editKey === owner.editGroupId)) ||
+    (owner?.copyId && state.deck.find((i) => i.copyIds.includes(owner.copyId))) ||
+    null;
+  if (!item) return owner?.tileId ?? owner?.editGroupId ?? owner?.copyId ?? '';
+  const name = item.model?.name ?? item.cardJson?.name ?? '';
+  return `${sectionName(item.section)} · ${name} ×${item.qty}`;
+}
+
+/** A failed selection capture names the C03 record that needs repair. */
+function captureProjectSelection(doc) {
+  try {
+    return selection.capture(doc);
+  } catch (error) {
+    if (!(error instanceof SelectionError)) throw error;
+    throw new ProjectError('unsupported', {
+      issues: [{
+        code: 'slot',
+        slot: 'selection',
+        path: error.details?.path ?? 'data',
+        reason: error.details?.reason ?? 'unavailable',
+        role: 'selection',
+      }],
+    });
+  }
+}
+
+/** Repair focuses the offending selector or its data Retry. The controller restores the
+ * invoker's focus when an owner has no current repair control.
+ */
+function revealProjectOwner(owner) {
+  if (owner?.role !== 'selection') throw new Error('No project repair control for this owner');
+  const snapshotIssue = owner.path !== 'data.formatId' && owner.path !== 'data.banlistId';
+  const retry = snapshotIssue
+    ? document.querySelector('#selection-mount .selection-retry:not([hidden])[aria-disabled="false"]')
+    : null;
+  const banlist = owner.path === 'data.banlistId' ||
+    (snapshotIssue && selection?.getState().pair.formatId === null);
+  const target = retry ?? document.getElementById(banlist ? 'selection-banlist' : 'selection-format');
+  if (!target || target.disabled) throw new Error('Project repair control is unavailable');
+  target.focus();
+  if (document.activeElement !== target) throw new Error('Project repair control could not be focused');
+}
+
+function initProject() {
+  // A committed change of a project control (the saved settings controls, the language, the
+  // Lo-Fi/Hi-Fi switch, the destination) is a new revision of the whole document; typing in the
+  // deck box, a search field or the editor is not (the deck and its edits have their own revision)
+  const projectControls = new Set(Object.keys(readSettings()));
+  document.addEventListener(
+    'change',
+    (e) => {
+      const el = e.target;
+      if (projectControls.has(el?.id) || projectControls.has(el?.name)) projectTick++;
+    },
+    true
+  );
+  const saveButton = document.getElementById('project-save-btn');
+  const host = {
+    t: (key, params) => t(state.lang, key, params),
+    live: () => ({ instance: deckDoc.instance, revision: liveRevision() }),
+    pending() {
+      const lang = state.lang;
+      const pending = [];
+      if (importing) pending.push(t(lang, 'busyLoadingCards'));
+      if (refreshingRevision) pending.push(t(lang, 'busyChangingLanguage'));
+      if (dom.cardEditModal?.open || pendingSplit) pending.push(t(lang, 'editModalTitle'));
+      if (backPicking) pending.push(t(lang, 'backCustom'));
+      return pending;
+    },
+    commitDrafts() {
+      if (commitPendingQuantities()) return { ok: true };
+      const bad = state.deck.find((i) => i.qtyInput?.getAttribute('aria-invalid') === 'true');
+      return { ok: false, focus: bad?.qtyInput ?? null };
+    },
+    // The committed document as it is now, synchronously. Producers' records (P03 selection, P04
+    // quality, P05 composition, P12 text, P07 images, P06 typography) join here as they land; until
+    // then the controller refuses a non-empty deck as "binding unavailable" (fail closed, by design)
+    capture() {
+      const doc = deckDoc;
+      const byGroup = new Map();
+      const byCopy = new Map();
+      for (const item of state.deck) {
+        if (!byGroup.has(item.editKey)) byGroup.set(item.editKey, item);
+        for (const copyId of item.copyIds) byCopy.set(copyId, item);
+      }
+      const back = state.back.original;
+      // One reading of the controls for every record that takes them
+      const values = readSettings();
+      return {
+        instance: doc.instance,
+        revision: liveRevision(),
+        deck: doc,
+        generatorOf: (editGroupId) => generatorOf(byGroup.get(editGroupId)),
+        sourceIdOf(copyId) {
+          const card = byCopy.get(copyId)?.cardJson;
+          return card && isMadeHere(card) && card.sourceId !== undefined && card.sourceId !== null ? String(card.sourceId) : null;
+        },
+        // P13's interim globals for the six producer records (no per-card rows yet); each producer's
+        // own capture replaces its slot when it lands (P03 selection, P04 quality, P05 composition,
+        // P12 text, P07 images, P06 typography)
+        records: {
+          ...globalRecordsOf(values),
+          // P03's own capture (throws SelectionError when a pair is set and its data is unavailable)
+          ...(selection ? { selection: captureProjectSelection(doc) } : {}),
+          settings: settingsDataOf(values, { doc, backAttachmentId: back?.id ?? null }),
+        },
+        originals: new Map(back ? [[back.id, back.bytes]] : []),
+      };
+    },
+    // Read when the controller needs it: producers (P03's selection) start after the buttons do
+    get env() {
+      return {
+        validators: { ...(selection ? { selection: (data, ctx) => selection.validate(data, ctx) } : {}) },
+        customTypes: Object.keys(CUSTOM_CARD_TYPES),
+        openReference: openSnapshot,
+      };
+    },
+    // Opening needs every producer's restore; until they are agreed the candidate is refused before
+    // anything is replaced (the live work, its handles and saved preferences stay as they are)
+    async prepare() {
+      throw new ProjectError('binding-unavailable', { slot: 'deck', reason: 'restore' });
+    },
+    install() {
+      throw new ProjectError('binding-unavailable', { slot: 'deck', reason: 'restore' });
+    },
+    discard() {},
+    download: (blob, name) => downloadBlob(blob, name),
+    labelOf: projectLabelOf,
+    reveal: revealProjectOwner,
+    restoredHeading: () => (state.deck.length > 0 ? sectionHead(state.deck[0].section) : dom.deckTextarea),
+  };
+  const project = createProjectController(host);
+  project.attach({
+    saveButton,
+    openButton: document.getElementById('project-open-btn'),
+    fileInput: document.getElementById('project-file-input'),
+    statusEl: document.getElementById('project-status'),
+  });
+  projectSaveHook = () => project.save({ invoker: saveButton });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Split one copy to edit it alone (C01 split; the editor's draft, committed only on its Save)
+
+// The split being edited: { sourceTileId, copyId, revision, instance, languageRevision, tileId,
+// editGroupId, item, staged } (see startSplit), else null
+let pendingSplit = null;
+// Reserve an editor request before awaiting its photo or other asynchronous preparation.
+let editorRequest = 0;
+
+function beginEditorRequest() {
+  if (pendingSplit) cancelSplit(pendingSplit);
+  return ++editorRequest;
+}
+
+function openOtherEditor(item, options) {
+  beginEditorRequest();
+  return openCardEditDialog(item, options);
+}
+
+/**
+ * ✂ on a tile: opens the editor on its last copy alone, as a draft: a new tile and a new edit
+ * group starting from a copy of the tile's edits, its photo copied, nothing in the deck changed.
+ * Save commits the split and its edits in one revision (see finishSplit); Cancel, ×, Escape or a
+ * click outside drop the draft (see cancelSplit). One at a time.
+ */
+async function startSplit(source) {
+  if (isBusy() || pendingSplit || dom.cardEditModal.open || !source.model) return;
+  if (!commitPendingQuantities() || !state.deck.includes(source)) return;
+  beginEditorRequest();
+  const tileId = deckIds.tile();
+  const editGroupId = deckIds.group();
+  const copyId = source.copyIds[source.copyIds.length - 1];
+  const seed = state.textOverrides.get(source.editKey);
+  // The draft's edits until Save: a deep copy of the source group's, under the new group, without
+  // its choices to print a box without lines (approval flags are never cloned: SPEC split)
+  const draft = seed ? structuredClone(seed) : null;
+  if (draft) for (const key of Object.keys(draft)) if (/Accepted$/.test(key)) delete draft[key];
+  const staged = new Map(draft && Object.keys(draft).length > 0 ? [[editGroupId, draft]] : []);
+  const item = newItem({
+    tileId,
+    section: source.section,
+    cardJson: source.cardJson,
+    artIndex: source.artIndex,
+    artworkId: source.artworkId,
+    useEdisonErrata: source.useEdisonErrata,
+    model: source.model,
+    baseModel: source.baseModel,
+    editKey: editGroupId,
+    copyIds: [copyId],
+  });
+  pendingSplit = {
+    sourceTileId: source.tileId,
+    copyId,
+    revision: deckDoc.revision,
+    instance: deckDoc.instance,
+    languageRevision: langRevision,
+    tileId,
+    editGroupId,
+    item,
+    staged,
+  };
+  const split = pendingSplit;
+  syncBusyControls();
+  if (source.customArtUrl) {
+    try {
+      const photo = await readPhoto(source);
+      if (pendingSplit !== split) return;
+      item.customArtUrl = URL.createObjectURL(photo);
+    } catch (err) {
+      console.error(err);
+      if (pendingSplit === split) {
+        cancelSplit(split);
+        setStatus(t(state.lang, 'errorGeneric', { msg: err.message }), 'error');
+      }
+      return;
+    }
+  }
+  if (pendingSplit !== split) return;
+  // An earlier editor may have finished preparing while the photo was being read. Leave its
+  // form and focus alone rather than opening this split over it.
+  if (dom.cardEditModal.open || langRevision !== split.languageRevision) {
+    cancelSplit(split);
+    return;
+  }
+  const transaction = {
+    // Reset all in this draft resets only its own fields and keeps the editor open (F6)
+    pending: true,
+    overrides: staged,
+    isCurrent: () => pendingSplit === split && langRevision === split.languageRevision,
+    commit: (edits) => finishSplit(split, edits),
+    discard: () => cancelSplit(split),
+  };
+  // The editor shows after its own awaits (a custom card's bases): judge it only once it has
+  // finished opening. If it refused (no base drawn yet, no dialog) the draft goes and ✂ works again
+  try {
+    await openCardEditDialog(item, { transaction });
+  } catch (err) {
+    console.error(err);
+  }
+  if (pendingSplit === split && !dom.cardEditModal?.open) cancelSplit(split);
+}
+
+/**
+ * The editor's Save on a split draft: if the deck is still as it was when the split started, the
+ * copy becomes its own tile and edit group with `edits`, in its place, in one revision, and the
+ * new tile's ✎ takes the focus. Otherwise nothing changes and the status line says so.
+ */
+async function finishSplit(split, edits) {
+  if (pendingSplit !== split) return false;
+  pendingSplit = null;
+  syncBusyControls();
+  const source = tilesById.get(split.sourceTileId);
+  const stale =
+    deckDoc.instance !== split.instance ||
+    deckDoc.revision !== split.revision ||
+    langRevision !== split.languageRevision ||
+    !source ||
+    source.copyIds[source.copyIds.length - 1] !== split.copyId;
+  if (stale) {
+    releasePhoto(split.item.customArtUrl);
+    state.textOverrides.delete(split.editGroupId);
+    setStatus(t(state.lang, 'splitStale'), 'warn');
+    return false;
+  }
+  const ids = { ...deckIds, tile: () => split.tileId, group: () => split.editGroupId };
+  const added = new Map([[split.tileId, split.item]]);
+  const done = commitChange((doc) => {
+    const result = splitCopy(doc, split.sourceTileId, ids);
+    if (edits && Object.keys(edits).length > 0) state.textOverrides.set(split.editGroupId, edits);
+    else state.textOverrides.delete(split.editGroupId);
+    return result;
+  }, added);
+  if (!done) {
+    state.textOverrides.delete(split.editGroupId);
+    releasePhoto(split.item.customArtUrl);
+    return false;
+  }
+  await renderDeckItem(split.item);
+  split.item.editBtn?.focus();
+  announce(t(state.lang, 'splitStatus', { name: split.item.model?.name ?? '', section: sectionName(split.item.section) }));
+  return true;
+}
+
+/** The editor closed on a split draft without Save: the draft goes, the deck stays as it was. */
+function cancelSplit(split) {
+  if (pendingSplit !== split) return;
+  pendingSplit = null;
+  syncBusyControls();
+  // An editor without transactions kept the draft's edits with the others: they go too
+  state.textOverrides.delete(split.editGroupId);
+  releasePhoto(split.item.customArtUrl);
+}
+
+/**
+ * The editor saved, reset or created a card's edits under `key` (its edit group): the deck takes
+ * its next revision and the group's tiles are drawn again. An editor that does not know split
+ * drafts saves one like any card: its Save commits the split here.
+ */
+async function handleEditsChanged(key, editedItem) {
+  if (pendingSplit && pendingSplit.editGroupId === key) {
+    await finishSplit(pendingSplit, state.textOverrides.get(key));
+    return;
+  }
+  // The custom-card editor can replace a tile's photo as part of its Save. Publish that photo
+  // for the entire group before re-rendering; a split draft follows finishSplit instead.
+  const group = state.deck.filter((item) => item.editKey === key);
+  const groupPhoto = state.photosByGroup.get(key) ?? null;
+  const changed = group.find((item) => item.customArtUrl !== groupPhoto);
+  const replaced = changed ? setGroupPhoto(key, changed.customArtUrl) : null;
+  // The custom editor also chooses a generator. A partial move retains the edit group, so its
+  // members must all regenerate from the same type, each with its own artwork and section.
+  const previousType = state.customTypesByGroup.get(key);
+  const custom = group.includes(editedItem) && isCustomCard(editedItem.cardJson)
+    ? editedItem
+    : group.find((item) => isCustomCard(item.cardJson) && item.cardJson.customCard !== previousType);
+  if (custom && custom.cardJson.customCard !== previousType) {
+    const type = custom.cardJson.customCard;
+    state.customTypesByGroup.set(key, type);
+    for (const item of group) {
+      if (isCustomCard(item.cardJson) && item.cardJson.customCard !== type) {
+        item.cardJson = { ...item.cardJson, customCard: type };
+      }
+    }
+  }
+  touchDeck();
+  for (const item of group) syncCardEditButtons(item);
+  try {
+    await rerenderItemsWithId(key);
+  } finally {
+    releasePhoto(replaced);
+  }
 }
 
 // Settles the open Replace confirmation (see confirmPartialReplace)
@@ -1686,10 +3228,26 @@ function confirmPartialReplace(loaded, failed) {
   });
 }
 
+/**
+ * The import's choices, taken when it starts: later changes to them reach the next import only.
+ * { replaceList, includeSide, destination, artPref }
+ */
+function importChoices() {
+  return {
+    replaceList: dom.replaceListToggle.checked,
+    includeSide: dom.includeSideToggle.checked,
+    destination: currentDestination(),
+    artPref: dom.artPrefPicker.querySelector('input:checked')?.value ?? 'standard',
+  };
+}
+
 async function handleLoadDeck() {
   // One import at a time, and none during a language refresh (Load is disabled then too)
-  if (isBusy()) return;
-  await runImport(loadDeck);
+  if (isBusy() || dom.loadDeckBtn.disabled) return;
+  // A quantity still being typed is committed first, or the import does not start
+  if (!commitPendingQuantities()) return;
+  const choices = importChoices();
+  await runImport((owner) => loadDeck(owner, choices));
 }
 
 /**
@@ -1739,9 +3297,17 @@ async function runImport(work) {
 }
 
 /**
- * Loads the list in the deck input, replacing the list or adding to it. Run by runImport.
+ * Loads the list in the deck input, replacing the list or adding to it, with the choices taken
+ * when the import started (see importChoices). Run by runImport.
+ *
+ * Each entry of the list (see parseDeckInput) becomes one tile in its section: the section the
+ * list gives it (an excluded Side is read, then left out), else Extra for an Extra Deck card, else
+ * the destination. Its artwork is the one its passcode names, else its "[N]", else the artwork
+ * preference. Nothing in the deck changes until everything is looked up and checked: a list that
+ * cannot be read, has a quantity the deck cannot hold, finds nothing to replace the list with, or
+ * is cancelled leaves the deck, its edits and its photos as they were.
  */
-async function loadDeck(owner) {
+async function loadDeck(owner, { replaceList, includeSide, destination, artPref }) {
   const raw = dom.deckTextarea.value.trim();
   if (!raw) {
     writeStatus(owner, t(state.lang, 'errorEmptyInput'), 'error');
@@ -1750,14 +3316,20 @@ async function loadDeck(owner) {
 
   let entries;
   try {
-    entries = parseDeckInput(raw, { includeSide: dom.includeSideToggle.checked });
+    entries = parseDeckInput(raw, { includeSide });
   } catch (err) {
     // A ydke:// link that cannot be read (not Base64, a section that ends partway through a
-    // passcode, or more than three sections): nothing has changed yet, so say so and stop
+    // passcode, or more than three sections), or a quantity no deck can hold: nothing has changed
+    // yet, so say so and stop
     console.error(err);
-    const message = raw.startsWith('ydke://')
-      ? t(state.lang, 'errorBadYdke')
-      : t(state.lang, 'errorGeneric', { msg: err.message });
+    let message;
+    if (err instanceof DeckInputError && err.code === 'quantity') {
+      message = t(state.lang, 'errorImportQuantity', { max: MAX_DECK_COPIES });
+    } else if (raw.startsWith('ydke://')) {
+      message = t(state.lang, 'errorBadYdke');
+    } else {
+      message = t(state.lang, 'errorGeneric', { msg: err.message });
+    }
     writeStatus(owner, message, 'error');
     return;
   }
@@ -1765,54 +3337,84 @@ async function loadDeck(owner) {
     writeStatus(owner, t(state.lang, 'errorEmptyInput'), 'error');
     return;
   }
-  const replaceList = dom.replaceListToggle.checked;
-  const artPref = dom.artPrefPicker.querySelector('input:checked').value;
+  // Every quantity, and the deck they would make, are checked before anything is looked up or
+  // any copy is made (the cards made here stay through a Replace)
+  const kept = replaceList ? state.deck.filter((item) => isMadeHere(item.cardJson)) : state.deck;
+  const incoming = entries.reduce((sum, entry) => sum + entry.qty, 0);
+  try {
+    checkCapacity(kept.reduce((sum, item) => sum + item.qty, incoming));
+  } catch {
+    writeStatus(owner, t(state.lang, 'errorImportQuantity', { max: MAX_DECK_COPIES }), 'error');
+    return;
+  }
   let lang = state.lang;
 
-  const { resolved, notFound, failed, untranslated, inEnglish } = await resolveDeckCards(
+  const { resolved: found, notFound, failed, untranslated, inEnglish } = await resolveDeckCards(
     entries,
     lang,
     progressOf(owner)
   );
-  if (resolved.length === 0 && (failed.length > 0 || replaceList)) {
+  if (found.length === 0 && (failed.length > 0 || replaceList)) {
     // Nothing loaded: the list, its edits and its photos stay as they are. A failed service
     // is an error in either mode; unknown cards would otherwise replace the list with nothing.
     const message = failed.length > 0
       ? t(state.lang, 'errorGeneric', { msg: failed[0].error.message })
-      : t(state.lang, 'errorNotFound', { cards: notFound.join(', ') });
+      : t(state.lang, 'errorNotFound', { cards: unique(notFound).join(', ') });
     writeStatus(owner, message, 'error');
     return;
   }
   // Some cards loaded and the card service failed for others: the list is replaced only when the
   // user says so. Nothing has changed yet, so cancelling keeps the list, its edits and its photos.
   if (replaceList && failed.length > 0) {
-    const confirmed = await confirmPartialReplace(resolved.length, failed.length);
+    const confirmed = await confirmPartialReplace(found.length, failed.length);
     if (!confirmed) {
       writeStatus(owner, t(state.lang, 'importCancelled'), 'info');
       return;
     }
   }
-  const cards = await fetchAllArtworks(resolved, lang);
+  const allCards = await fetchAllArtworks(found, lang);
 
-  const newItems = resolved.map(({ entry }, i) => ({
-    uid: uidCounter++,
-    cardJson: cards[i],
-    qty: entry.qty,
-    artIndex: entry.artIndex,
-    useEdisonErrata: null,
-    customArtUrl: null,
-    model: null,
-    canvas: null,
-    errataBtn: null,
-    // A card loaded by passcode keeps its edits under that passcode (see editKeyOf)
-    editKey: entry.isId ? String(parseInt(entry.query, 10)) : String(cards[i].id),
-  }));
+  // A "[N]" beyond the card's artworks is not loaded: it names an artwork the card does not have
+  const outOfRange = [];
+  const resolved = [];
+  const cards = [];
+  // A passcode that is the card's own (primary) names no particular artwork, so a "[N]" after it
+  // chooses one (D29); an artwork passcode keeps its own artwork and its "[N]" is not used
+  const ownPasscode = (entry, card) => entry.isId && String(card?.id) === String(Number(entry.query));
+  found.forEach((r, i) => {
+    const count = allCards[i].card_images?.length ?? 0;
+    const choosesArt = r.entry.explicitArt && (!r.entry.isId || ownPasscode(r.entry, allCards[i]));
+    if (choosesArt && r.entry.artIndex >= count) {
+      outOfRange.push(r.entry.query);
+      return;
+    }
+    resolved.push(r);
+    cards.push(allCards[i]);
+  });
+  // A Replace with nothing left to load leaves the list as it is (an Add goes on to say what it found)
+  if (resolved.length === 0 && replaceList) {
+    writeStatus(owner, t(state.lang, 'errorArtOutOfRange', { cards: unique(outOfRange).join(', ') }), 'error');
+    return;
+  }
 
-  // Pick artworks before any new tile is drawn, so each is drawn once. A "[N]" in the
-  // decklist already chose one.
-  const multiArt = newItems.filter(
-    (item, i) => !resolved[i].entry.explicitArt && item.cardJson.card_images?.length > 1
-  );
+  // Artwork numbers not used because the passcode names an artwork itself (told in the summary)
+  const artIgnored = [];
+  const newItems = resolved.map(({ entry }, i) => {
+    // A passcode names its own artwork: that one, whatever the artwork preference, unless it is the
+    // card's own passcode followed by "[N]" (then that artwork, D29)
+    const own = ownPasscode(entry, cards[i]);
+    const pinned = entry.isId && !(own && entry.explicitArt) ? artIndexOfId(cards[i], entry.query) : -1;
+    if (entry.isId && entry.explicitArt && !own) artIgnored.push(entry.raw ?? entry.query);
+    return newItem({
+      cardJson: cards[i],
+      artIndex: pinned >= 0 ? pinned : entry.artIndex,
+      artPinned: pinned >= 0 || entry.explicitArt === true,
+    });
+  });
+
+  // Pick artworks before any new tile is drawn, so each is drawn once. A passcode or a "[N]" in
+  // the decklist already chose one.
+  const multiArt = newItems.filter((item) => !item.artPinned && item.cardJson.card_images?.length > 1);
   if (artPref === 'alternate') {
     for (const item of multiArt) item.artIndex = 1;
   } else if (artPref === 'ask' && multiArt.length > 0) {
@@ -1829,6 +3431,10 @@ async function loadDeck(owner) {
   let inEnglishItems = newItems.filter((item, i) =>
     inEnglishQueries.includes(resolved[i].entry.query)
   );
+  // The installed card reference names each card's catalog identity (loaded once at startup).
+  // Wait before the final language check, since the language can change while it is loading.
+  await loadReference().catch(() => {});
+
   // The language changed while the cards were loading: they take the one chosen last (the
   // cards already in the list are looked up again by that language change itself). If the card
   // service fails for some, those keep the language they have and the import ends in an error;
@@ -1843,24 +3449,40 @@ async function loadDeck(owner) {
     inEnglishItems = inEnglishItems.filter((item) => !outcome.found.has(item));
   }
 
+  // One tile per entry, in the list's order, each in its section with its chosen artwork. Edits
+  // of the same card and first artwork already in the deck (or kept from before) apply to it.
+  const specs = resolved.map(({ entry }, i) => {
+    const item = newItems[i];
+    const card = item.cardJson;
+    item.artworkId = artworkIdAt(card, item.artIndex);
+    return {
+      section: sectionFor(card, entry.section, destination),
+      kind: kindOf(card),
+      canonicalId: catalogIdentity(card, entry.isId ? entry.query : null),
+      artworkId: item.artworkId,
+      rawPasscode: entry.isId ? (entry.raw ?? entry.query) : null,
+      raws: entry.raws ?? undefined,
+      qty: entry.qty,
+    };
+  });
+  const added = new Map();
+  // Applied to the deck as it is now: cards made meanwhile are kept, by Replace too. An Add that
+  // found nothing changes nothing
+  if (specs.length > 0) {
+    const done = commitChange((doc) => {
+      const result = replaceList
+        ? replaceImported(doc, specs, deckIds)
+        : appendTiles(doc, specs, deckIds);
+      result.tileIds.forEach((tileId, i) => added.set(tileId, newItems[i]));
+      return result;
+    }, added, owner);
+    if (!done) return;
+  }
   if (replaceList) {
-    // Blank Tokens and custom cards stay; the photos of everything else are let go of
-    const kept = state.deck.filter((old) => isMadeHere(old.cardJson));
-    const dropped = state.deck.filter((old) => !isMadeHere(old.cardJson));
-    state.deck = [...newItems, ...kept];
-    for (const old of dropped) {
-      leaveDeck(old);
-      releasePhoto(old.customArtUrl);
-    }
-    renderPreviewGrid();
+    // The cards kept are drawn again with the rest, as a new list
     await rerenderAllCards();
   } else {
     // Append: the cards already in the list keep their tiles; only the new ones are drawn
-    state.deck.push(...newItems);
-    for (const item of newItems) {
-      dom.previewGrid.appendChild(createCardElement(item));
-    }
-    updateTotalBadge();
     await Promise.all(newItems.map((item) => renderDeckItem(item)));
   }
 
@@ -1872,30 +3494,34 @@ async function loadDeck(owner) {
     inEnglish: inEnglishItems,
   });
   refreshOutcome = null;
-  if (language?.type === 'error') {
-    writeStatus(owner, language.text, 'error');
-    return;
-  }
-  const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
-  const summary = t(state.lang, 'loadedSummary', {
-    unique: state.deck.length,
-    copies: totalCopies,
-  });
   // Cards missing after a confirmed replacement or an append: the ones the service failed for are
   // told apart from the ones it does not know
-  const notLoaded = failed.map((f) => f.query);
-  const unknown = notFound.filter((query) => !notLoaded.includes(query));
+  const notLoaded = unique(failed.map((f) => f.query));
+  const unknown = unique(notFound.filter((query) => !notLoaded.includes(query)));
   const misses = [
     unknown.length > 0 ? t(state.lang, 'errorNotFound', { cards: unknown.join(', ') }) : '',
     notLoaded.length > 0 ? t(state.lang, 'errorNotLoaded', { cards: notLoaded.join(', ') }) : '',
-    language?.text ?? '',
+    outOfRange.length > 0 ? t(state.lang, 'errorArtOutOfRange', { cards: unique(outOfRange).join(', ') }) : '',
+    artIgnored.length > 0 ? t(state.lang, 'warnArtNumberIgnored', { cards: unique(artIgnored).join(', ') }) : '',
   ].filter(Boolean);
+  if (language?.type === 'error') {
+    writeStatus(owner, [language.text, ...misses].join(' '), 'error');
+    return;
+  }
+  if (language) misses.push(language.text);
+  const summary = t(state.lang, 'loadedSummary', {
+    unique: state.deck.length,
+    copies: deckTotals().total,
+  });
   if (misses.length > 0) {
     writeStatus(owner, `${summary} ${misses.join(' ')}`, 'warn');
   } else {
     writeStatus(owner, summary, 'success');
   }
 }
+
+// Each value once, in the order first given (a card listed under two sections is named once)
+const unique = (values) => [...new Set(values)];
 
 /**
  * Looks up the online data of items' cards (not Blank Tokens or custom cards) in lang.
@@ -1941,6 +3567,9 @@ function swapInTranslations(items, found) {
 
 async function handleLanguageChange(newLang) {
   if (!SUPPORTED_LANGS.includes(newLang)) return;
+  // A draft still preparing uses the source card's previous language. A new language may load
+  // while the photo or custom bases are awaiting; retire that draft before the refresh starts.
+  if (newLang !== state.lang && pendingSplit && !dom.cardEditModal.open) cancelSplit(pendingSplit);
   state.lang = newLang;
   applyTranslations();
   // The tiles there are now say what their buttons do in the new language, before their cards
@@ -2042,10 +3671,19 @@ function reportRefresh(outcome, owner) {
  * Reads a dropped or picked .ydk (or text) file into the deck input and loads it, as one import.
  */
 async function handleYdkFile(file) {
-  if (!file || isBusy()) return;
+  if (!file || dom.ydkFileInput.disabled) return;
+  if (!commitPendingQuantities()) return;
+  // The choices as they are when the file is given, not once it is read
+  const choices = importChoices();
   await runImport(async (owner) => {
+    // A ProxyForge project is opened with Open Project, never read as a deck list (checked inside
+    // the import, so no other import starts while its first bytes are read)
+    if (await isProjectFile(file).catch(() => false)) {
+      writeStatus(owner, t(state.lang, 'projectExchangeHint'), 'warn');
+      return;
+    }
     dom.deckTextarea.value = await readFileText(file);
-    await loadDeck(owner);
+    await loadDeck(owner, choices);
   });
 }
 
@@ -2067,6 +3705,7 @@ function bindEvents() {
   dom.refetchTokenStatsBtn.addEventListener('click', handleRefetchTokenStats);
   dom.edisonErrataToggle.addEventListener('change', async (e) => {
     state.useEdisonErrata = e.target.checked;
+    state.errataByGroup.clear();
     for (const item of state.deck) {
       item.useEdisonErrata = null;
     }
@@ -2202,15 +3841,19 @@ function bindEvents() {
   // state.textOverrides under each tile's key (editKeyOf)
   initCardEditDialog({
     overrides: state.textOverrides,
+    getDeckInstance: () => deckDoc.instance,
     getLang: () => state.lang,
     getWatermark: () => state.watermark,
     getCardText: () => state.cardText,
     getMagicWording: () => state.useMagicWording,
     getShowNormal: () => state.showNormal,
     getAssetMode: () => state.assetMode,
-    onLosslessError: losslessFailed,
+    onLosslessError: viewSourceProblem,
+    refreshQualitySubscribers,
     keepFitApprovals,
-    onChange: rerenderItemsWithId,
+    onChange: handleEditsChanged,
+    // How many copies, on how many tiles, the edits of a tile change (shown by the editor)
+    getEditScope: editScopeOf,
   });
   // Photos let go of while the dialog was open, which can show one (see releasePhoto)
   dom.cardEditModal.addEventListener('close', releaseUnusedPhotos);
@@ -2251,11 +3894,12 @@ function bindEvents() {
     onTextFitClosed?.(dom.textFitModal.returnValue);
     onTextFitClosed = null;
   });
-  initPrintPreview(state, { tileShowsMode, onLosslessError: losslessFailed });
+  // The sheets show the committed copies in order, as runs of one tile (see deckRuns)
+  initPrintPreview(previewState, { tileShowsMode, tileBlocked });
 
   // Lo-Fi / Hi-Fi card images (see setAssetMode). The page always starts in Lo-Fi, even where the
-  // browser would put back the switch as it was left; a saved Hi-Fi waits for the pack (see
-  // offerLossless)
+  // browser would put back the switch as it was left; a saved Hi-Fi is selected by the saved
+  // settings (see initSettings), with or without the Hi-Fi files installed
   if (dom.assetModeSwitch) {
     dom.assetModeSwitch.checked = false;
     dom.assetModeSwitch.addEventListener('change', () =>
@@ -2280,23 +3924,118 @@ function bindEvents() {
   dom.clearDeckBtn.addEventListener('click', () => {
     // Not while an import or a language refresh runs: it would put cards back afterwards
     if (isBusy()) return;
-    const cleared = state.deck;
-    state.deck = [];
-    for (const item of cleared) {
-      leaveDeck(item);
-      releasePhoto(item.customArtUrl);
-    }
+    // Clear empties the deck, its edits, the quantities being typed and the deck input
+    for (const item of state.deck) item.qtyDraft = null;
+    applyDoc(clearDeck(deckDoc));
     state.textOverrides.clear();
     dom.deckTextarea.value = '';
-    renderPreviewGrid();
     setStatus('', 'info');
   });
 
-  // .ydk dropzone & file picker: dimmed while an import or a language refresh runs, when a
-  // dropped file is ignored
-  dom.ydkDropzone.addEventListener('click', () => {
-    if (!isBusy()) dom.ydkFileInput.click();
+  // .ydk dropzone & file picker: a dropped file is ignored while imports are blocked.
+  // A button: Enter or Space opens the picker too.
+  const pickFile = () => {
+    if (!dom.ydkFileInput.disabled) dom.ydkFileInput.click();
+  };
+  dom.ydkDropzone.addEventListener('click', pickFile);
+  dom.ydkDropzone.addEventListener('keydown', (e) => {
+    if (e.target !== dom.ydkDropzone || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'Enter' && !e.repeat) {
+      e.preventDefault();
+      pickFile();
+    } else if (e.key === ' ') {
+      // Space acts when it is let go, as on a button; it never scrolls the sidebar
+      e.preventDefault();
+    }
   });
+  dom.ydkDropzone.addEventListener('keyup', (e) => {
+    if (e.target === dom.ydkDropzone && e.key === ' ') pickFile();
+  });
+
+  // ⌘ Return on a Mac, Ctrl+Enter elsewhere, in the deck input alone: Load, once. Plain Enter,
+  // other chords, a held key, text being composed (IME) and a busy or unavailable Load are left
+  // as they are
+  dom.deckTextarea.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.defaultPrevented || e.repeat) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    const mac = isMacPlatform();
+    const chord = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    if (!chord || e.shiftKey || e.altKey) return;
+    if (isBusy() || dom.loadDeckBtn.disabled) return;
+    e.preventDefault();
+    handleLoadDeck();
+  });
+
+  // Download .ydk and Copy YDKE (see openExchange)
+  dom.exchangeYdkBtn?.addEventListener('click', () => openExchange('ydk', dom.exchangeYdkBtn));
+  dom.exchangeYdkeBtn?.addEventListener('click', () => openExchange('ydke', dom.exchangeYdkeBtn));
+  document.getElementById('exchange-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    proceedExchange();
+  });
+  for (const el of [dom.exchangeCancel, document.getElementById('exchange-close-btn')]) {
+    el.addEventListener('click', closeExchange);
+  }
+  dom.exchangeSave.addEventListener('click', saveProjectFromExchange);
+  dom.exchangeModal.addEventListener('click', (e) => {
+    if (e.target === dom.exchangeModal) closeExchange();
+  });
+  dom.exchangeModal.addEventListener('close', () => {
+    // Cancel, Escape, × or a click outside: the review and its consent end; the focus goes back
+    const review = exchangeReview;
+    exchangeReview = null;
+    if (review?.trigger?.isConnected && !review.trigger.disabled) review.trigger.focus();
+  });
+
+  // The move dialog (see openMoveDialog)
+  document.getElementById('move-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    dom.moveModal.close('move');
+  });
+  for (const id of ['move-close-btn', 'move-cancel-btn']) {
+    document.getElementById(id).addEventListener('click', () => dom.moveModal.close(''));
+  }
+  dom.moveModal.addEventListener('click', (e) => {
+    if (e.target === dom.moveModal) dom.moveModal.close('');
+  });
+  dom.moveModal.addEventListener('close', () => {
+    const job = moving;
+    if (dom.moveModal.returnValue === 'move') {
+      finishMove();
+      return;
+    }
+    moving = null;
+    // Cancel: the focus goes back to the tile's ⇄
+    if (job?.item.moveBtn?.isConnected) job.item.moveBtn.focus();
+  });
+
+  // A quantity still being typed is committed before the view changes, or the view stays
+  if (dom.viewSwitch) {
+    let view = dom.viewSwitch.querySelector('input:checked')?.value ?? 'cards';
+    dom.viewSwitch.addEventListener(
+      'change',
+      (e) => {
+        if (commitPendingQuantities()) {
+          view = e.target.value;
+          return;
+        }
+        e.stopImmediatePropagation();
+        const back = dom.viewSwitch.querySelector(`input[value="${view}"]`);
+        if (back) back.checked = true;
+      },
+      true
+    );
+  }
+
+  // The header stays above the cards on wide screens: the focus never lands under it
+  if (dom.previewToolbar && 'ResizeObserver' in window) {
+    const measure = () => {
+      const height = Math.ceil(dom.previewToolbar.getBoundingClientRect().height);
+      document.documentElement.style.setProperty('--sticky-header-h', `${height}px`);
+    };
+    new ResizeObserver(measure).observe(dom.previewToolbar);
+    measure();
+  }
   dom.ydkFileInput.addEventListener('change', (e) => {
     handleYdkFile(e.target.files?.[0]);
     e.target.value = '';
@@ -2305,7 +4044,7 @@ function bindEvents() {
     // Always taken, so the drop below can turn a file away while busy instead of the browser
     // opening it
     e.preventDefault();
-    if (isBusy()) {
+    if (dom.ydkFileInput.disabled) {
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
       return;
     }
@@ -2359,6 +4098,7 @@ function bindEvents() {
     const file = e.target.files?.[0];
     if (!file) return;
     const pick = ++backPick;
+    backPicking = true;
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
@@ -2367,12 +4107,28 @@ function bindEvents() {
       // A newer pick replaced this one: nothing has used its image
       if (pick !== backPick) return;
       state.back.customImage = img;
+      state.back.customFile = file;
       refreshPrintPreview();
+      // The picked file's own bytes, kept for Save Project even if another back is chosen later
+      file
+        .arrayBuffer()
+        .then(async (buffer) => {
+          const bytes = new Uint8Array(buffer);
+          const id = await attachmentIdOf(bytes);
+          if (pick === backPick) state.back.original = { bytes, id };
+        })
+        .catch((err) => console.error(err))
+        .finally(() => {
+          if (pick === backPick) backPicking = false;
+        });
     };
     // Not an image the browser can read: the back stays as it was, an earlier pick included
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      if (pick === backPick) setStatus(t(state.lang, 'backImageError'), 'error');
+      if (pick === backPick) {
+        backPicking = false;
+        setStatus(t(state.lang, 'backImageError'), 'error');
+      }
     };
     img.src = url;
   });
@@ -2416,7 +4172,39 @@ function bindEvents() {
     }
   });
 
+  // One PDF job at a time, for both engines (C04 v1): only it downloads and saves the click's settings
+  pdfPanel = createPdfJobPanel(dom.pdfJob, {
+    t,
+    lang: () => state.lang,
+    act: (action, revision, jobId) => pdfJobs.act(action, revision, jobId),
+  });
+  pdfJobs = createPdfJobController({
+    download(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    },
+    saveSettings,
+    onUpdate(view) {
+      pdfPaused = !!view && !view.outcome && view.paused && !view.running;
+      pdfPanel.render(view);
+      syncBusyLabels();
+    },
+    log: (event) => console.info('[PDF job]', event),
+  });
+  // The 30-second threshold is checked again when the page shows again and on input
+  document.addEventListener('visibilitychange', () => pdfJobs.wake());
+  document.addEventListener('pointerdown', () => pdfJobs.wake(), true);
+  document.addEventListener('keydown', () => pdfJobs.wake(), true);
+  initProject();
   dom.exportPdfBtn.addEventListener('click', async () => {
+    // A quantity still being typed is committed first, or no PDF is made
+    if (!commitPendingQuantities()) return;
     if (state.deck.length === 0) {
       setStatus(t(state.lang, 'exportPdfEmpty'), 'warn');
       return;
@@ -2429,6 +4217,12 @@ function bindEvents() {
     // Tiles still waiting for the typing to pause are drawn now, with what the PDF prints
     flushTypedRedraw();
     const { view, pdf, back } = snapshot;
+    // A custom back with no picture is a content error, refused before any job starts (no job,
+    // no clock, no settings saved): the user picks an image or another back first
+    if (back.mode === 'custom' && !back.customFile) {
+      setStatus(t(state.lang, 'pdfCustomBackMissing'), 'warn');
+      return;
+    }
     const pdfOptions = {
       ...pdf,
       backMode: back.mode,
@@ -2437,64 +4231,93 @@ function bindEvents() {
       // The images at the click, whatever is switched while the PDF is made
       assetMode: snapshot.assetMode,
     };
-    const photoUrls = [];
     pdfExports++;
     // Its progress and how it ends go on the status line unless newer work has taken it since
     const owner = takeStatus();
     let tokenStats = null;
+    const hadFocus = document.activeElement === dom.exportPdfBtn;
     syncBusyControls();
+    // Export PDF is disabled while its job runs: the focus goes to the job's heading beside it
+    if (hadFocus) dom.pdfJob.heading.focus();
     try {
       // A PDF started before the Token stats arrived waits for them, for 30 seconds at most
       tokenStats = tokenStatsForExport(owner);
-      // Meanwhile, cards whose text loses lines with no choice for it are asked about
+      // Meanwhile, cards whose text loses lines with no choice for it are asked about (a refusal
+      // or a failed measure starts no job and no clock)
       if (!(await settleTextFit(snapshot, viaServer))) {
         writeStatus(owner, t(state.lang, 'fitExportCancelled'), 'info');
         return;
       }
       await tokenStats.done;
-      const items = await exportItems(snapshot, photoUrls);
-      if (viaServer) {
-        const { cols, rows } = computeLayout(pdf);
-        writeStatus(
-          owner,
-          t(state.lang, 'exportingPdf', {
-            page: 1,
-            total: Math.max(1, Math.ceil(items.reduce((s, d) => s + d.qty, 0) / (cols * rows))),
-          }),
-          'info'
-        );
-        await exportDeckViaPythonServer(items, pdfOptions);
-      } else {
-        await matchingPaints(items);
-        await exportDeckToPdf(items, pdfOptions, (page, total) => {
-          writeStatus(owner, t(state.lang, 'exportingPdf', { page, total }), 'info');
-        });
-      }
-      writeStatus(owner, t(state.lang, 'exportPdfDone'), 'success');
-      saveSettings(snapshot.settings, order);
+      // Sealed now: each run's model, quantity, copy IDs, photo bytes and print facts
+      const items = await Promise.all(
+        snapshot.tiles.map(async (tile) => {
+          const { model } = await buildModel(tile.input, snapshot.view);
+          return { model, qty: tile.qty, copyIds: [...tile.copyIds], photo: (await tile.photo) ?? undefined, tile };
+        })
+      );
+      const requirements = jobRequirements(items, view.watermark, back.mode);
+      const runs = items.map(({ model, tile, copyIds }) => {
+        const sameSection = snapshot.tiles.filter((x) => x.section === tile.section);
+        return {
+          copyIds,
+          name: model.name,
+          sectionName: sectionName(tile.section),
+          position: sameSection.indexOf(tile) + 1,
+        };
+      });
+      const sealedItems = items.map(({ model, qty, copyIds, photo }) => ({ model, qty, copyIds, photo }));
+      const options = { ...pdfOptions, customBack: back.mode === 'custom' ? back.customFile : null };
+      const job = {
+        jobId: `j${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+        engine: viaServer ? 'python' : 'browser',
+        assetMode: snapshot.assetMode,
+        snapshotId: snapshot.deck.snapshotId,
+        settings: snapshot.settings,
+        saveOrder: order,
+        filename: `ygo-edison-proxies-${new Date().toISOString().slice(0, 10)}.pdf`,
+        requirements,
+      };
+      const adapter = viaServer
+        ? {
+            run: ({ jobId, attempt, policy, approved, signal }) =>
+              requestServerPdf({ jobId, attempt, policy, approved }, sealedItems, options, { signal }),
+          }
+        : createBrowserPdfAdapter({
+            items: sealedItems,
+            options,
+            requirements,
+            onProgress: (page, total) => writeStatus(owner, t(state.lang, 'exportingPdf', { page, total }), 'info'),
+          });
+      pdfPanel.setJob({ requirements, runs });
+      writeStatus(owner, t(state.lang, 'pdfJobPreparing'), 'info');
+      const outcome = await pdfJobs.start(job, adapter);
+      if (outcome.status === 'downloaded') {
+        const key = outcome.saveFailed ? 'pdfJobSaveFailed' : 'exportPdfDone';
+        writeStatus(owner, t(state.lang, key), outcome.saveFailed ? 'warn' : 'success');
+      } else if (outcome.status === 'cancelled') writeStatus(owner, t(state.lang, 'pdfJobCancelled'), 'info');
+      else if (outcome.error === 'request') reportExportFailure(owner, 'pdfJobContentFailed');
+      else reportExportFailure(owner, outcome.error === 'outdated' ? 'serverOutdated' : 'pdfJobTransportFailed');
     } catch (err) {
       console.error(err);
-      // The lossless files failed (in the page or on the local server): Hi-Fi is switched off,
-      // so Export PDF again makes the PDF in Lo-Fi
-      if (isLosslessFailure(err)) dropLossless();
       // Nothing is changed or saved: Export PDF, enabled again, checks again
-      const [key, args] = isLosslessFailure(err)
-        ? ['losslessExportFailed']
-        : err instanceof ServerOutdatedError
-        ? ['serverOutdated']
-        : err instanceof TextFitCheckError
-        ? ['fitCheckFailed']
-        : ['errorGeneric', { msg: err.message }];
+      const [key, args] =
+        err instanceof ServerOutdatedError
+          ? ['serverOutdated']
+          : err instanceof TextFitCheckError
+          ? ['fitCheckFailed']
+          : ['errorGeneric', { msg: err.message }];
       // No PDF was made: said even if newer work has the status line now (CL-Q09)
       reportExportFailure(owner, key, args);
     } finally {
       // A wait for the Token stats ends with its PDF, cancelled or not
       tokenStats?.end();
-      // The PDF's own copies of the photos (see exportItems)
-      for (const url of photoUrls) releaseObjectUrl(url);
       pdfExports--;
+      pdfPaused = false;
       // Still unavailable if an import or a language refresh started meanwhile
       syncBusyControls();
+      // The job's panel has closed: focus left in it goes back to Export PDF when it can take it
+      if (dom.pdfJob.section.contains(document.activeElement) && !dom.exportPdfBtn.disabled) dom.exportPdfBtn.focus();
     }
   });
   dom.exportCutFileBtn.addEventListener('click', () => {
@@ -2522,9 +4345,23 @@ async function init() {
     updateTotalBadge();
     return found;
   });
+  // The installed card reference (C02): exchange and new imports use it once it is there
+  loadReference().catch((err) => console.warn('[Reference] Unavailable:', err));
+  // Format and Banlist (P03): a pair change is a committed change of the project document
+  selection = createSelection({
+    onPairChange: () => {
+      projectTick++;
+    },
+  });
+  selectionView = createSelectionView({
+    mount: document.getElementById('selection-mount'),
+    controller: selection,
+    translate: (key, params) => t(state.lang, key, params),
+    onAssetFault: ({ marker, src }) => console.warn('[Selection] Indicator picture failed:', marker, src),
+  });
+  syncSelection();
+  onReferenceChange(() => syncExchangeButtons());
   const coreAssets = preloadCoreAssets();
-  // In the background: nothing waits for it
-  detectLossless(backend, coreAssets).catch((err) => console.warn('[Assets] Lossless check failed:', err));
   await Promise.all([
     coreAssets,
     initCatalog(),

@@ -235,6 +235,12 @@ const PAGE_INIT = String.raw`
     this.addPage = () => { rec.pages.push([]); return this; };
     for (const name of ['line', 'rect', 'setDrawColor', 'setLineWidth', 'setFillColor']) this[name] = () => this;
     this.save = (name) => { rec.saved = name; };
+    // T04-COMPAT: an adapter that builds the file itself asks for it as a Blob. A small PDF-typed
+    // sentinel, not a document: making it is never a download (only an intercepted click is)
+    this.output = (type) => {
+      if (type !== 'blob') throw new Error('FakePDF.output(' + type + ') is not supported');
+      return new Blob(['%PDF-1.4\n% FakePDF sentinel, not a document\n'], { type: 'application/pdf' });
+    };
   }
   Object.defineProperty(window, 'jspdf', { value: { jsPDF: FakePDF }, writable: false, configurable: false });
   const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');

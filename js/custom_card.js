@@ -105,6 +105,31 @@ export function isCustomCard(cardJson) {
 }
 
 /**
+ * The card creator type of a card, from its semantic type: its frame type when the creator has
+ * that type (normal, effect, the six Pendulum types, Link, Dark Synchro, the Gods, Legendary,
+ * Skill, the Tokens…), else the plain type of its category. A frame style, border or Attribute is
+ * a visual choice and never decides it (C05: visual choices never change card identity).
+ * @param {object} model a CardRenderModel (or C05 base)
+ * @returns {string} a key of CUSTOM_CARD_TYPES
+ */
+export function creatorTypeOf(model) {
+  const frameType = String(model?.frameType ?? '');
+  if (Object.hasOwn(CUSTOM_CARD_TYPES, frameType)) return frameType;
+  switch (model?.cardCategory) {
+    case 'spell':
+      return 'spell';
+    case 'trap':
+      return 'trap';
+    case 'skill':
+      return 'skill';
+    case 'token':
+      return 'token-no-stats';
+    default:
+      return model?.isPendulum ? 'pendulum-effect' : 'effect';
+  }
+}
+
+/**
  * Card data for a new custom card. The id is a string no real card has, so its edits stay with
  * this card only and it is never looked up online.
  */

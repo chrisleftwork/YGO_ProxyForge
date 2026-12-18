@@ -1,4 +1,4 @@
-// verifyLosslessAssetsStatic (js/assets.js): the no-store HEAD check of the 299 lossless masters,
+// verifyLosslessAssetsStatic (js/assets.js): the no-store HEAD check of the 370 lossless masters,
 // first with a stubbed fetch, then against a real HTTP static server that serves the app on a
 // subpath. Plain Node, no dependencies; the missing-file cases use a disposable tree of small stub
 // files in the system temp folder (the tracked assets are only read):
@@ -61,13 +61,13 @@ function stub(answer) {
 }
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('stub: complete pack passes with 299 no-store HEAD requests, first alone, pool of 6', async () => {
+test('stub: complete pack passes with 370 no-store HEAD requests, first alone, pool of 6', async () => {
   const s = stub(async () => {
     await delay(1);
     return image();
   });
   assert.equal(await verifyLosslessAssetsStatic({ fetch: s.fetch }), true);
-  assert.equal(s.calls.length, 299);
+  assert.equal(s.calls.length, 370);
   assert.deepEqual(s.calls.map((c) => c.url).sort(), [...URLS].sort());
   for (const c of s.calls) {
     assert.equal(c.init.method, 'HEAD');
@@ -123,7 +123,7 @@ for (const [name, failing, answer] of [
     assert.equal(await verifyLosslessAssetsStatic({ fetch: fetchFn }), false);
     // Started before the failure was seen: at most the failing one plus the other five in flight
     assert.ok(s.calls.length <= k + 6, `${s.calls.length} requests for a failure at ${k}`);
-    assert.ok(s.calls.length < 299 || k >= 293);
+    assert.ok(s.calls.length < 370 || k >= 364);
   });
 }
 
@@ -145,7 +145,7 @@ test('stub: a request that never answers times out, aborts, and fails the check'
   const took = Date.now() - t0;
   assert.ok(took < 2000, `took ${took} ms`);
   // the other workers go on while it hangs, then stop once it has timed out
-  assert.ok(s.calls.length < 299, `${s.calls.length} requests`);
+  assert.ok(s.calls.length < 370, `${s.calls.length} requests`);
   assert.ok(signals[1]?.aborted, 'the timed-out request is aborted');
 });
 
@@ -251,12 +251,12 @@ function stubTree() {
   return dir;
 }
 
-test('server: the real tracked pack on a subpath passes with 299 HEADs and no bodies', async () => {
+test('server: the real tracked pack on a subpath passes with 370 HEADs and no bodies', async () => {
   const srv = await startServer(ROOT);
   try {
     const ok = await verifyLosslessAssetsStatic({ fetch: pageFetch(srv.base) });
     assert.equal(ok, true);
-    assert.equal(srv.log.length, 299);
+    assert.equal(srv.log.length, 370);
     assert.ok(srv.log.every((r) => r.method === 'HEAD'));
     assert.equal(srv.bodyBytes(), 0);
     assert.deepEqual(
@@ -283,14 +283,14 @@ test('server: complete stub tree passes; each PACK-2 case fails', async (t) => {
   const a = (p) => path.join(dir, 'assets', p);
   try {
     let r = await run();
-    assert.deepEqual([r.ok, r.n, [...r.methods], r.bytes], [true, 299, ['HEAD'], 0]);
+    assert.deepEqual([r.ok, r.n, [...r.methods], r.bytes], [true, 370, ['HEAD'], 0]);
 
     await t.test('missing nested Link file', async () => {
       fs.renameSync(a(LINK_NESTED), a(LINK_NESTED) + '.off');
       r = await run();
       fs.renameSync(a(LINK_NESTED) + '.off', a(LINK_NESTED));
       assert.equal(r.ok, false);
-      assert.ok(r.n <= idx(LINK_NESTED) + 6 && r.n < 299, `${r.n} requests`);
+      assert.ok(r.n <= idx(LINK_NESTED) + 6 && r.n < 370, `${r.n} requests`);
     });
     await t.test('wrong file name, same count', async () => {
       const wrong = a('lossless frames/link frames/link-5/Card-link-T-TL-TR-L-R.webp');
@@ -312,7 +312,7 @@ test('server: complete stub tree passes; each PACK-2 case fails', async (t) => {
       r = await run();
       fs.renameSync(a(OG) + '.off', a(OG));
       assert.equal(r.ok, false);
-      assert.ok(r.n <= 299);
+      assert.ok(r.n <= 370);
     });
     await t.test('missing directory', async () => {
       fs.renameSync(a('lossless attributes'), a('lossless attributes.off'));
@@ -340,7 +340,7 @@ test('server: complete stub tree passes; each PACK-2 case fails', async (t) => {
     });
     await t.test('restored tree passes again', async () => {
       r = await run();
-      assert.deepEqual([r.ok, r.n, r.bytes], [true, 299, 0]);
+      assert.deepEqual([r.ok, r.n, r.bytes], [true, 370, 0]);
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

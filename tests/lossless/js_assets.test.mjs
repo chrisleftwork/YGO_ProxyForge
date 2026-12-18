@@ -1,4 +1,4 @@
-// Asset modes in js/assets.js: the mode values, the path rule, the 299-path inventory against the
+// Asset modes in js/assets.js: the mode values, the path rule, the 370-path inventory against the
 // tracked files, the URL helpers, and the processed frame cache (one load, one transparency pass
 // and one shared result per resolved URL). Plain Node, no dependencies:
 //   node --test tests/lossless/js_assets.test.mjs
@@ -13,6 +13,7 @@ import {
   ASSET_MODE_STANDARD,
   ASSET_MODE_LOSSLESS,
   ASSET_BASE_URL,
+  AssetSourceError,
   BACK_FILES,
   LINK_ARROW_ORDER,
   LosslessAssetError,
@@ -84,18 +85,19 @@ test('path rule', () => {
   assert.equal(resolveAssetPath(null, L), null);
 });
 
-test('inventory: 299 paths, equal to the tracked lossless files', () => {
+test('inventory: 370 paths, equal to the tracked lossless files', () => {
   const inv = losslessAssetPaths();
-  assert.equal(inv.length, 299);
-  assert.equal(new Set(inv).size, 299, 'no duplicates');
+  assert.equal(inv.length, 370);
+  assert.equal(new Set(inv).size, 370, 'no duplicates');
   const files = tracked('assets/lossless *');
-  assert.equal(files.length, 299);
+  assert.equal(files.length, 370);
   assert.deepEqual([...inv].sort(), [...files].sort());
   const count = (prefix) => inv.filter((p) => p.startsWith(prefix)).length;
-  assert.equal(count('lossless frames/link frames/'), 255);
-  assert.equal(count('lossless frames/') - 255, 25);
-  assert.equal(count('lossless attributes/'), 9);
-  assert.equal(count('lossless icons/'), 9);
+  assert.equal(count('lossless frames/link frames/'), 256);
+  assert.equal(count('lossless frames/link frames/Card-link-base.webp'), 1, 'one separately registered Link base');
+  assert.equal(count('lossless frames/') - 256, 64);
+  assert.equal(count('lossless attributes/'), 15);
+  assert.equal(count('lossless icons/'), 34);
   assert.deepEqual(inv.filter((p) => p.startsWith('lossless backs/')), ['lossless backs/Back_card_yugioh_OG.webp']);
   for (let n = 1; n <= 8; n++) {
     const binom = [1, 8, 28, 56, 70, 56, 28, 8, 1][n];
@@ -103,7 +105,7 @@ test('inventory: 299 paths, equal to the tracked lossless files', () => {
   }
   // A fresh array each time: a caller cannot change the next caller's list
   inv.pop();
-  assert.equal(losslessAssetPaths().length, 299);
+  assert.equal(losslessAssetPaths().length, 370);
 });
 
 test('every master has its standard file', () => {
@@ -190,34 +192,89 @@ const pixelsOf = (frame) => hashOf(frame.result ?? frame.data);
 
 let baseSeq = 0;
 
-// Runs body(env) with the fake browser installed, then puts everything back.
+// Runs body(env) with the fake browser installed (fetch, Image, object URLs, canvas), then puts
+// everything back.
 async function withBrowser(body) {
-  const had = { Image: 'Image' in globalThis, document: 'document' in globalThis };
-  const saved = { Image: globalThis.Image, document: globalThis.document, warn: console.warn };
+  const had = { fetch: 'fetch' in globalThis, Image: 'Image' in globalThis, document: 'document' in globalThis };
+  const saved = {
+    fetch: globalThis.fetch,
+    Image: globalThis.Image,
+    document: globalThis.document,
+    createObjectURL: URL.createObjectURL,
+    revokeObjectURL: URL.revokeObjectURL,
+    warn: console.warn,
+  };
   const env = {
-    gets: [], // every url an image was asked to load
+    gets: [], // every url fetched
+    modes: [], // { url, cache } of every fetch: the cache mode asked for
     reads: 0,
     puts: 0,
     failing: false, // true: every load fails
+    special: [], // [matches(url), makePicture()]: a decoded raster of the test's own for matching urls
     base: () => `./cache-${++baseSeq}`,
     getsOf: (needle) => env.gets.filter((u) => u.includes(needle)).length,
     clear() {
       env.gets.length = 0;
+      env.modes.length = 0;
       env.reads = 0;
       env.puts = 0;
     },
   };
+  // The page's loads: fetch returns a WebP whose bytes name a stored picture (RIFF header with a
+  // correct declared size, then the picture's id); the Image double decodes the Blob behind the
+  // object URL back to that stored picture.
+  const store = new Map();
+  const objectPictures = new Map();
+  let nextId = 1;
+  let nextObjectUrl = 1;
   const pictures = (url) => {
+    const own = env.special.find(([matches]) => matches(url));
+    if (own) return own[1]();
     if (url.includes('Card-token.webp')) return framePicture(0, true);
     return framePicture(url.includes('lossless') ? 40 : 0);
   };
+  const webpWith = (id) => {
+    const bytes = new Uint8Array(20);
+    const view = new DataView(bytes.buffer);
+    bytes.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    view.setUint32(4, 12, true); // declared: 'WEBP' plus the 8 bytes below, so 8 + 12 = 20 bytes
+    bytes.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+    view.setUint32(16, id, true);
+    return bytes;
+  };
+  globalThis.fetch = async (url, init) => {
+    env.gets.push(url);
+    env.modes.push({ url, cache: init?.cache });
+    if (env.failing) return { ok: false, status: 500, arrayBuffer: async () => new ArrayBuffer(0) };
+    const id = nextId++;
+    store.set(id, pictures(url));
+    const bytes = webpWith(id);
+    return { ok: true, status: 200, arrayBuffer: async () => bytes.slice().buffer };
+  };
+  URL.createObjectURL = (blob) => {
+    const url = `blob:asset-test-${nextObjectUrl++}`;
+    blob.arrayBuffer().then((buffer) => {
+      const id = new DataView(buffer).getUint32(16, true);
+      objectPictures.set(url, store.get(id));
+    });
+    return url;
+  };
+  URL.revokeObjectURL = (url) => objectPictures.delete(url);
   globalThis.Image = class {
     set src(url) {
-      env.gets.push(url);
-      Object.assign(this, pictures(url));
-      // The load ends after the callers have all started, as a network load would
-      setTimeout(() => (env.failing ? this.onerror() : this.onload()), 0);
+      this._src = url;
+      setImmediate(() => {
+        const pic = objectPictures.get(url);
+        if (!pic) return this.onerror?.(new Error('unknown test object URL'));
+        this.naturalWidth = pic.naturalWidth;
+        this.naturalHeight = pic.naturalHeight;
+        this.width = pic.naturalWidth;
+        this.height = pic.naturalHeight;
+        this.data = new Uint8ClampedArray(pic.data);
+        this.onload?.();
+      });
     }
+    get src() { return this._src; }
   };
   globalThis.document = {
     createElement() {
@@ -237,8 +294,11 @@ async function withBrowser(body) {
   } finally {
     setAssetBaseUrl('./assets');
     console.warn = saved.warn;
+    if (had.fetch) globalThis.fetch = saved.fetch; else delete globalThis.fetch;
     if (had.Image) globalThis.Image = saved.Image; else delete globalThis.Image;
     if (had.document) globalThis.document = saved.document; else delete globalThis.document;
+    URL.createObjectURL = saved.createObjectURL;
+    URL.revokeObjectURL = saved.revokeObjectURL;
   }
 }
 
@@ -340,12 +400,17 @@ test('frame cache: a lossless failure reaches every waiter, is not kept, and a c
   });
 });
 
-test('frame cache: a standard failure is null for every waiter, is not kept, and a concurrent retry works', async () => {
+test('frame cache: a standard failure rejects every waiter with AssetSourceError, is not kept, and a concurrent retry works', async () => {
   await withBrowser(async (env) => {
     setAssetBaseUrl(env.base());
     env.failing = true;
-    const failed = await Promise.all(many(6, () => getFrameImage('effect', null, 'standard')));
-    assert.deepEqual(failed, many(6, () => null));
+    const failed = await Promise.allSettled(many(6, () => getFrameImage('effect', null, 'standard')));
+    for (const r of failed) {
+      assert.equal(r.status, 'rejected');
+      assert.ok(r.reason instanceof AssetSourceError && !(r.reason instanceof LosslessAssetError));
+      assert.equal(r.reason.variant, 'standard');
+      assert.equal(r.reason.reason, 'load');
+    }
     assert.equal(env.gets.length, 1);
     assert.equal(env.reads, 0);
 
@@ -457,5 +522,68 @@ test('frame cache: tiles that ask while the standard preload is still loading sh
     assert.equal(await getFrameImage('effect', null), tiles[0]);
     assert.equal(await getFrameImage('normal', null, 'standard'), tiles[1]);
     assert.equal(env.gets.length + env.reads, 0);
+  });
+});
+
+// ---- Source checks before a frame is used (T04-2, GH-03) ----------------------------------------
+// The file's response and decode prove nothing on their own: a 300-byte WebP can answer 200 and
+// decode as fully transparent. The native raster of a required full frame is checked before
+// processing, and a refused frame is not cached, so a repaired file is read fresh.
+
+const picture = (fill) => {
+  const data = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) data.set(fill(x, y), (y * W + x) * 4);
+  }
+  return { naturalWidth: W, naturalHeight: H, data };
+};
+const EMPTY = () => picture(() => [0, 0, 0, 0]);
+
+// The Effect frame at this mode's URL only: the Hi-Fi URL ends in "%20frames/Card-effect.webp", so
+// the Lo-Fi suffix "/frames/Card-effect.webp" never matches it
+const effectUrlOf = (mode) => (url) =>
+  url.endsWith(mode === 'lossless' ? 'lossless%20frames/Card-effect.webp' : '/frames/Card-effect.webp');
+
+for (const [name, make] of [['decodes fully transparent', EMPTY]]) {
+  test(`source check: an Effect frame that ${name} is refused before it is cached, in both modes; a repaired file is then read fresh`, async () => {
+    await withBrowser(async (env) => {
+      for (const mode of ['standard', 'lossless']) {
+        const isEffect = effectUrlOf(mode);
+        setAssetBaseUrl(env.base());
+        env.special = [[isEffect, make]];
+        env.clear();
+        // Refused as invalid in this mode's own variant (no substitution inside the source)
+        await assert.rejects(
+          getFrameImage('effect', null, mode),
+          (e) => e instanceof AssetSourceError && e.variant === mode && e.reason === 'invalid'
+        );
+        assert.equal(env.gets.length, 1, `${mode}: one load`);
+        // Not cached: the next caller asks again, and a healthy file is then used
+        env.special = [];
+        env.clear();
+        const fixed = await getFrameImage('effect', null, mode);
+        assert.notEqual(fixed, null, `${mode}: the repaired file is used`);
+        assert.equal(env.gets.length, 1, `${mode}: a fresh read`);
+        assert.equal((fixed.result ?? fixed.data).length, W * H * 4);
+        env.clear();
+        assert.equal(await getFrameImage('effect', null, mode), fixed);
+        assert.equal(env.gets.length + env.reads, 0);
+      }
+    });
+  });
+}
+
+test('source check: a clear window inside an opaque frame passes in both modes, and the window stays clear', async () => {
+  await withBrowser(async (env) => {
+    for (const mode of ['standard', 'lossless']) {
+      setAssetBaseUrl(env.base());
+      env.special = [[effectUrlOf(mode), () => framePicture(mode === 'lossless' ? 40 : 0, true)]];
+      const frame = await getFrameImage('effect', null, mode);
+      assert.notEqual(frame, null, `${mode}: the clear window is a real window, not an empty frame`);
+      // An already clear window needs no punching, so the pixels are the loaded ones (no result)
+      const alphaAt = (x, y) => (frame.result ?? frame.data)[(y * W + x) * 4 + 3];
+      assert.equal(alphaAt(20, 26), 0, `${mode}: the window is clear`);
+      assert.equal(alphaAt(0, 0), 255, `${mode}: the frame around it is opaque`);
+    }
   });
 });

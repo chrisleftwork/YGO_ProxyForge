@@ -1,0 +1,372 @@
+"""Artwork placement for the Python renderer (C07 v1 revision 2), the twin of js/art_placement.js.
+
+The same arithmetic as the browser: a destination is [X, Y, W, H] in 813 x 1185 logical card
+pixels, a source its upright decoded size w x h, zoom multiplies cover, offsets are fractions of
+the destination. Originals arrive as bytes in the job's attachment table and are checked here
+before anything is drawn; nothing in this module reads a URL, a cache or the disk.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import math
+from typing import Any
+
+from PIL import Image, ImageCms, ImageOps
+
+C07_VERSION = 1
+ORIGINS = ("upload", "deviantart-page", "deviantart-direct", "imgur-page", "imgur-direct")
+MODES = ("normal", "overframe")
+LAYERS = ("foreground", "background")
+
+ZOOM_MIN = 1e-12
+ZOOM_MAX = 32.0
+OFFSET_MAX = float(2**38)
+
+CARD_WIDTH = 813
+CARD_HEIGHT = 1185
+OVERFRAME_RECT = (0, 0, CARD_WIDTH, CARD_HEIGHT)
+
+IMAGE_MIMES = ("image/png", "image/jpeg", "image/webp")
+# One original's budgets, the same as js/project/archive.js LIMITS (inclusive)
+MAX_SOURCE_BYTES = 64 * 1024 * 1024
+MAX_SOURCE_PIXELS = 40_000_000
+
+_LAYER_KEYS = ("zoom", "dx", "dy", "opacity")
+_MODE_KEYS = ("foreground", "background", "frameOpacity")
+_GROUP_KEYS = ("foreground", "background", "mode", "normal", "overframe")
+_SOURCE_KEYS = ("origin", "attachmentId")
+
+
+class ArtworkError(ValueError):
+    """An original that cannot be drawn: reason is 'size', 'pixels', 'unsupported', 'animated',
+    'decode', 'digest', 'mime' or 'dimensions'. No path, URL or byte appears in the message."""
+
+    def __init__(self, reason: str, attachment_id: str | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.attachment_id = attachment_id
+
+
+class ArtworkUnavailableError(RuntimeError):
+    """A C07 picture a card needs (role 'foreground' or 'background') is not in the job's checked
+    originals: the card is not drawn (never a blank or substitute picture; C04 blocks every policy)."""
+
+    def __init__(self, role: str):
+        super().__init__(f"artwork {role} unavailable")
+        self.role = role
+
+
+# ---------------------------------------------------------------------------------------------
+# Values
+
+
+def _finite(n: Any) -> bool:
+    # Integers are finite even when they are too large to convert to a float. The caller's
+    # bounds reject them without that conversion (including integers parsed from JSON).
+    return (isinstance(n, int) and not isinstance(n, bool)) or (isinstance(n, float) and math.isfinite(n))
+
+
+def is_zoom(n: Any) -> bool:
+    return _finite(n) and ZOOM_MIN <= n <= ZOOM_MAX
+
+
+def is_offset(n: Any) -> bool:
+    return _finite(n) and abs(n) <= OFFSET_MAX
+
+
+def is_opacity(n: Any) -> bool:
+    return _finite(n) and 0 <= n <= 1
+
+
+def _exact(value: Any, keys: tuple[str, ...]) -> bool:
+    return isinstance(value, dict) and len(value) == len(keys) and all(k in value for k in keys)
+
+
+def is_layer_values(value: Any) -> bool:
+    return (
+        _exact(value, _LAYER_KEYS)
+        and is_zoom(value["zoom"])
+        and is_offset(value["dx"])
+        and is_offset(value["dy"])
+        and is_opacity(value["opacity"])
+    )
+
+
+def is_image_source(value: Any) -> bool:
+    if not _exact(value, _SOURCE_KEYS) or value["origin"] not in ORIGINS:
+        return False
+    ident = value["attachmentId"]
+    return isinstance(ident, str) and len(ident) == 71 and ident.startswith("sha256:") and all(
+        c in "0123456789abcdef" for c in ident[7:]
+    )
+
+
+def default_layer() -> dict[str, float]:
+    return {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1}
+
+
+def default_mode_values() -> dict[str, Any]:
+    return {"foreground": default_layer(), "background": default_layer(), "frameOpacity": 1}
+
+
+def default_group_images() -> dict[str, Any]:
+    return {
+        "foreground": None,
+        "background": None,
+        "mode": "normal",
+        "normal": default_mode_values(),
+        "overframe": default_mode_values(),
+    }
+
+
+def is_identity(group: dict[str, Any] | None) -> bool:
+    """Draws exactly like the legacy card: no background, normal window, default foreground
+    placement, opaque frame (isIdentity in js/art_placement.js)."""
+    if not group:
+        return True
+    normal = group["normal"]
+    fg = normal["foreground"]
+    return (
+        group["background"] is None
+        and group["mode"] == "normal"
+        and normal["frameOpacity"] == 1
+        and fg["zoom"] == 1
+        and fg["dx"] == 0
+        and fg["dy"] == 0
+        and fg["opacity"] == 1
+    )
+
+
+def validate_group(group: Any) -> list[str]:
+    """The paths of every invalid value in one group's C07 values ([] when valid)."""
+    if not _exact(group, _GROUP_KEYS):
+        return ["shape"]
+    problems = [layer for layer in LAYERS if group[layer] is not None and not is_image_source(group[layer])]
+    if group["mode"] not in MODES:
+        problems.append("mode")
+    for mode in MODES:
+        values = group[mode]
+        if not _exact(values, _MODE_KEYS):
+            problems.append(mode)
+            continue
+        problems += [f"{mode}.{layer}" for layer in LAYERS if not is_layer_values(values[layer])]
+        if not is_opacity(values["frameOpacity"]):
+            problems.append(f"{mode}.frameOpacity")
+    return problems
+
+
+# ---------------------------------------------------------------------------------------------
+# Geometry
+
+
+def anchor_for(model: dict[str, Any] | None, mode: str = "normal") -> float:
+    """0 (top) for the normal Pendulum window, 0.5 otherwise."""
+    return 0.0 if mode == "normal" and model and model.get("isPendulum") else 0.5
+
+
+def cover_scale(dest, w: float, h: float) -> float:
+    return max(dest[2] / w, dest[3] / h)
+
+
+def fit_zoom(dest, w: float, h: float) -> float:
+    return min(dest[2] / w, dest[3] / h) / cover_scale(dest, w, h)
+
+
+def place_layer(dest, w: float, h: float, layer: dict[str, float], anchor: float) -> dict[str, float]:
+    x, y, dw, dh = dest
+    s = layer["zoom"] * cover_scale(dest, w, h)
+    width, height = s * w, s * h
+    return {
+        "s": s,
+        "left": x + (dw - width) / 2 + layer["dx"] * dw,
+        "top": y + anchor * (dh - height) + layer["dy"] * dh,
+        "width": width,
+        "height": height,
+    }
+
+
+def visible_part(dest, w: float, h: float, layer: dict[str, float], anchor: float) -> dict[str, float] | None:
+    """The source window inside the destination and card (visiblePart in js/art_placement.js)."""
+    p = place_layer(dest, w, h, layer, anchor)
+    x, y, dw, dh = dest
+    x0 = max(p["left"], x, 0)
+    y0 = max(p["top"], y, 0)
+    x1 = min(p["left"] + p["width"], x + dw, CARD_WIDTH)
+    y1 = min(p["top"] + p["height"], y + dh, CARD_HEIGHT)
+    if not (x1 > x0 and y1 > y0):
+        return None
+
+    def clamp(value: float, top: float) -> float:
+        return min(max(value, 0.0), top)
+
+    sx = clamp((x0 - p["left"]) / p["s"], w)
+    sy = clamp((y0 - p["top"]) / p["s"], h)
+    sw = clamp((x1 - p["left"]) / p["s"], w) - sx
+    sh = clamp((y1 - p["top"]) / p["s"], h) - sy
+    if not (sw > 0 and sh > 0):
+        return None
+    return {"sx": sx, "sy": sy, "sw": sw, "sh": sh, "dx": x0, "dy": y0, "dw": x1 - x0, "dh": y1 - y0}
+
+
+def crop_of(dest, w: float, h: float, layer: dict[str, float], anchor: float) -> list[float]:
+    p = place_layer(dest, w, h, layer, anchor)
+    x, y, dw, dh = dest
+    return [(x - p["left"]) / p["s"], (y - p["top"]) / p["s"], dw / p["s"], dh / p["s"]]
+
+
+def round_edge(value: float) -> int:
+    """floor(value + 0.5): how C05 rounds an edge to integer pixels."""
+    return math.floor(value + 0.5)
+
+
+# ---------------------------------------------------------------------------------------------
+# Originals
+
+
+def sniff_mime(data: bytes) -> str | None:
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _to_srgb(img: Image.Image) -> Image.Image:
+    """Converts an image with an embedded colour profile to sRGB, as the browser draws it."""
+    icc = img.info.get("icc_profile")
+    if not icc:
+        return img
+    try:
+        source = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        target = ImageCms.createProfile("sRGB")
+        if img.mode in ("L", "LA"):
+            color = img.getchannel("L")
+        elif img.mode == "CMYK":
+            color = img
+        else:
+            color = img.convert("RGB")
+        converted = ImageCms.profileToProfile(color, source, target, outputMode="RGB")
+        # The ICC transform applies to colour channels only. Preserve intrinsic alpha,
+        # including PNG's palette or RGB transparency key, from the unconverted source.
+        if "A" in img.getbands() or "transparency" in img.info:
+            converted.putalpha(img.convert("RGBA").getchannel("A"))
+        return converted
+    except Exception:
+        return img
+
+
+def _png_16bit_gray_to_rgba(img: Image.Image) -> Image.Image:
+    """Map the full 16-bit PNG sample range to 8 bits, as for RGB PNGs. Test tRNS against
+    the original samples before quantizing, so adjacent gray values remain opaque."""
+    with img.convert("I") as samples:
+        gray = samples.point([value >> 8 for value in range(65536)], "L")
+        transparent = img.info.get("transparency")
+        alpha = None if transparent is None else samples.point(
+            [0 if value == transparent else 255 for value in range(65536)], "L"
+        )
+    gray.info.pop("transparency", None)
+    rgba = _to_srgb(gray).convert("RGBA")
+    if alpha is not None:
+        rgba.putalpha(alpha)
+    return rgba
+
+
+def open_original(
+    data: bytes,
+    *,
+    attachment_id: str | None = None,
+    mime: str | None = None,
+    width_px: int | None = None,
+    height_px: int | None = None,
+    max_bytes: int = MAX_SOURCE_BYTES,
+    max_pixels: int = MAX_SOURCE_PIXELS,
+) -> Image.Image:
+    """One original as an upright sRGB RGBA image, after the checks a project open makes: its
+    budgets before decoding, its digest, its sniffed type, a still image, a whole decode, EXIF
+    orientation applied once and the recorded upright size. Raises ArtworkError."""
+    ident = attachment_id
+    if len(data) > max_bytes:
+        raise ArtworkError("size", ident)
+    if ident is not None and "sha256:" + hashlib.sha256(data).hexdigest() != ident:
+        raise ArtworkError("digest", ident)
+    sniffed = sniff_mime(data)
+    if sniffed is None:
+        raise ArtworkError("unsupported", ident)
+    if mime is not None and mime != sniffed:
+        raise ArtworkError("mime", ident)
+    try:
+        img = Image.open(io.BytesIO(data))
+    except Exception:
+        raise ArtworkError("decode", ident) from None
+    try:
+        if img.width * img.height > max_pixels:
+            raise ArtworkError("pixels", ident)
+        # MPO files hold additional JPEG pictures (for example a depth map), not an
+        # animation. The browser decodes the primary picture; retain every original byte
+        # but display that same first picture in Python.
+        if img.format != "MPO" and (getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) > 1):
+            raise ArtworkError("animated", ident)
+        try:
+            img.load()
+        except Exception:
+            raise ArtworkError("decode", ident) from None
+        upright = ImageOps.exif_transpose(img)
+        if width_px is not None and (upright.width, upright.height) != (width_px, height_px):
+            raise ArtworkError("dimensions", ident)
+        if sniffed == "image/png" and upright.mode in ("I", "I;16", "I;16L", "I;16B"):
+            rgba = _png_16bit_gray_to_rgba(upright)
+        else:
+            rgba = _to_srgb(upright).convert("RGBA")
+        if not (rgba.width > 0 and rgba.height > 0):
+            raise ArtworkError("dimensions", ident)
+        return rgba
+    finally:
+        img.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# Draw
+
+
+def draw_layer(
+    canvas: Image.Image, image: Image.Image, dest, layer: dict[str, float], anchor: float
+) -> None:
+    """Draws one layer of an upright RGBA image onto an RGBA canvas: only the visible window,
+    resampled straight from the source (never the whole scaled picture), at the layer's opacity,
+    clipped to the destination and card (drawLayer in js/art_placement.js)."""
+    w, h = image.size
+    if not (w > 0 and h > 0) or layer["opacity"] == 0:
+        return
+    part = visible_part(dest, w, h, layer, anchor)
+    if part is None:
+        return
+    x0 = round_edge(part["dx"])
+    y0 = round_edge(part["dy"])
+    x1 = round_edge(part["dx"] + part["dw"])
+    y1 = round_edge(part["dy"] + part["dh"])
+    if x1 <= x0 or y1 <= y0:
+        return
+    p = place_layer(dest, w, h, layer, anchor)
+    s = p["s"]
+
+    def clamp(value: float, top: float) -> float:
+        return min(max(value, 0.0), float(top))
+
+    box = (
+        clamp((x0 - p["left"]) / s, w),
+        clamp((y0 - p["top"]) / s, h),
+        clamp((x1 - p["left"]) / s, w),
+        clamp((y1 - p["top"]) / s, h),
+    )
+    if not (box[2] > box[0] and box[3] > box[1]):
+        return
+    region = image.resize((x1 - x0, y1 - y0), Image.Resampling.LANCZOS, box=box)
+    if layer["opacity"] < 1:
+        alpha = region.getchannel("A")
+        factor = layer["opacity"]
+        region.putalpha(alpha.point([math.floor(a * factor + 0.5) for a in range(256)]))
+    canvas.alpha_composite(region, (x0, y0))

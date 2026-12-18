@@ -7,8 +7,10 @@
   <title>YGO Edison Proxy Forge</title>
   <link id="favicon-link" rel="icon" type="image/png" href="./assets/LogoLight.png" />
   <script>try { const theme = localStorage.getItem('gprx_theme'); if (theme) document.documentElement.dataset.theme = theme; } catch {}</script>
-  <link rel="stylesheet" href="./css/style.css?v=6" />
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
+  <link rel="stylesheet" href="./css/style.css?v=8" />
+  <link rel="stylesheet" href="./css/selection.css?v=1" />
+  <!-- jsPDF from this app's own files (F2): no network fallback -->
+  <script src="./js/vendor/jspdf.umd.min.js" defer></script>
   <script type="module" src="./js/app.js"></script>
 </head>
 
@@ -43,8 +45,11 @@
 
       <section class="panel">
         <h2 data-i18n="deckInputTitle">Importa Deck</h2>
+        <label for="deck-input" class="deck-input-label" data-i18n="deckInputLabel">Decklist</label>
         <textarea id="deck-input" rows="7" data-i18n-placeholder="deckPlaceholder"
-          placeholder="Incolla lista carte o link ydke://..."></textarea>
+          placeholder="Incolla lista carte o link ydke://..." aria-describedby="deck-input-hint"></textarea>
+        <!-- The load shortcut of this computer, written by js/app.js -->
+        <p id="deck-input-hint" class="deck-input-hint"></p>
 
         <div id="ydk-dropzone" class="dropzone" tabindex="0" role="button">
           <span data-i18n="dropzoneText">Trascina qui un file .ydk oppure clicca per selezionarlo</span>
@@ -311,6 +316,29 @@
         <button id="export-pdf-btn" type="button" class="btn btn-accent btn-full" disabled data-i18n="exportPdfBtn">
           Genera e Scarica PDF
         </button>
+        <section id="pdf-job" class="pdf-job" aria-labelledby="pdf-job-heading">
+          <h3 id="pdf-job-heading" class="pdf-job-heading" tabindex="-1" data-i18n="pdfJobHeading">PDF export</h3>
+          <p id="pdf-job-status" class="pdf-job-status" role="status" aria-live="polite"></p>
+          <div id="pdf-job-panel" class="pdf-job-panel" hidden>
+            <ul id="pdf-job-disclosure" class="pdf-job-disclosure"></ul>
+            <p id="pdf-job-note" class="pdf-job-note"></p>
+            <div class="pdf-job-actions">
+              <button id="pdf-job-retry" type="button" class="btn btn-secondary" data-i18n="pdfJobRetry" hidden>Retry</button>
+              <button id="pdf-job-all-standard" type="button" class="btn btn-secondary" data-i18n="pdfJobAllStandard"
+                aria-describedby="pdf-job-all-standard-help" hidden>Export all Lo-Fi</button>
+              <p id="pdf-job-all-standard-help" class="pdf-job-help" data-i18n="pdfJobAllStandardHelp" hidden>Uses Lo-Fi for
+                every frame, icon and back in this PDF only.</p>
+              <button id="pdf-job-mixed" type="button" class="btn btn-secondary" data-i18n="pdfJobMixed"
+                aria-describedby="pdf-job-mixed-help" hidden>Export mixed quality</button>
+              <p id="pdf-job-mixed-help" class="pdf-job-help" data-i18n="pdfJobMixedHelp" hidden>Uses Lo-Fi only for the
+                listed images in this PDF only; everything else stays Hi-Fi.</p>
+              <button id="pdf-job-approve" type="button" class="btn btn-accent" data-i18n="pdfJobApprove" hidden>Export
+                with these Lo-Fi images</button>
+              <button id="pdf-job-decline" type="button" class="btn btn-secondary" data-i18n="pdfJobDecline" hidden>Not now</button>
+              <button id="pdf-job-cancel" type="button" class="btn btn-secondary" data-i18n="pdfJobCancel" hidden>Cancel</button>
+            </div>
+          </div>
+        </section>
         <button id="export-cut-file-btn" type="button" class="btn btn-secondary btn-full" data-i18n="exportCutFileBtn">
           Scarica file di taglio (SVG)
         </button>
@@ -343,6 +371,8 @@
           <a href="https://github.com/GregorioCavulla/YGO_ProxyForge/issues/new" target="_blank"
             rel="noopener noreferrer" class="toolbar-link toolbar-link-bug" data-i18n="reportBugBtn">Segnala un Bug</a>
         </div>
+        <!-- The action area: pinned to the top of the page on desktop (R4, R4.1); links, quality and theme scroll with it -->
+        <div class="toolbar-actions">
         <span id="view-switch-label" class="sr-only" data-i18n="viewSwitchLabel">Vista</span>
         <div id="view-switch" class="edit-chip-picker" role="radiogroup" aria-labelledby="view-switch-label">
           <label class="edit-chip">
@@ -354,10 +384,42 @@
             <span class="edit-chip-label" data-i18n="viewPrintPreview">Anteprima di stampa</span>
           </label>
         </div>
+        <!-- Where additions that are not Extra Deck cards go (imports, Tokens, custom cards) -->
+        <div class="toolbar-group">
+          <span id="destination-label" class="toolbar-group-label" data-i18n="destinationLabel">Add to</span>
+          <div id="destination-picker" class="edit-chip-picker" role="radiogroup" aria-labelledby="destination-label">
+            <label class="edit-chip">
+              <input type="radio" name="deck-destination" value="main" checked />
+              <span class="edit-chip-label" data-i18n="destinationMain">Main</span>
+            </label>
+            <label class="edit-chip">
+              <input type="radio" name="deck-destination" value="side" />
+              <span class="edit-chip-label" data-i18n="destinationSide">Side</span>
+            </label>
+          </div>
+        </div>
+        <!-- Format and Banlist selectors (P03) -->
+        <div id="selection-mount" class="toolbar-mount"></div>
+        <span id="section-counts" class="section-counts"></span>
+        <!-- Deck exchange actions (see js/app.js) and project actions (P13) -->
+        <div id="exchange-mount" class="toolbar-mount">
+          <button id="exchange-ydk-btn" type="button" class="btn btn-secondary btn-compact" data-i18n="exchangeYdkBtn"
+            aria-haspopup="dialog">Download .ydk</button>
+          <button id="exchange-ydke-btn" type="button" class="btn btn-secondary btn-compact" data-i18n="exchangeYdkeBtn"
+            aria-haspopup="dialog">Copy YDKE</button>
+        </div>
+        <div id="project-mount" class="toolbar-mount">
+          <button id="project-save-btn" type="button" class="btn btn-secondary btn-compact" data-i18n="projectSaveBtn">Save Project</button>
+          <button id="project-open-btn" type="button" class="btn btn-secondary btn-compact" data-i18n="projectOpenBtn"
+            aria-haspopup="dialog">Open Project</button>
+          <input id="project-file-input" type="file" accept=".pfproject" hidden />
+          <p id="project-status" class="project-status" role="status" aria-live="polite"></p>
+        </div>
+        </div>
         <div class="toolbar-end">
           <!-- Lo-Fi / Hi-Fi card images: stays hidden until the whole optional pack is verified.
                The two words are literal in every language; tapping one shows the help -->
-          <div id="asset-mode-group" class="asset-mode" hidden>
+          <div id="asset-mode-group" class="asset-mode">
             <span class="asset-mode-side asset-mode-lofi" tabindex="-1">Lo-Fi</span>
             <input id="asset-mode-switch" class="asset-mode-switch" type="checkbox" role="switch"
               aria-label="Hi-Fi card images" data-i18n-aria-label="assetModeLabel"
@@ -401,6 +463,8 @@
         </div>
 
         <div id="preview-grid" class="preview-grid"></div>
+        <!-- One polite announcement per finished deck change (a move, a quantity, a split…) -->
+        <p id="deck-announcer" class="sr-only" aria-live="polite"></p>
         <div id="print-preview" class="print-preview" hidden></div>
         <div id="preview-busy" class="preview-busy" hidden>
           <div class="preview-busy-inner">
@@ -513,7 +577,58 @@
         <button id="duplicate-custom-btn" type="button" class="btn btn-secondary" data-i18n="duplicateCustomBtn">
           Make a custom card
         </button>
-        <button type="submit" class="btn btn-primary" data-i18n="duplicateAddBtn">Add with this artwork</button>
+        <button id="duplicate-add-btn" type="submit" class="btn btn-primary" data-i18n="duplicateAddBtn">Add with this artwork</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Download .ydk and Copy YDKE: what goes out, what does not, and consent for the losses (js/app.js) -->
+  <dialog id="exchange-modal" class="modal" aria-labelledby="exchange-title" aria-describedby="exchange-summary">
+    <form id="exchange-form" class="modal-card exchange-card" method="dialog">
+      <div class="modal-header">
+        <h2 id="exchange-title"></h2>
+        <button id="exchange-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
+      </div>
+      <p id="exchange-notice" class="exchange-notice" role="alert" hidden></p>
+      <ul id="exchange-summary" class="exchange-summary"></ul>
+      <ul id="exchange-advisories" class="exchange-advisories"></ul>
+      <p class="modal-hint" data-i18n="exchangeNote">The exchange carries only passcodes, in order, by section.</p>
+      <ul id="exchange-rows" class="exchange-rows"></ul>
+      <div class="btn-row exchange-actions">
+        <button id="exchange-cancel-btn" type="button" class="btn btn-secondary" data-i18n="errataCancelBtn" autofocus>Cancel</button>
+        <button id="exchange-save-btn" type="button" class="btn btn-secondary" data-i18n="exchangeSaveProject" hidden>Save Project</button>
+        <button id="exchange-proceed-btn" type="submit" class="btn btn-primary"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ⇄ on a tile: where to move it, and one copy or all (js/app.js) -->
+  <dialog id="move-modal" class="modal" aria-labelledby="move-title">
+    <form id="move-form" class="modal-card" method="dialog">
+      <div class="modal-header">
+        <h2 id="move-title"></h2>
+        <button id="move-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
+      </div>
+      <div class="form-group">
+        <span id="move-targets-label" class="edit-field-label" data-i18n="moveToLabel">Move to</span>
+        <div id="move-targets" class="edit-chip-picker" role="radiogroup" aria-labelledby="move-targets-label"></div>
+      </div>
+      <div id="move-part-group" class="form-group">
+        <span id="move-part-label" class="edit-field-label" data-i18n="movePartLabel">How many</span>
+        <div class="edit-chip-picker" role="radiogroup" aria-labelledby="move-part-label">
+          <label class="edit-chip">
+            <input id="move-part-one" type="radio" name="move-part" value="last" checked />
+            <span id="move-part-one-label" class="edit-chip-label"></span>
+          </label>
+          <label class="edit-chip">
+            <input id="move-part-all" type="radio" name="move-part" value="whole" />
+            <span id="move-part-all-label" class="edit-chip-label"></span>
+          </label>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button id="move-cancel-btn" type="button" class="btn btn-secondary" data-i18n="errataCancelBtn">Cancel</button>
+        <button type="submit" class="btn btn-primary" data-i18n="moveBtn">Move</button>
       </div>
     </form>
   </dialog>
@@ -575,6 +690,8 @@
           <h2 id="card-edit-title" data-i18n="editModalTitle">Edit Card</h2>
           <p id="card-edit-intro" class="modal-hint" data-i18n="editModalHint">Edit the fields and check the preview.
             Select Save to update every copy of this card.</p>
+          <!-- js/card_edit.js: how far Save reaches (one line, hidden for a card being made) -->
+          <p id="card-edit-scope" class="modal-hint" hidden></p>
         </div>
         <button id="card-edit-close-btn" type="button" class="btn-mini" aria-label="Close" data-i18n-aria-label="closeBtn">×</button>
       </div>
@@ -583,6 +700,10 @@
         <div class="card-edit-preview">
           <canvas id="card-edit-preview-canvas" class="proxy-canvas" width="813" height="1185"
             aria-hidden="true"></canvas>
+          <!-- Outside the card, never in its pixels: why the draft cannot be drawn now. js/card_edit.js
+               fills it and shows it; hidden by default -->
+          <p id="card-edit-preview-status" class="edit-hint is-warning edit-preview-status" role="status" aria-live="polite" hidden></p>
+          <button id="card-edit-preview-retry" type="button" class="btn-mini" data-i18n="qualityRetry" hidden>Retry</button>
           <!-- Custom cards only: the card type with the artwork's upload and reset, and for Legendary
                whether it prints ATK and DEF -->
           <div id="card-edit-custom" class="form-group card-edit-custom" hidden>
@@ -645,6 +766,28 @@
             <input id="card-edit-typeline" type="text" />
           </div>
 
+          <div class="form-group edit-field" data-edit-field="frameStyle" hidden>
+            <div class="edit-field-head">
+              <span id="card-edit-frame-style-label" class="edit-field-label"
+                data-i18n="editFrameStyleLabel">Frame style</span>
+              <button type="button" class="btn-field-reset" data-reset-field="frameStyle"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <div id="card-edit-frame-style" class="edit-chip-picker" role="radiogroup"
+              aria-labelledby="card-edit-frame-style-label"></div>
+          </div>
+
+          <div class="form-group edit-field" data-edit-field="border" hidden>
+            <div class="edit-field-head">
+              <span id="card-edit-border-label" class="edit-field-label"
+                data-i18n="editBorderLabel">Border</span>
+              <button type="button" class="btn-field-reset" data-reset-field="border"
+                data-i18n="editFieldReset">Reset</button>
+            </div>
+            <div id="card-edit-border" class="edit-chip-picker" role="radiogroup"
+              aria-labelledby="card-edit-border-label"></div>
+          </div>
+
           <div class="form-group edit-field" data-edit-field="attribute">
             <div class="edit-field-head">
               <span id="card-edit-attribute-label" class="edit-field-label"
@@ -654,6 +797,8 @@
             </div>
             <div id="card-edit-attribute" class="edit-chip-picker" role="radiogroup"
               aria-labelledby="card-edit-attribute-label"></div>
+            <p id="card-edit-attribute-status" class="edit-hint is-warning" role="status" aria-live="polite" hidden></p>
+            <button id="card-edit-attribute-retry" type="button" class="btn-mini" data-i18n="qualityRetry" hidden>Retry</button>
           </div>
 
           <div class="edit-row" data-edit-row>
@@ -663,7 +808,7 @@
                 <button type="button" class="btn-field-reset" data-reset-field="level"
                   data-i18n="editFieldReset">Reset</button>
               </div>
-              <input id="card-edit-level" type="number" min="0" max="12" step="1" data-edit-key="level" />
+              <input id="card-edit-level" type="number" min="0" max="13" step="1" data-edit-key="level" />
             </div>
 
             <div class="form-group edit-field" data-edit-field="levelSide">
@@ -736,6 +881,8 @@
               </div>
               <input id="card-edit-link-rating" type="number" min="1" max="8" step="1"
                 data-edit-key="linkRating" />
+              <!-- With no lit arrow the Link Rating is 0 and cannot be typed -->
+              <output id="card-edit-link-rating-zero" class="edit-zero-output" hidden>0</output>
             </div>
           </div>
 
@@ -747,6 +894,8 @@
             </div>
             <div id="card-edit-icon" class="edit-chip-picker" role="radiogroup"
               aria-labelledby="card-edit-icon-label"></div>
+            <p id="card-edit-icon-status" class="edit-hint is-warning" role="status" aria-live="polite" hidden></p>
+            <button id="card-edit-icon-retry" type="button" class="btn-mini" data-i18n="qualityRetry" hidden>Retry</button>
           </div>
 
           <div class="form-group edit-field" data-edit-field="pendDesc">

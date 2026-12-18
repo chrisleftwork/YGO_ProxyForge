@@ -34,36 +34,15 @@ export async function detectLocalBackend() {
   }
 }
 
-async function blobUrlToDataUrl(url) {
-  if (!url || !url.startsWith('blob:')) return url;
-  const resp = await fetch(url);
-  const blob = await resp.blob();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(String(reader.result || ''));
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-}
-
-function imageElementToDataUrl(img) {
-  if (!img) return '';
-  const w = img.naturalWidth || img.width;
-  const h = img.naturalHeight || img.height;
-  if (!w || !h) return '';
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(img, 0, 0, w, h);
-  return canvas.toDataURL('image/png');
-}
-
 /**
  * The server revision this app needs (see health in server/main.py): 2 answers /api/measure-text
- * with omitted counts. A server without "api" in its health answer is revision 1.
+ * with omitted counts; 3 takes PDF jobs (copy IDs, job attempt and policy, typed source failures
+ * and echoed job headers, C04 v1). A server without "api" in its health answer is revision 1.
  */
-export const SERVER_API = 2;
+export const SERVER_API = 3;
+
+/** How long one local PDF request may take before it is given up (a transport failure). */
+export const SERVER_PDF_WAIT_MS = 120000;
 
 /** How long Export PDF waits for the server's text fit check (see measureTextViaPythonServer). */
 export const TEXT_MEASURE_WAIT_MS = 30000;
@@ -91,28 +70,19 @@ export class ServerOutdatedError extends TextFitCheckError {
   }
 }
 
-/** The code of the server's 409 answer when a lossless export cannot use the whole lossless pack. */
+/** The codes of the server's 409 answers for sources a PDF needs (C04 v1). */
 const LOSSLESS_ASSETS_UNAVAILABLE = 'lossless_assets_unavailable';
+const REQUIRED_ASSET_UNAVAILABLE = 'required_asset_unavailable';
+const ASSET_PLAN_CHANGED = 'asset_plan_changed';
 
 /**
- * The server did not make the PDF because the lossless files are unavailable: the pack is not
- * complete, or a master failed to open while rendering. Nothing was downloaded.
+ * The pre-job (API 2) error for a refused lossless pack. No PDF path throws it any more (PDF jobs
+ * get typed source results, see requestServerPdf); kept only while js/app.js still imports it.
  */
 export class LosslessAssetsUnavailableError extends Error {
   constructor(message, options) {
     super(message, options);
     this.name = 'LosslessAssetsUnavailableError';
-  }
-}
-
-/** The 409 detail of an error answer's text, if it is the lossless pack code; otherwise null. */
-function losslessUnavailableDetail(status, text) {
-  if (status !== 409) return null;
-  try {
-    const detail = JSON.parse(text)?.detail;
-    return detail?.code === LOSSLESS_ASSETS_UNAVAILABLE ? detail : null;
-  } catch {
-    return null;
   }
 }
 
@@ -220,71 +190,212 @@ async function measureText(models, expected) {
   }
 }
 
+// ---- PDF jobs (API 3, C04 v1) -----------------------------------------------------------------
+
+const JOB_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const POLICIES = new Set(['requested', 'all-standard', 'mixed']);
+const VARIANTS = new Set(['lossless', 'standard', 'shared']);
+const REASONS = new Set(['missing', 'load', 'decode', 'invalid', 'timeout']);
+
 /**
- * Has the local server make the deck's PDF and downloads it. options.assetMode ('standard' when
- * missing) picks the card images on the server.
- * @throws {LosslessAssetsUnavailableError} if the server could not use the lossless files
- * @throws {TypeError} if assetMode is neither 'standard' nor 'lossless': nothing is converted or sent
+ * The local server could not make a job's PDF for a reason that says nothing about the card
+ * images: no answer in time, a network or server error, a refused request or an answer that is
+ * not what was asked for. It never counts as a failed Hi-Fi file (C04 v1): the user can retry or
+ * cancel. kind: 'timeout', 'network', 'server', 'request' or 'protocol'.
  */
-export async function exportDeckViaPythonServer(deckItems, options) {
-  const assetMode = normalizeAssetMode(options.assetMode);
-  const itemsPayload = await Promise.all(
-    deckItems.map(async (item) => {
-      const model = { ...(item.model || {}) };
-      if (model.artworkUrl && model.artworkUrl.startsWith('blob:')) {
-        model.artworkUrl = await blobUrlToDataUrl(model.artworkUrl);
-      }
-      return {
-        qty: item.qty || 1,
-        model,
-      };
-    })
-  );
+export class ServerJobError extends Error {
+  constructor(kind, message, options) {
+    super(message, options);
+    this.name = 'ServerJobError';
+    this.kind = kind;
+  }
+}
 
-  const customBackDataUrl =
-    options.backMode === 'custom' && options.customBackImage
-      ? imageElementToDataUrl(options.customBackImage)
-      : '';
+/**
+ * The server's revision and model capabilities from a fresh health answer.
+ * @returns {Promise<{ api: number, capabilities: object } | null>} null if it does not answer
+ */
+export async function serverCapabilities() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
+  try {
+    const resp = await fetch('/api/health', { signal: controller.signal, cache: 'no-store' });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const api = Number.isInteger(data?.api) ? data.api : 1;
+    const caps = data?.capabilities && typeof data.capabilities === 'object' ? data.capabilities : {};
+    return { api, capabilities: caps };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
-  const resp = await fetch('/api/export-pdf', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      items: itemsPayload,
-      options: {
-        format: options.format,
-        scale: options.scale,
-        gap: options.gap,
-        safetyMargin: options.safetyMargin,
-        cutBorder: options.cutBorder,
-        cropMarks: options.cropMarks,
-        bleed: options.bleed,
-        registrationMarks: options.registrationMarks,
-        backMode: options.backMode,
-        customBackDataUrl,
-        watermark: options.watermark,
-        assetMode,
-      },
-    }),
+/** Reads a Blob as a data: URL. */
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
   });
+}
 
-  if (!resp.ok) {
-    const errText = await resp.text();
-    const lossless = losslessUnavailableDetail(resp.status, errText);
-    if (lossless) {
-      throw new LosslessAssetsUnavailableError(`Server PDF error (409): ${lossless.message || lossless.code}`);
+/**
+ * The issues of a typed 409 answer for this job, checked: each names a source, the copies of this
+ * request it affects, its failures and whether its Lo-Fi file was usable. Anything else is not
+ * a source failure (null): it can never open the job's recovery choices.
+ */
+function checkedIssues(detail, job, copyIds) {
+  if (detail?.jobId !== job.jobId || detail?.attempt !== job.attempt || !Array.isArray(detail?.issues)) return null;
+  const seen = new Set();
+  const issues = [];
+  for (const issue of detail.issues) {
+    const { assetId, copyIds: ids, failures, standardUsable } = issue ?? {};
+    if (typeof assetId !== 'string' || !assetId || seen.has(assetId)) return null;
+    seen.add(assetId);
+    if (!Array.isArray(ids) || ids.length === 0 || new Set(ids).size !== ids.length) return null;
+    if (!ids.every((id) => copyIds.has(id))) return null;
+    if (!Array.isArray(failures) || failures.length === 0) return null;
+    if (!failures.every((f) => VARIANTS.has(f?.variant) && REASONS.has(f?.reason))) return null;
+    if (!(standardUsable === null || typeof standardUsable === 'boolean')) return null;
+    issues.push({
+      assetId,
+      copyIds: [...ids],
+      failures: failures.map(({ variant, reason }) => ({ variant, reason })),
+      standardUsable,
+    });
+  }
+  return issues;
+}
+
+/**
+ * Asks the local server for one attempt of a PDF job and returns what it answered, without
+ * downloading anything: only the PDF job controller publishes (C04 v1). The images, the custom back
+ * and every photo are sent from the job's own bytes, never from a page URL that may be gone.
+ * @param {{ jobId: string, attempt: number, policy: 'requested' | 'all-standard' | 'mixed',
+ *   approved: { assetId: string, copyIds: string[] }[] }} job
+ * @param {{ model: object, qty: number, copyIds: string[], photo?: Blob }[]} items in print order
+ * @param {object} options the print options, with assetMode (the requested mode, always) and
+ *   customBack (a Blob) for a custom back
+ * @param {{ signal?: AbortSignal }} [control] aborting gives up the attempt (a transport failure)
+ * @returns {Promise<{ kind: 'pdf', blob: Blob } | { kind: 'issues', code: string, issues: object[] }
+ *   | { kind: 'plan-changed', issues: object[] }>}
+ * @throws {ServerOutdatedError} the server is older than SERVER_API: nothing was sent
+ * @throws {ServerJobError} for anything that is not a source result (see ServerJobError)
+ * @throws {TypeError} for an unknown mode or policy, or a malformed job: nothing was sent
+ */
+export async function requestServerPdf(job, items, options, control = {}) {
+  const assetMode = normalizeAssetMode(options.assetMode);
+  if (!JOB_ID.test(job?.jobId ?? '') || !Number.isInteger(job.attempt) || job.attempt < 0) {
+    throw new TypeError('Malformed PDF job');
+  }
+  if (!POLICIES.has(job.policy)) throw new TypeError(`Unknown PDF policy: ${String(job.policy)}`);
+  const approved = job.policy === 'mixed' ? job.approved ?? [] : [];
+  const copyIds = new Set();
+  for (const item of items) {
+    if (!Array.isArray(item.copyIds) || item.copyIds.length !== item.qty) throw new TypeError('Copy IDs do not match quantity');
+    for (const id of item.copyIds) {
+      if (copyIds.has(id)) throw new TypeError('Duplicate copy ID');
+      copyIds.add(id);
     }
-    throw new Error(`Server PDF error (${resp.status}): ${errText}`);
   }
 
-  const blob = await resp.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  const timestamp = new Date().toISOString().slice(0, 10);
-  a.href = url;
-  a.download = `ygo-edison-proxies-${timestamp}.pdf`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  const caps = await serverCapabilities();
+  if (caps === null) throw new ServerJobError('network', 'Local server did not answer its health check');
+  if (caps.api < SERVER_API) {
+    throw new ServerOutdatedError(`Local server is revision ${caps.api}, the app needs ${SERVER_API}`);
+  }
+
+  const payloadItems = await Promise.all(
+    items.map(async ({ model, qty, copyIds: ids, photo }) => ({
+      qty,
+      copyIds: [...ids],
+      model: photo ? { ...model, artworkUrl: await blobToDataUrl(photo), artworkFallbackUrl: '' } : { ...model },
+    }))
+  );
+  const customBackDataUrl =
+    options.backMode === 'custom' && options.customBack ? await blobToDataUrl(options.customBack) : '';
+
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  control.signal?.addEventListener('abort', abort);
+  if (control.signal?.aborted) controller.abort();
+  const timer = setTimeout(abort, SERVER_PDF_WAIT_MS);
+  let resp;
+  let body;
+  try {
+    try {
+      resp = await fetch('/api/export-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: payloadItems,
+          options: {
+            format: options.format,
+            scale: options.scale,
+            gap: options.gap,
+            safetyMargin: options.safetyMargin,
+            cutBorder: options.cutBorder,
+            cropMarks: options.cropMarks,
+            bleed: options.bleed,
+            registrationMarks: options.registrationMarks,
+            backMode: options.backMode,
+            customBackDataUrl,
+            watermark: options.watermark,
+            assetMode,
+          },
+          job: { v: 1, jobId: job.jobId, attempt: job.attempt, policy: job.policy, approved },
+        }),
+        signal: controller.signal,
+      });
+      body = resp.ok ? await resp.blob() : await resp.text();
+    } catch (err) {
+      const kind = controller.signal.aborted ? 'timeout' : 'network';
+      throw new ServerJobError(kind, `Local PDF request failed (${kind})`, { cause: err });
+    }
+  } finally {
+    clearTimeout(timer);
+    control.signal?.removeEventListener('abort', abort);
+  }
+
+  if (resp.ok) {
+    const type = String(resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const echoed =
+      resp.headers.get('X-PF-Job') === job.jobId &&
+      resp.headers.get('X-PF-Attempt') === String(job.attempt) &&
+      resp.headers.get('X-PF-Policy') === job.policy;
+    if (type !== 'application/pdf' || !(body.size > 0) || !echoed) {
+      throw new ServerJobError('protocol', 'Local server answer does not match the PDF job');
+    }
+    return { kind: 'pdf', blob: body };
+  }
+  if (resp.status === 409) {
+    let detail = null;
+    try {
+      detail = JSON.parse(body)?.detail;
+    } catch {
+      // not JSON: not a source result
+    }
+    const issues = checkedIssues(detail, job, copyIds);
+    if (issues !== null) {
+      if (detail.code === ASSET_PLAN_CHANGED && job.policy === 'mixed') return { kind: 'plan-changed', issues };
+      if ((detail.code === LOSSLESS_ASSETS_UNAVAILABLE || detail.code === REQUIRED_ASSET_UNAVAILABLE) && issues.length > 0) {
+        return { kind: 'issues', code: detail.code, issues };
+      }
+    }
+    throw new ServerJobError('protocol', 'Local server answered 409 without a usable source result');
+  }
+  if (resp.status === 400) {
+    const error = new ServerJobError('request', 'Local PDF rejected the captured content');
+    try {
+      const detail = JSON.parse(body)?.detail;
+      if (typeof detail === 'string') error.detail = detail;
+    } catch {
+      // A non-JSON reply still represents a refused request, never a source failure.
+    }
+    throw error;
+  }
+  throw new ServerJobError('server', `Local PDF request failed (${resp.status})`);
 }
