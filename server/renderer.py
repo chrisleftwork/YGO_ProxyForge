@@ -328,6 +328,16 @@ def frame_source_id(model: dict[str, Any]) -> str:
     return f"frame:{frame_type}"
 
 
+def _normal_frame_needs_protected_ink(model, frame_opacity):
+    return (frame_opacity < 1 and model.get("cardCategory") == "monster" and model.get("frameType") == "normal"
+            and (model.get("frameStyle") or "auto") == "auto" and not model.get("isPendulum"))
+
+
+def _protected_frame_ink(model, frame_opacity):
+    return ((model["frameType"] == "link" and frame_opacity < 1)
+            or _normal_frame_needs_protected_ink(model, frame_opacity))
+
+
 def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | None = None,
                           frame_opacity: float = 1) -> dict[str, Any]:
     """The draw plan of a model (compositionDrawPlan in js/model.js): the source of every pass and
@@ -336,6 +346,7 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
     if not is_opacity(frame_opacity):
         raise CompositionModelError("frameOpacity", "range")
     protected_link = model.get("frameType") == "link" and frame_opacity < 1
+    protected_normal = _normal_frame_needs_protected_ink(model, frame_opacity)
     style = model.get("frameStyle") or "auto"
     link = "layered" if protected_link else link_draw_mode(model)
     lit = [c for c in LINK_MARKER_ORDER if c in (model.get("linkArrows") or ())]
@@ -370,7 +381,7 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
         "donor": {"assetId": "frame:link/" + "-".join(donor), "rect": _LINK_RATING_BOX} if donor else None,
         "markers": markers,
         "digit": digit,
-        "border": f"border:{border}" if protected_link or border != "normal" else None,
+        "border": f"border:{border}" if protected_link or protected_normal or border != "normal" else None,
         "attribute": {"assetId": f"attribute:{attribute}", "rect": (ATTR_X, ATTR_Y, ATTR_SIZE, ATTR_SIZE)}
         if attribute in ATTRIBUTE_KEYS
         else None,
@@ -378,6 +389,11 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
         "spellTrapIcon": f"icon:{icon}" if fits else None,
         "logo": "logo:effect" if (watermark or {}).get("effectLogo") else None,
     }
+    if protected_normal:
+        plan["normalProtection"] = {
+            "frameClip": (28, 28, 757, 1129),
+            "inkBands": ((61, 1073, 691, 7), (423, 1081, 259, 28)),
+        }
     if protected_link:
         # The frame surface alone fades; these independent ink sources are
         # requested by the same owner plan as its visible markers and rim.
@@ -600,6 +616,47 @@ def _ink_contrast_halo(image, own, close_image):
                       light_ink, dark_ink, light_mask, dark_mask, luminance, alpha):
         close_image(temporary)
     return halo
+
+
+def _split_normal_frame_ink(image, plan, own, close_image):
+    # Mirror splitNormalFrameInk. Each baked ink band lies between two clean
+    # rows of the same paper. Extract black coverage from that local matte.
+    size = (CARD_WIDTH, CARD_HEIGHT)
+    body = own(image.copy() if image.size == size else image.resize(size, Image.Resampling.LANCZOS))
+    body_pixels = body.load()
+    layers = []
+    radius = _INK_CONTRAST_RADIUS
+    for x, y, width, height in plan["inkBands"]:
+        ink = own(Image.new("RGBA", (width + 2 * radius, height + 2 * radius)))
+        ink_pixels = ink.load()
+        visible_ink = False
+        for row in range(height):
+            weight = (row + 1) / (height + 1)
+            for col in range(width):
+                px, py = x + col, y + row
+                top, bottom = body_pixels[px, y - 1], body_pixels[px, y + height]
+                pixel = body_pixels[px, py]
+                bright = max(pixel[:3])
+                matte = (1 - weight) * max(top[:3]) + weight * max(bottom[:3])
+                if bright + 10 > matte or pixel[3] != 255:
+                    continue
+                alpha = math.floor(255 * (1 - bright / matte) + 0.5)
+                ink_pixels[col + radius, row + radius] = (0, 0, 0, alpha)
+                visible_ink |= alpha >= 128
+                if alpha == 255:
+                    paper = tuple(math.floor((1 - weight) * a + weight * b + 0.5)
+                                  for a, b in zip(top[:3], bottom[:3]))
+                else:
+                    paper = tuple(min(255, math.floor(channel * 255 / (255 - alpha) + 0.5))
+                                  for channel in pixel[:3])
+                body_pixels[px, py] = (*paper, 255)
+        if not visible_ink:
+            raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
+        halo = _ink_contrast_halo(ink, own, close_image)
+        halo.alpha_composite(ink)
+        close_image(ink)
+        layers.append((halo, (x - radius, y - radius)))
+    return body, layers
 
 
 def _protect_ordinary_ink(layer, box, own, close_image):
@@ -2202,7 +2259,7 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
                             layer.alpha_composite(actual, (ink_rect[0], ink_rect[1]))
             assert_current()
 
-        protected_link = model["frameType"] == "link" and frame_opacity < 1
+        protected_ink = _protected_frame_ink(model, frame_opacity)
         ink_protected = False
 
         def protect_text():
@@ -2216,7 +2273,7 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
         for placement in placements:
             result = placement["result"]
             try:
-                if protected_link and not ink_protected and result["row"]["input"]["role"] == "diagonalWatermark":
+                if protected_ink and not ink_protected and result["row"]["input"]["role"] == "diagonalWatermark":
                     protect_text()
                 if "layout" in result:
                     for measured in placement["paintRows"]:
@@ -2230,7 +2287,7 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
             except (OSError, ValueError, OverflowError) as error:
                 assert_current()
                 raise role_failure(result["row"], "unmeasurable") from error
-        if protected_link and not ink_protected:
+        if protected_ink and not ink_protected:
             protect_text()
         # A required face can have no visible ink, for example a blank effect.
         # Verify its actual selected face too before reporting source closure.
@@ -3372,7 +3429,7 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
                         painted.alpha_composite(fill)
                         close_image(fill)
                         halo = (_ink_contrast_halo(painted, own, close_image)
-                                if model["frameType"] == "link" and frame_opacity < 1 else None)
+                                if _protected_frame_ink(model, frame_opacity) else None)
                         if recipe.get("hasShadow"):
                             shadow = own(Image.new("RGBA", painted.size, recipe["shadowColor"]))
                             painted_alpha = own(painted.getchannel("A"))
@@ -3673,7 +3730,7 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
         # Only the independently sealed Link surface and protected sources
         # can use this separate opacity pass; other held frames still refuse.
         styled_stats = model["cardCategory"] == "monster" and model["frameStyle"] != "auto" and model["frameType"] != "link"
-        if values["frameOpacity"] != 1 and not plan.get("linkProtection") and not (plan["border"] and
+        if values["frameOpacity"] != 1 and not _protected_frame_ink(model, values["frameOpacity"]) and not (plan["border"] and
                 (styled_stats or model["cardCategory"] in ("spell", "trap"))):
             raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
         original_ids = {ref["attachmentId"] for ref in (art["base"], art["foreground"], art["background"]) if ref is not None}
@@ -3788,16 +3845,27 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
             complete(asset_id)
 
         protection = plan.get("linkProtection")
-        if protection is None:
+        normal_protection = plan.get("normalProtection")
+        normal_ink = ()
+        if not protection and not normal_protection:
             draw_source(plan["frame"], OVERFRAME_RECT, values["frameOpacity"])
         else:
-            x, y, w, h = protection["frameClip"]
-            body = own(source(plan["frame"]).crop((x, y, x + w, y + h)))
-            draw_image(body, protection["frameClip"], values["frameOpacity"])
+            full_frame = source(plan["frame"])
+            if normal_protection:
+                full_frame, normal_ink = _split_normal_frame_ink(full_frame, normal_protection, own, close_image)
+            frame_clip = (normal_protection or protection)["frameClip"]
+            x, y, w, h = frame_clip
+            body = own(full_frame.crop((x, y, x + w, y + h)))
+            draw_image(body, frame_clip, values["frameOpacity"])
             close_image(body)
+            if normal_protection:
+                close_image(full_frame)
             complete(plan["frame"])
         if plan["border"]:
             draw_source(plan["border"], OVERFRAME_RECT)
+        for ink_layer, position in normal_ink:
+            stage.alpha_composite(ink_layer, position)
+            close_image(ink_layer)
         if plan["donor"]:
             donor = plan["donor"]
             x, y, w, h = donor["rect"]
