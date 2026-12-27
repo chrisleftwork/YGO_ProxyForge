@@ -1,4 +1,4 @@
-import { NAME_PRESETS, NAME_PATTERNS, PENDULUM_SIZES } from './typography.js';
+import { NAME_PRESETS, NAME_PATTERNS, NAME_FONTS, PENDULUM_SIZES } from './typography.js';
 
 /**
  * Field-local character insertion for C08. The host supplies the field, its labelled toggle and
@@ -155,7 +155,7 @@ export function createCharacterPicker({ target, trigger, panel, labels, revision
 export function mountNameStyleControls({ container, read, onChange, isCurrent, labels }) {
   if (!container || typeof read !== 'function' || typeof onChange !== 'function' ||
       typeof isCurrent !== 'function' || !labels || typeof labels.preset !== 'function' ||
-      typeof labels.pattern !== 'function') throw new TypeError('Name controls need a current draft and localized labels');
+      typeof labels.pattern !== 'function' || typeof labels.font !== 'function') throw new TypeError('Name controls need a current draft and localized labels');
   const text = (value) => {
     if (typeof value !== 'string' || !value.trim()) throw new TypeError('Name control label unavailable');
     return value;
@@ -163,6 +163,7 @@ export function mountNameStyleControls({ container, read, onChange, isCurrent, l
   const fields = [
     { key: 'namePreset', values: NAME_PRESETS, initial: 'auto', option: labels.preset },
     { key: 'namePattern', values: NAME_PATTERNS, initial: 'preset', option: labels.pattern },
+    { key: 'nameFont', values: NAME_FONTS, initial: 'auto', option: labels.font },
   ];
   const doc = container.ownerDocument;
   const group = doc.createElement('fieldset');
@@ -210,7 +211,7 @@ export function mountNameStyleControls({ container, read, onChange, isCurrent, l
       values = read();
       if (!latest()) return;
       if (!values || fields.some(({ key, values: choices }) => !choices.includes(values[key]))) {
-        throw new TypeError('Invalid saved name style or pattern');
+        throw new TypeError('Invalid saved name style, pattern or font');
       }
     } catch (error) { if (latest()) disable(); throw error; }
     // A read can synchronously replace the opening or render a newer draft.

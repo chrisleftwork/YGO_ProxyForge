@@ -23,9 +23,9 @@
  */
 
 import { t, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
-import { renderEditorCard, fitApprovalLayout, fitApprovals } from './renderer.js';
+import { renderEditorCard, fitApprovalLayout, fitApprovals, usesEffectSyntax } from './renderer.js';
 import { NAME_PATTERNS, NAME_PRESETS, NAME_FONTS, PENDULUM_SIZES,
-  normalizeEditionChoice, resolveEdition } from './typography.js';
+  normalizeEditionChoice, resolveEdition, parseEffectText, OrdinaryTextUnavailable } from './typography.js';
 import { mountNameStyleControls, mountPendulumSizeControl } from './typography_controls.js';
 import {
   ASSET_MODE_STANDARD,
@@ -128,6 +128,8 @@ const STORED_TYPOGRAPHY_KEYS = [...Object.keys(NAME_STYLE_CHOICES), 'pendulumSiz
 let typographyDraft = null;
 let nameStyleControls = null;
 let pendulumSizeControl = null;
+let effectSyntaxControls = [];
+const EFFECT_BOXES = ['desc', 'pendDesc'];
 let titlePreview = null;
 // Counts the changes to the draft, so a preview, error or fit of an older draft never shows
 let draftRevision = 0;
@@ -773,6 +775,8 @@ function syncDraftArtGeometry(model) {
 function mountDialogTypography(lang) {
   nameStyleControls?.destroy();
   pendulumSizeControl?.destroy();
+  for (const control of effectSyntaxControls) control.destroy();
+  effectSyntaxControls = [];
   nameStyleControls = null;
   pendulumSizeControl = null;
   const request = openRequests;
@@ -807,6 +811,7 @@ function mountDialogTypography(lang) {
       return {
         namePreset: Object.hasOwn(model, 'namePreset') ? model.namePreset : 'auto',
         namePattern: Object.hasOwn(model, 'namePattern') ? model.namePattern : 'preset',
+        nameFont: Object.hasOwn(model, 'nameFont') ? model.nameFont : 'auto',
       };
     },
     onChange(field, value) {
@@ -818,6 +823,8 @@ function mountDialogTypography(lang) {
       group: t(lang, 'editNameStyleGroup'),
       namePreset: t(lang, 'editNamePresetLabel'),
       namePattern: t(lang, 'qualityPartNamePattern'),
+      nameFont: t(lang, 'editNameFontLabel'),
+      font: (value) => value === 'ocg' ? 'OCG' : t(lang, 'editNamePreset_auto'),
       reset: t(lang, 'editFieldReset'),
       preset: (value) => t(lang, `editNamePreset_${value}`),
       pattern: (value) => value.startsWith('type')
@@ -842,6 +849,137 @@ function mountDialogTypography(lang) {
       size: (value) => t(lang, 'editPendulumSize_' + value),
     },
   });
+  effectSyntaxControls = EFFECT_BOXES.map((key) => mountEffectSyntax(key, lang, isCurrent));
+}
+
+function clearEffectFit(key) {
+  const shrink = `${key}Shrink`;
+  delete typographyDraft[shrink];
+  fitChoices[shrink] = null;
+  fitChoices[`${key}Accepted`] = null;
+}
+
+// The inherited copy is taken from the model or the creator's saved source,
+// since reading a textarea would normalize the original line endings.
+function inheritedEffect(key) {
+  return (custom?.context === 'copy' ? custom.values[key] : modelValue(dialogBase(), key)) ?? '';
+}
+
+function mountEffectSyntax(key, lang, isCurrent) {
+  const flag = `${key}Syntax`;
+  const applies = FIELDS.find(({ id }) => id === key).applies;
+  const block = document.createElement('div');
+  const label = document.createElement('label');
+  const toggle = document.createElement('input');
+  toggle.type = 'checkbox';
+  toggle.checked = typographyDraft[flag] === true;
+  const fieldLabel = t(lang, key === 'pendDesc' ? 'editPendDescLabel' : 'editDescLabel');
+  label.append(toggle, ' ', t(lang, 'editEffectSyntaxUse'));
+  toggle.setAttribute('aria-label', `${fieldLabel} · ${t(lang, 'editEffectSyntaxUse')}`);
+
+  const help = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = t(lang, 'editEffectSyntaxHelp');
+  const explanation = document.createElement('p');
+  explanation.className = 'edit-hint';
+  explanation.textContent = t(lang, 'editEffectSyntaxGuide');
+  help.append(summary, explanation);
+
+  const repair = document.createElement('p');
+  repair.className = 'edit-hint is-warning';
+  repair.setAttribute('role', 'status');
+  repair.hidden = true;
+  repair.textContent = t(lang, 'editEffectSyntaxRepair');
+
+  const consent = document.createElement('div');
+  consent.className = 'edit-fit';
+  consent.hidden = true;
+  const message = document.createElement('p');
+  message.className = 'edit-hint';
+  message.setAttribute('role', 'status');
+  message.textContent = t(lang, 'editEffectSyntaxConsent');
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'edit-fit-btn';
+  copy.textContent = t(lang, 'editEffectSyntaxCopy');
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = copy.className;
+  cancel.textContent = t(lang, 'editEffectSyntaxCancel');
+  consent.append(message, copy, cancel);
+  block.append(label, help, repair, consent);
+  dom[key].after(block);
+
+  let pending = null;
+  let destroyed = false;
+  const dismiss = (focus = false) => {
+    pending = null;
+    consent.hidden = true;
+    if (focus) toggle.focus();
+  };
+  const commit = (enabled) => {
+    if (enabled) typographyDraft[flag] = true;
+    else delete typographyDraft[flag];
+    clearEffectFit(key);
+    refreshEditState();
+  };
+  const current = () => !destroyed && isCurrent() && applies(dialogBase());
+  // The control handles its own changes. General form input would bump the
+  // draft revision before an inherited-copy request can be confirmed.
+  block.addEventListener('input', (event) => event.stopPropagation());
+  block.addEventListener('change', (event) => event.stopPropagation());
+  toggle.addEventListener('change', () => {
+    if (!current()) return;
+    const enabled = toggle.checked;
+    if (enabled && !Object.hasOwn(manualDraft, key)) {
+      toggle.checked = false;
+      pending = { raw: inheritedEffect(key), base: dialogBase(), revision: draftRevision };
+      consent.hidden = false;
+      copy.focus();
+      return;
+    }
+    commit(enabled);
+  });
+  copy.addEventListener('click', () => {
+    const request = pending;
+    if (request && current()) rebaseForm();
+    if (!request || !current() || request.revision !== draftRevision || request.base !== dialogBase() ||
+        request.raw !== inheritedEffect(key) || Object.hasOwn(manualDraft, key)) {
+      dismiss(current());
+      return;
+    }
+    manualDraft[key] = request.raw;
+    dismiss();
+    commit(true);
+    if (current()) toggle.focus();
+  });
+  cancel.addEventListener('click', () => dismiss(true));
+  block.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || (!pending && !help.open)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (pending) dismiss(true);
+    else {
+      help.open = false;
+      summary.focus();
+    }
+  });
+  return {
+    render() {
+      if (pending && (!current() || pending.revision !== draftRevision)) {
+        dismiss(consent.contains(document.activeElement) && current());
+      }
+      toggle.checked = typographyDraft[flag] === true;
+      const raw = manualDraft[key];
+      const malformed = toggle.checked && current() && typeof raw === 'string' &&
+        !/[\uD800-\uDFFF]/u.test(raw) && parseEffectText(raw, { syntax: true }).malformedLines.length > 0;
+      repair.hidden = !malformed;
+    },
+    destroy() {
+      destroyed = true;
+      block.remove();
+    },
+  };
 }
 
 function selectedTitleReady(base = null) {
@@ -1105,7 +1243,10 @@ function refreshEditState() {
   syncProspectiveControls();
   loadVisiblePickerImages();
   drawPreview();
-  if (stillOpen(opening) && editingItem === item) pendulumSizeControl?.render();
+  if (stillOpen(opening) && editingItem === item) {
+    pendulumSizeControl?.render();
+    for (const control of effectSyntaxControls) control.render();
+  }
 }
 
 let previewBusy = false;
@@ -1201,7 +1342,7 @@ async function drawPreview() {
         previewCanvas ||= document.createElement('canvas');
         // Every current source-bound draft shares the checked text layout,
         // including implicit generated artwork and existing editor openings.
-        const sidebar = bound?.ready ? host.getCardText() : null;
+        const sidebar = bound?.ready || usesEffectSyntax(model) ? host.getCardText() : null;
         const editionPlan = sidebar ? resolveEdition({
           choice: normalizeEditionChoice(model.editionChoice, { group: true }), custom: model.editionCustom ?? '',
         }, {
@@ -1251,6 +1392,16 @@ async function drawPreview() {
             clearPublishedPreview(lang);
             showPreviewStatus([], lang);
             dom.previewStatus.textContent = t(lang, 'editNameStyleUnavailable');
+            dom.previewStatus.hidden = false;
+          }
+          continue;
+        }
+        if (err instanceof OrdinaryTextUnavailable && !bound) {
+          if (current()) {
+            const lang = host.getLang();
+            clearPublishedPreview(lang);
+            showPreviewStatus([], lang);
+            dom.previewStatus.textContent = t(lang, 'editEffectSyntaxUnavailable');
             dom.previewStatus.hidden = false;
           }
           continue;
@@ -1354,12 +1505,12 @@ function showTextFit(boxes, lang) {
       text = t(lang, 'fitAccepted', counts);
       undo = 'accept';
     } else if (box.tight) {
-      text = `⚠ ${t(lang, 'fitShrunkOver', counts)}`;
-      actions = ['accept'];
+      text = `⚠ ${t(lang, box.approvable === false ? 'editEffectSyntaxOver' : 'fitShrunkOver', counts)}`;
+      if (box.approvable !== false) actions = ['accept'];
       undo = 'shrink';
     } else {
-      text = `⚠ ${t(lang, 'fitOver', counts)}`;
-      actions = ['shrink', 'accept'];
+      text = `⚠ ${t(lang, box.approvable === false ? 'editEffectSyntaxOver' : 'fitOver', counts)}`;
+      actions = box.approvable === false ? ['shrink'] : ['shrink', 'accept'];
     }
     const hint = el.querySelector('.edit-hint');
     hint.textContent = text;
@@ -1389,7 +1540,7 @@ function invalidateTextFit() {
  */
 function chooseTextFit(box, action, undo) {
   const fit = lastFit[box];
-  if (!stillOpen(openings) || !fit) return;
+  if (!stillOpen(openings) || !fit || (action === 'accept' && fit.approvable === false)) return;
   let accepted = fitApprovals(fitChoices, box);
   if (action === 'shrink') fitChoices[`${box}Shrink`] = true;
   if (action === 'accept') accepted.push(fit.approval);
@@ -1417,6 +1568,10 @@ function resetField(id) {
     const field = FIELDS.find((f) => f.id === id);
     if (!field) return;
     if (CHECKED_MANUAL_KEYS.includes(id)) {
+      if (EFFECT_BOXES.includes(id)) {
+        delete typographyDraft[`${id}Syntax`];
+        clearEffectFit(id);
+      }
       const copyOpening = custom?.context === 'copy';
       const values = fieldValues(copyOpening ? custom.untouched : dialogBase(), field);
       if (copyOpening && Object.hasOwn(custom.untouchedManual, id)) {
@@ -1594,8 +1749,11 @@ function applyCustomType(type, selectedBase = null) {
   const from = dialogBase();
   const to = selectedBase ?? custom.bases[type];
   const active = document.activeElement;
-  const sizeHadFocus = !isPendulum(to) && dom.pendulumSize.contains(active);
+  const pendulumHadFocus = !isPendulum(to) && fieldEl('pendDesc').contains(active);
   const shown = readForm(from);
+  for (const key of EFFECT_BOXES) {
+    if (Object.hasOwn(shown, key) && sameValue(shown[key], custom.values[key])) shown[key] = custom.values[key];
+  }
   if ('typeLine' in shown && !sameValue(shown.typeLine, custom.values.typeLine)) {
     custom.userTypeLine = { line: shown.typeLine, type: custom.type };
   }
@@ -1637,7 +1795,7 @@ function applyCustomType(type, selectedBase = null) {
   composition.draft.switchType(compositionBase(to));
   composition.ui.render();
   syncRows();
-  if (sizeHadFocus && (document.activeElement === active || document.activeElement === document.body)) {
+  if (pendulumHadFocus && (document.activeElement === active || document.activeElement === document.body)) {
     (dom.cardType.disabled ? dom.cancelBtn : dom.cardType).focus();
   }
 }
@@ -2226,6 +2384,8 @@ function closeDialog(reason = 'dismiss') {
   transaction = null;
   nameStyleControls?.destroy();
   pendulumSizeControl?.destroy();
+  for (const control of effectSyntaxControls) control.destroy();
+  effectSyntaxControls = [];
   nameStyleControls = null;
   pendulumSizeControl = null;
   dom.nameStyle.inert = false;
@@ -2586,7 +2746,7 @@ async function resetAllEdits() {
     const base = dialogBase();
     manualDraft = {};
     for (const key of Object.keys(typographyDraft)) delete typographyDraft[key];
-    for (const key of SHRINK_KEYS) fitChoices[key] = null;
+    for (const key of EFFECT_BOXES) clearEffectFit(key);
     for (const field of FIELDS) {
       if (field.applies(base)) field.write(fieldValues(base, field));
     }

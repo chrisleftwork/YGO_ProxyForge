@@ -93,6 +93,7 @@ import {
   prepareSelectedTitle,
   assertSelectedTitleCurrent,
   measureCardText,
+  usesEffectSyntax,
   textFitLayouts,
   fitApproval,
   fitApprovalLayout,
@@ -1841,7 +1842,8 @@ const TITLE_FIELDS = ['namePreset', 'namePattern', 'nameFont'];
 const hasTitleChoices = (edits) => TITLE_FIELDS.some((key) => Object.hasOwn(edits ?? {}, key));
 const hasPendulumSize = (edits) => Object.hasOwn(edits ?? {}, 'pendulumSize');
 const needsEditedTypography = (edits, previous) =>
-  hasTitleChoices(edits) || hasPendulumSize(edits) || hasPendulumSize(previous);
+  hasTitleChoices(edits) || hasPendulumSize(edits) || hasPendulumSize(previous) ||
+  edits?.descSyntax === true || edits?.pendDescSyntax === true;
 
 function checkedPendulumSize(model, edits, defaultSize) {
   const explicit = hasPendulumSize(model);
@@ -2534,9 +2536,9 @@ async function drawDeckItem(item, qualityOnly, projection = historyPublished, ar
   const draw = (item.draws ?? 0) + 1;
   item.draws = draw;
   // The preliminary draw establishes the real selected base and same-call
-  // printed receipt. A committed C07 group is visible only after the checked
-  // composer has painted that generation's actual placement and originals.
-  if (item.canvas) item.canvas.style.visibility = committedArtGroups.has(item.editKey) ? 'hidden' : '';
+  // printed receipt. Source-bound artwork and syntax effects are visible
+  // after the checked composer paints the current front.
+  if (item.canvas) item.canvas.style.visibility = needsCheckedTilePaint(item) ? 'hidden' : '';
   retireCompositionRow(item);
   const isLatest = () => draw === item.draws;
   // Settles once the tile's latest draw has ended; the draws under way meanwhile share it
@@ -2654,7 +2656,7 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
     syncQuantityLabel(item);
     if (modelChanged) refreshCardEditDialog(item);
     syncCardEditButtons(item);
-    return syncTextFitWarning(item, model);
+    return syncTextFitWarning(item, model, input.edits, view);
   };
   const publishModel = (draw, paintCurrent, admission) => {
     item.historyDrawFailed = false;
@@ -2667,6 +2669,7 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
   };
   let fitChecked;
   if (item.canvas) {
+    item.canvas.style.visibility = needsCheckedTilePaint(item, model) ? 'hidden' : '';
     const key = paintKey(model, view.watermark, assetMode);
     let painted;
     plan({ key, done: new Promise((resolve) => (painted = resolve)) });
@@ -2718,12 +2721,30 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         showTileUnavailable(item, results);
         await fit;
       };
-      const publishViewPaint = (paint, draw, missingArtwork = null) => {
+      const currentViewPaint = () => current() && item.canvas === canvas && !restartIfRetired();
+      const drawViewPaint = async (paint) => {
+        if (paint.paintSyntaxView) {
+          try {
+            const draw = await paint.paintSyntaxView(canvas, resolveAppEdition(input.edits, view), currentViewPaint);
+            return draw && { draw, styled: true };
+          } catch (error) {
+            if (!currentViewPaint()) return null;
+            if (!(error instanceof AssetSourceError || error instanceof OrdinaryTextUnavailable)) throw error;
+            // The artwork outcome still supplies the current warning and Retry.
+            // Keep the literal preliminary pixels hidden when styling failed.
+          }
+        }
+        return currentViewPaint() ? { draw: paint(canvas), styled: false } : null;
+      };
+      const publishViewPaint = (paint, draw, missingArtwork = null, styled = false) => {
         const sources = paint.results ?? [];
-        const degraded = !draw || missingArtwork !== null || sources.some((source) => source.failures.length > 0);
-        item.painted = degraded ? `${key}#degraded` : key;
+        const styledProxy = styled && draw?.branch === 'proxy';
+        const viewOnly = !draw || missingArtwork !== null || styledProxy;
+        const degraded = viewOnly || sources.some((source) => source.failures.length > 0);
+        item.painted = styledProxy ? `${key}#view-only` : degraded ? `${key}#degraded` : key;
         item.paintedMode = assetMode;
-        const fit = !draw || missingArtwork ? publishModel() : publishModel(draw, paintCurrent, admission);
+        const fit = viewOnly ? publishModel() : publishModel(draw, paintCurrent, admission);
+        if (styled && viewOnly && currentViewPaint()) canvas.style.visibility = '';
         syncTileQuality(item, sources, false, missingArtwork);
         syncArtLabel(item, model.artIndex ?? item.artIndex);
         return fit;
@@ -2746,10 +2767,10 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
           await showUnavailable(error.results ?? []);
           return;
         }
-        if (!current() || item.canvas !== canvas || restartIfRetired() || !paint) return;
-        paint(canvas);
-        if (!current() || item.canvas !== canvas || restartIfRetired()) return;
-        await publishViewPaint(paint, null, priorMissing);
+        if (!paint || !currentViewPaint()) return;
+        const result = await drawViewPaint(paint);
+        if (!result || !currentViewPaint() || !result.draw.isCurrent()) return;
+        await publishViewPaint(paint, null, priorMissing, result.styled);
         if (current()) refreshPrintPreview();
       };
       if ((fence || priorMissing) && !admission && !retainedRead && !localPhoto) {
@@ -2884,8 +2905,9 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         await showUnavailable([]);
         return;
       }
-      const draw = paint(canvas);
-      if (!current() || item.canvas !== canvas || restartIfRetired()) return;
+      const result = await drawViewPaint(paint);
+      if (!result || !currentViewPaint() || !result.draw.isCurrent()) return;
+      const { draw, styled } = result;
       const missingArtwork = selectedArtworkMissFromDraw(item, currentBase, model, draw);
       if (admission?.viewOnly && draw.recoveredArtwork && draw.isCurrent()) {
         recoveredCatalogSelections.set(item, {
@@ -2896,7 +2918,7 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
       } else if (admission) {
         recoveredCatalogSelections.delete(item);
       }
-      fitChecked = publishViewPaint(paint, draw, missingArtwork);
+      fitChecked = publishViewPaint(paint, draw, missingArtwork, styled);
       if (admission) retireConvertedArtworkAction(item, artworkAction);
     } finally {
       if (admission) retireConvertedArtworkAction(item, artworkAction);
@@ -2915,20 +2937,34 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
  * Shows ⚠ on a tile while its card's text loses lines in a box and the card has no choice for it
  * (see measureCardText). The edit dialog shows the choices, and Export PDF asks for them.
  */
-async function syncTextFitWarning(item, model) {
+async function syncTextFitWarning(item, model, edits, view) {
   if (!item.fitWarning) return;
   let unsettled = false;
   try {
-    unsettled = (await measureCardText(model)).some((box) => box.lost > 0 && !box.accepted);
+    unsettled = (await measureAppCardText(model, edits, view)).some((box) => box.lost > 0 && !box.accepted);
   } catch (err) {
     console.warn('[Fit] Unable to measure the card text:', err);
   }
   // A later draw of the tile shows its own card
   if (item.model !== model) return;
-  const tip = t(state.lang, 'fitTileWarning');
+  const tip = t(state.lang, usesEffectSyntax(item.model) ? 'editEffectSyntaxTileFit' : 'fitTileWarning');
   item.fitWarning.hidden = !unsettled;
   item.fitWarning.title = tip;
   item.fitWarning.setAttribute('aria-label', tip);
+}
+
+function resolveAppEdition(edits, view) {
+  return resolveEdition({
+    choice: normalizeEditionChoice(edits?.editionChoice, { group: true }), custom: edits?.editionCustom ?? '',
+  }, {
+    choice: normalizeEditionChoice(view.cardText.editionChoice), custom: view.cardText.editionCustom ?? '',
+  });
+}
+
+function measureAppCardText(model, edits, view) {
+  return usesEffectSyntax(model)
+    ? measureCardText(model, { watermark: view.watermark, editionPlan: resolveAppEdition(edits, view) })
+    : measureCardText(model);
 }
 
 // Writes a tile's tooltips and button names in the language chosen now
@@ -2940,7 +2976,7 @@ function syncTileLabels(item) {
   syncTileQuality(item);
   syncCardHistory(item);
   if (item.fitWarning) {
-    const tip = t(state.lang, 'fitTileWarning');
+    const tip = t(state.lang, usesEffectSyntax(item.model) ? 'editEffectSyntaxTileFit' : 'fitTileWarning');
     item.fitWarning.title = tip;
     item.fitWarning.setAttribute('aria-label', tip);
   }
@@ -3057,7 +3093,7 @@ function tileShowsMode(item, assetMode, changing = false) {
   if (owner.drawFailure || owner.historyDrawFailed) return false;
   const receipt = compositionRows.get(owner)?.checkedFrontReceipt;
   if (receipt && !receipt.isTargetCurrent()) return false;
-  if (committedArtGroups.has(owner.editKey)) {
+  if (needsCheckedTilePaint(owner)) {
     const tile = tileOf(deckDoc, owner.tileId);
     if (!tile || !checkedReceiptIsCurrent(tile, deckDoc, projectSourceRevision())) return false;
   }
@@ -3191,16 +3227,20 @@ function selectedArtworkRetryIsAllowed(item, missing) {
     unresolvedArtworkRetryOwner(item, ready, missing.serviceId);
 }
 
+function needsCheckedTilePaint(item, model = item.model) {
+  return committedArtGroups.has(item.editKey) || usesEffectSyntax(model);
+}
+
 function checkedFailureAffectsTile(failure, item) {
   if (failure.byTile) return failure.byTile.has(item.tileId);
-  if (failure.wholeDeck) return committedArtGroups.has(item.editKey);
+  if (failure.wholeDeck) return needsCheckedTilePaint(item);
   const details = failure.error?.details ?? {};
   const issues = details.issues?.length ? details.issues : [details];
   return issues.some(({ tileId, editGroupId, copyIds }) => {
     if (tileId) return tileId === item.tileId;
     if (copyIds?.length) return item.copyIds.some((copyId) => copyIds.includes(copyId));
     if (editGroupId) return editGroupId === item.editKey;
-    return committedArtGroups.has(item.editKey);
+    return needsCheckedTilePaint(item);
   });
 }
 
@@ -3217,7 +3257,9 @@ function checkedArtFailure(item) {
 function showCheckedFrontFailure() {
   for (const item of state.deck) {
     if (!checkedArtFailure(item)) continue;
-    if (item.canvas && !currentSelectedArtworkMissing(item)) item.canvas.style.visibility = 'hidden';
+    const styledProxy = usesEffectSyntax(item.model) &&
+      item.painted === `${paintKey(item.model, state.watermark, state.assetMode)}#view-only`;
+    if (item.canvas && !styledProxy && !currentSelectedArtworkMissing(item)) item.canvas.style.visibility = 'hidden';
     syncTileQuality(item);
   }
   refreshPrintPreview();
@@ -3305,7 +3347,8 @@ function showTileUnavailable(item, results) {
 
 /** The print preview requires all of the tile's selected sources. */
 function tileBlocked(item) {
-  return !!(item.quality?.unavailable || item.quality?.missingArtwork || checkedArtFailure(item));
+  return !!(item.quality?.unavailable || item.quality?.missingArtwork || checkedArtFailure(item) ||
+    (usesEffectSyntax(item.model) && item.canvas?.style.visibility === 'hidden'));
 }
 
 /**
@@ -3567,12 +3610,19 @@ async function unsettledTextFit(snapshot, viaServer, allowOmission, bases, extra
       return { key, tile, input, currentBase, model };
     })
   );
-  return measurePdfModels(cards, viaServer, allowOmission);
+  return measurePdfModels(cards, viaServer, allowOmission, snapshot.view);
 }
 
-async function measurePdfModels(cards, viaServer, allowOmission) {
+class NativeSyntaxFitUnavailable extends TextFitCheckError {}
+
+async function measurePdfModels(cards, viaServer, allowOmission, view) {
+  // This endpoint measures literal text. The single-request native painter
+  // measures syntax itself before composing any PDF pages.
+  if (viaServer && cards.some(({ model }) => usesEffectSyntax(model))) {
+    throw new NativeSyntaxFitUnavailable('Native PDF syntax fit requires the checked single-request painter');
+  }
   cards = await Promise.all(cards.map(async (card) => {
-    const boxes = await measureCardText(card.model).catch((err) => {
+    const boxes = await measureAppCardText(card.model, card.input.edits, view).catch((err) => {
       throw new TextFitCheckError('Unable to measure the card text', { cause: err });
     });
     return { ...card, boxes, measured: true };
@@ -3796,7 +3846,7 @@ async function settleTextFit(snapshot, viaServer, nativeCandidate) {
       return Object.keys(approvalFields).length ? { ...card, model: immutablePdfValue({ ...card.model, ...approvalFields }) } : card;
     });
     const before = cards;
-    ({ cards, pending } = await measurePdfModels(accepted, viaServer, allowOmission));
+    ({ cards, pending } = await measurePdfModels(accepted, viaServer, allowOmission, snapshot.view));
     requirePdfFitRecheck(before, cards, choices);
     if (pending.length) throw new TextFitCheckError('The accepted fit layout changed');
   }
@@ -6242,7 +6292,9 @@ function retireImageReceipts(publication) {
 function retireCheckedFrontReceipt(entry, affectsLive = true, hide = affectsLive) {
   const receipt = entry?.checkedFrontReceipt;
   if (!receipt) return;
-  if (hide && committedArtGroups.has(receipt.front.editGroupId)) receipt.canvas.style.visibility = 'hidden';
+  if (hide && (committedArtGroups.has(receipt.front.editGroupId) || usesEffectSyntax(receipt.model))) {
+    receipt.canvas.style.visibility = 'hidden';
+  }
   delete entry.checkedFrontReceipt;
   releaseImageOwner(receipt.releaseTarget, affectsLive);
 }
@@ -6318,8 +6370,10 @@ function recoverOrdinaryDisplay(failure) {
   const liveDoc = deckDoc;
   const tiles = checkedLiveProjectTiles(liveDoc);
   if (tiles.some(expectsConvertedSaveBase)) return;
-  const targets = tiles.filter(({ tileId, editGroupId }) => committedArtGroups.has(editGroupId) &&
-    !failure.byTile.has(tileId) && tilesById.get(tileId)?.canvas?.style.visibility === 'hidden');
+  const targets = tiles.filter(({ tileId }) => {
+    const item = tilesById.get(tileId);
+    return item?.canvas?.style.visibility === 'hidden' && needsCheckedTilePaint(item) && !failure.byTile.has(tileId);
+  });
   attemptedDisplayRecoveries.add(failure);
   if (!targets.length) return;
   const controller = new AbortController();
@@ -6437,7 +6491,7 @@ function updateImagePublication() {
     // A newly committed deck can be waiting for its draws or local photos.
     // The ordinary view remains usable; Save identifies the missing owner.
     if (!(error instanceof ProjectError)) console.warn('[Images] Source frame unavailable:', error);
-    if (state.deck.some((item) => committedArtGroups.has(item.editKey))) {
+    if (state.deck.some((item) => needsCheckedTilePaint(item))) {
       const failure = imageFailureForDeck(error, deckDoc, { doc: deckDoc, sourceRevision: projectSourceRevision() });
       if (imageFailureIsCurrent(failure)) {
         imagePublicationFailure = failure;
@@ -7232,7 +7286,7 @@ function updateLiveCheckedFronts(publication) {
   if (owners.some(({ item }) => item.drawn || item.qualityRefreshing)) return;
   const unavailable = owners.filter(({ sourceReady, targetReady }) => !sourceReady || !targetReady);
   if (unavailable.length) {
-    if (tiles.some(({ editGroupId }) => committedArtGroups.has(editGroupId))) {
+    if (owners.some(({ item }) => needsCheckedTilePaint(item))) {
       const byTile = new Map(unavailable.map((owner) => [owner.tile.tileId, unavailableFrontOwner(owner)]));
       liveFrontFailure = { imageOperation: publication.operation, error: byTile.values().next().value,
         wholeDeck: marked, byTile: marked ? null : byTile,
@@ -7804,7 +7858,7 @@ async function prepareLiveCheckedFronts(attempt) {
       }
       for (const { entry, item, receipt } of targets) {
         if (markedLiveFrontCohort !== cohort || invalidMarkedLiveFrontCohorts.has(cohort)) break;
-        if (committedArtGroups.has(receipt.front.editGroupId)) receipt.canvas.style.visibility = '';
+        if (needsCheckedTilePaint(item, receipt.model)) receipt.canvas.style.visibility = '';
         syncTileQuality(item, markedQuality.get(entry), false);
       }
       return;
@@ -7825,7 +7879,7 @@ async function prepareLiveCheckedFronts(attempt) {
       // The deck displays current checked fronts independently. Output still
       // requires a checked receipt for every tile in the same attempt.
       item.painted = receipt.key;
-      if (committedArtGroups.has(receipt.front.editGroupId)) {
+      if (needsCheckedTilePaint(item, receipt.model)) {
         receipt.canvas.style.visibility = '';
         const used = new Set(receipt.results.map(({ assetId }) => assetId));
         ordinaryDisplayPaints.set(entry, { canvas: receipt.canvas, model: receipt.model, key: receipt.key,
@@ -8932,15 +8986,12 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
       const cardJson = catalogSource?.cardJson ?? restoredLocalCard(row, front, uid);
       if (!cardJson) throw new ProjectError('binding-unavailable', { ...where,
         reason: row.kind === 'custom' ? 'restore-source-gallery' : 'restore-catalog-source' });
-      // Edition keeps its hidden custom text and Shrink keeps its value
-      // when the Pendulum effect box is inactive. Keep refusing choices the
-      // installed editor cannot represent.
+      // Edition keeps its hidden custom text. Pendulum choices and manual
+      // text stay in the group when the Pendulum box is inactive.
       const typography = row.group.typographyRow;
       const otherFooterChoices = [row.group.settingsRow.setCode, row.group.settingsRow.passcode,
         row.group.settingsRow.watermarkText];
-      if (['nameFont', 'descSyntax', 'pendDescSyntax']
-          .some((key) => typography[key] !== defaults[key]) ||
-          /[\r\n]/.test(typography.edition.custom) ||
+      if (/[\r\n]/.test(typography.edition.custom) ||
           otherFooterChoices.some(({ choice, custom }) => (choice !== 'custom' && custom !== '') || /[\r\n]/.test(custom)) ||
           (front.base.cardCategory === 'skill' && row.group.settingsRow.passcode.choice !== 'inherit')) {
         throw new ProjectError('binding-unavailable', { ...where, reason: 'restore-editor-choices' });
@@ -12587,6 +12638,8 @@ function bindEvents() {
       const [key, args] =
         err instanceof ServerOutdatedError
           ? ['serverOutdated']
+          : err instanceof NativeSyntaxFitUnavailable
+          ? ['fitNativeSyntaxUnavailable']
           : err instanceof TextFitCheckError
           ? ['fitCheckFailed']
           : checkedOutput && (err?.kind === 'request' ||
