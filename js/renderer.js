@@ -20,7 +20,8 @@ import {
 } from './assets.js';
 import * as assetSources from './assets.js';
 import { artRect, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
-import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isLayerValues, isOpacity, checkedImageReferences, drawingImageBase, ArtStateError } from './art_placement.js';
+import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isLayerValues, isOpacity,
+  checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError } from './art_placement.js';
 import { defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy } from './typography.js';
 
 export const CARD_WIDTH = 813;
@@ -3890,7 +3891,7 @@ export async function prepareCheckedOrdinaryText(front, material) {
   }
 }
 
-function assertOrdinaryCheckedArtRecord(record, artPlan, art, rows) {
+function assertOrdinaryCheckedArtRecord(record, artPlan, art, rows, pdfPicturesOnly) {
   const invalid = () => new OrdinaryTextUnavailable('art', 'invalid-owner-material');
   let references;
   try {
@@ -3914,8 +3915,9 @@ function assertOrdinaryCheckedArtRecord(record, artPlan, art, rows) {
     const { base } = row;
     if (!base || !Object.hasOwn(base, 'provenance')) continue;
     const matches = rows.filter(({ id }) => id === base.attachmentId);
-    if (!Object.isFrozen(row) || !Object.isFrozen(base) || matches.length !== 1 ||
-        !Object.isFrozen(matches[0]) || matches[0].mime !== 'image/jpeg') throw invalid();
+    if (!Object.isFrozen(row) || !Object.isFrozen(base)) throw invalid();
+    if (pdfPicturesOnly && matches.length === 0) continue;
+    if (matches.length !== 1 || !Object.isFrozen(matches[0]) || matches[0].mime !== 'image/jpeg') throw invalid();
   }
   const tile = record.byTile.find(({ tileId }) => tileId === art.tileId);
   const group = record.byEdit.find(({ editGroupId }) => editGroupId === art.editGroupId);
@@ -4034,6 +4036,7 @@ async function composeOwnedCheckedFront(front, material, {
   }
   const matchingArt = artPlan.tiles.filter((item) => item.tileId === front.tileId);
   const art = matchingArt[0];
+  const pdfPicturesOnly = !selected && material.art.pdfPicturesOnly === true;
   const artCopies = artPlan.copies.filter((copy) => copy.tileId === front.tileId);
   if (matchingArt.length !== 1 || !Object.isFrozen(art) || art.editGroupId !== front.editGroupId ||
       artCopies.length !== front.copyIds.length ||
@@ -4043,16 +4046,17 @@ async function composeOwnedCheckedFront(front, material, {
       !isLayerValues(art.values.foreground) || !isLayerValues(art.values.background) || !isOpacity(art.values.frameOpacity) ||
       [art.base, art.foreground, art.background].some((ref) => ref !== null &&
         (!ordinaryRecord(ref) || !Object.isFrozen(ref) || typeof ref.attachmentId !== 'string' ||
-          !/^sha256:[0-9a-f]{64}$/.test(ref.attachmentId) ||
-          material.art.rows.filter((row) => row.id === ref.attachmentId).length !== 1))) {
+          !/^sha256:[0-9a-f]{64}$/.test(ref.attachmentId))) ||
+      (pdfPicturesOnly ? pdfFrontArtLayers(art) : [art.base, art.foreground, art.background])
+        .some((ref) => ref !== null && material.art.rows.filter((row) => row.id === ref.attachmentId).length !== 1)) {
     throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
   }
   if (!selected) {
     const record = material.art.record;
-    assertOrdinaryCheckedArtRecord(record, artPlan, art, material.art.rows);
+    assertOrdinaryCheckedArtRecord(record, artPlan, art, material.art.rows, pdfPicturesOnly);
     // Live preparation may retain a checked value copy in the plan.
     if (Object.hasOwn(artPlan, 'data') && artPlan.data !== record) {
-      assertOrdinaryCheckedArtRecord(artPlan.data, artPlan, art, material.art.rows);
+      assertOrdinaryCheckedArtRecord(artPlan.data, artPlan, art, material.art.rows, pdfPicturesOnly);
       if (artPlan.data.byTile.length !== record.byTile.length ||
           record.byTile.some(({ tileId, base }, i) => {
             const typed = artPlan.data.byTile[i];

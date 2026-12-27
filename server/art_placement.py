@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+import struct
+from contextlib import closing
 from typing import Any
 
 from PIL import Image, ImageCms, ImageOps
@@ -342,6 +344,45 @@ def _png_16bit_gray_to_rgba(img: Image.Image, owner: OriginalDecoderOwner) -> Im
     return rgba
 
 
+def _load_upright(img: Image.Image, owner: OriginalDecoderOwner, ident: str | None) -> Image.Image:
+    try:
+        img.load()
+    except Exception:
+        raise ArtworkError("decode", ident) from None
+    return owner._retain(ImageOps.exif_transpose(img))
+
+
+def _upright_to_rgba(upright: Image.Image, mime: str, owner: OriginalDecoderOwner) -> Image.Image:
+    if mime == "image/png" and upright.mode in ("I", "I;16", "I;16L", "I;16B"):
+        return _png_16bit_gray_to_rgba(upright, owner)
+    return owner._retain(_to_srgb(upright, owner).convert("RGBA"))
+
+
+def open_admitted_original(
+    path, *, mime: str, width_px: int, height_px: int, owner: OriginalDecoderOwner,
+) -> Image.Image:
+    """Decode one admitted, immutable encoded file inside its paint worker.
+
+    The request owner has checked the content digest, type, header bounds
+    and still-image metadata. Compare the exact upright RGBA size after
+    orientation and conversion. The caller owns and closes the decoder in
+    the same worker on every exit.
+    """
+    owner._begin()
+    try:
+        image = owner._retain(Image.open(path))
+        upright = _load_upright(image, owner, None)
+        rgba = _upright_to_rgba(upright, mime, owner)
+    except ArtworkError:
+        raise
+    except (OSError, SyntaxError, TypeError, ValueError, struct.error) as error:
+        raise ArtworkError("decode") from error
+    if rgba.size != (width_px, height_px):
+        raise ArtworkError("dimensions")
+    owner._finish(rgba)
+    return rgba
+
+
 def open_original(
     data: bytes,
     *,
@@ -389,17 +430,10 @@ def open_original(
         # but display that same first picture in Python.
         if img.format != "MPO" and (getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) > 1):
             raise ArtworkError("animated", ident)
-        try:
-            img.load()
-        except Exception:
-            raise ArtworkError("decode", ident) from None
-        upright = decoder._retain(ImageOps.exif_transpose(img))
+        upright = _load_upright(img, decoder, ident)
         if width_px is not None and (upright.width, upright.height) != (width_px, height_px):
             raise ArtworkError("dimensions", ident)
-        if sniffed == "image/png" and upright.mode in ("I", "I;16", "I;16L", "I;16B"):
-            rgba = _png_16bit_gray_to_rgba(upright, decoder)
-        else:
-            rgba = decoder._retain(_to_srgb(upright, decoder).convert("RGBA"))
+        rgba = _upright_to_rgba(upright, sniffed, decoder)
         if not (rgba.width > 0 and rgba.height > 0):
             raise ArtworkError("dimensions", ident)
     except BaseException as error:
@@ -459,9 +493,10 @@ def draw_layer(
     )
     if not (box[2] > box[0] and box[3] > box[1]):
         return
-    region = image.resize((x1 - x0, y1 - y0), Image.Resampling.LANCZOS, box=box)
-    if layer["opacity"] < 1:
-        alpha = region.getchannel("A")
-        factor = layer["opacity"]
-        region.putalpha(alpha.point([math.floor(a * factor + 0.5) for a in range(256)]))
-    canvas.alpha_composite(region, (x0, y0))
+    with closing(image.resize((x1 - x0, y1 - y0), Image.Resampling.LANCZOS, box=box)) as region:
+        if layer["opacity"] < 1:
+            factor = layer["opacity"]
+            with closing(region.getchannel("A")) as alpha:
+                with closing(alpha.point([math.floor(a * factor + 0.5) for a in range(256)])) as scaled:
+                    region.putalpha(scaled)
+        canvas.alpha_composite(region, (x0, y0))

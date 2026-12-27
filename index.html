@@ -291,6 +291,13 @@
           </select>
         </div>
         <div class="form-group">
+          <label for="pdf-image-format" data-i18n="pdfImageFormatLabel">Formato immagini PDF</label>
+          <select id="pdf-image-format">
+            <option value="jpeg" selected data-i18n="pdfImageFormatJpeg">JPEG</option>
+            <option value="lossless" data-i18n="pdfImageFormatLossless">Senza perdita</option>
+          </select>
+        </div>
+        <div class="form-group">
           <div class="edit-field-head">
             <label for="pdf-scale" data-i18n="pdfScaleLabel">Scala (%)</label>
             <output id="pdf-scale-value" for="pdf-scale">100%</output>
@@ -330,11 +337,13 @@
           </label>
         </div>
 
-        <button id="export-pdf-btn" type="button" class="btn btn-accent btn-full" disabled data-i18n="exportPdfBtn">
+        <button id="export-pdf-btn" type="button" class="btn btn-accent btn-full" disabled data-i18n="exportPdfBtn"
+          aria-describedby="pdf-front-status">
           Genera e Scarica PDF
         </button>
         <section id="pdf-job" class="pdf-job" aria-labelledby="pdf-job-heading">
           <h3 id="pdf-job-heading" class="pdf-job-heading" tabindex="-1" data-i18n="pdfJobHeading">PDF export</h3>
+          <p id="pdf-front-status" class="pdf-job-status" role="status"></p>
           <p id="pdf-job-status" class="pdf-job-status" role="status" aria-live="polite"></p>
           <div id="pdf-job-panel" class="pdf-job-panel" hidden>
             <ul id="pdf-job-disclosure" class="pdf-job-disclosure"></ul>

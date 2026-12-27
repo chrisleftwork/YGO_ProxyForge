@@ -13,7 +13,7 @@ import { deckFromRecord, LANGS, ownerOrderOf, PROJECT_VERSION, UNRESOLVED_PROJEC
 import { ProjectError, parseStrictJson, checkLimit } from './project/archive.js';
 import { attachmentIdOf, describe, IMAGE_MIMES } from './project/attachments.js';
 import { DECLARATION_PATH, hasImageMaterialCustody, hasStageCustody } from './project/controller.js';
-import { checkedUploadWithoutBase, checkedArtPlan, liveArtPlan } from './art_placement.js';
+import { checkedUploadWithoutBase, checkedArtPlan, liveArtPlan, pdfPictureOwners } from './art_placement.js';
 import { getReferenceState, CATALOG_SOURCE, DATASET_ID } from './reference.js';
 import { checkedFrontProjection, generatedSourcePrintedOriginal, planCheckedOrdinaryFront, planCheckedSavedEditor,
   selectedTitleFace, nameRecipeProviderMatches, CompositionError } from './model.js';
@@ -992,7 +992,8 @@ function checkedMaterialIdentity(declaration, authority, requirement, copyIds, v
  */
 export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, watermark, assetMode, backMode,
   artCapture, backOriginal, artFailure, isCurrent = null, enableQualityAssessment = false,
-  enableNativeRetention = false, additionalRetainedBytes = 0, attributeLiveBackErrors = false }) {
+  enableNativeRetention = false, nativeProjectionOnly = false, pdfPicturesOnly = false,
+  additionalRetainedBytes = 0, attributeLiveBackErrors = false }) {
   checkLimit('fileBytes', additionalRetainedBytes);
   validateDeck(deck);
   const tiles = tilesOf(deck);
@@ -1010,10 +1011,17 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
   }
   const runOwners = immutablePdfValue(runs.map((run, i) => ({ ...run, index: i,
     editGroupId: byTile.get(run.tileId).editGroupId, model: items[i].model })));
-  // The accepted C07 capture provides independent bytes, including hidden
-  // bases. A missing live source must not be repaired using the printed URL.
+  // C07 retains the complete record. A PDF capture supplies the independent
+  // bytes of its effective layers. Live and project callers keep full capture.
   const originals = new Map();
   const originalRows = new Map();
+  let pictureOwners = null;
+  const refuseOriginal = (attachmentId) => {
+    const tile = pictureOwners?.get(attachmentId);
+    if (tile) refuse('images', 'data', 'pdf-picture-unavailable',
+      { attachmentId, tileId: tile.tileId, editGroupId: tile.editGroupId });
+    refuse('images', 'data', 'original-custody', { attachmentId });
+  };
   let art = null;
   let originalFailure = artFailure;
   try {
@@ -1021,20 +1029,26 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
     if (!artCapture || !(artCapture.originals instanceof Map)) refuse('images', 'data', 'source-publication');
     const record = immutableJson(artCapture.record);
     const imagePlan = liveArtPlan(deck, record);
-    const ids = new Set(imagePlan.references.map(({ attachmentId }) => attachmentId));
-    if (artCapture.originals.size !== ids.size || !Array.isArray(artCapture.rows) ||
-        artCapture.rows.length !== ids.size) refuse('images', 'data', 'original-custody');
-    for (const id of ids) {
+    pictureOwners = pdfPicturesOnly ? pdfPictureOwners(imagePlan) : null;
+    const ids = pictureOwners ?? new Set(imagePlan.references.map(({ attachmentId }) => attachmentId));
+    if (!Array.isArray(artCapture.rows)) refuse('images', 'data', 'original-custody');
+    const rows = new Map(artCapture.rows.map((row) => [row.id, row]));
+    if (rows.size !== artCapture.rows.length) refuse('images', 'data', 'original-custody');
+    for (const id of ids.keys()) {
       const bytes = artCapture.originals.get(id);
-      const rows = artCapture.rows.filter((row) => row.id === id);
-      const row = rows[0];
-      if (!(bytes instanceof Uint8Array) || !bytes.length || rows.length !== 1 ||
+      const row = rows.get(id);
+      if (!(bytes instanceof Uint8Array) || !bytes.length || !row ||
           row.byteLength !== bytes.byteLength || !IMAGE_MIMES.includes(row.mime) ||
           ![row.widthPx, row.heightPx].every((value) => Number.isSafeInteger(value) && value > 0)) {
-        refuse('images', 'data', 'original-custody', { attachmentId: id });
+        refuseOriginal(id);
       }
-      originals.set(id, new Uint8Array(bytes));
+      // The single native route takes its binary members from the same
+      // private P07 click capture. It uses this owner for projection only.
+      originals.set(id, nativeProjectionOnly ? bytes : new Uint8Array(bytes));
       originalRows.set(id, immutableJson(row));
+    }
+    if (artCapture.originals.size !== ids.size || rows.size !== ids.size) {
+      refuse('images', 'data', 'original-custody');
     }
     let backAttachmentId = null;
     if (backMode === 'custom') {
@@ -1049,9 +1063,11 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
           existing.some((byte, i) => byte !== backOriginal.bytes[i]))) {
         refuse('settings', 'data.back', 'original-custody', { attachmentId: backAttachmentId });
       }
-      if (!existing) originals.set(backAttachmentId, new Uint8Array(backOriginal.bytes));
+      if (!existing) originals.set(backAttachmentId,
+        nativeProjectionOnly ? backOriginal.bytes : new Uint8Array(backOriginal.bytes));
     }
-    art = immutableJson({ record, plan: imagePlan, backMode, backAttachmentId, originalIds: [...originals.keys()] });
+    art = immutableJson({ record, plan: imagePlan, backMode, backAttachmentId, originalIds: [...originals.keys()],
+      ...(pdfPicturesOnly ? { pdfPicturesOnly: true } : {}) });
   } catch (error) {
     originals.clear();
     originalRows.clear();
@@ -1181,7 +1197,7 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
         for (const [id, bytes] of originals) {
           const digest = await attachmentIdOf(bytes);
           assertGeneration();
-          if (digest !== id) refuse('images', 'data', 'original-custody', { attachmentId: id });
+          if (digest !== id) refuseOriginal(id);
         }
       };
       const verifiedArtOf = async (assertGeneration) => {
@@ -1498,6 +1514,7 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
         } } : {}),
         prepareMaterial() {
           assertCurrent();
+          if (nativeProjectionOnly) throw new TypeError('Native PDF owns source validation');
           materialPromise ??= enableQualityAssessment === true ? selectQualityMaterial() : prepareMaterial();
           return materialPromise;
         },

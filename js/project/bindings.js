@@ -21,6 +21,7 @@
  * installed files are read only through ctx.readFile (same-origin by default, see readInstalledFile).
  */
 
+import { DEFAULT_PDF_IMAGE_FORMAT, PDF_IMAGE_FORMAT_CONTROL } from '../settings.js';
 import { ProjectError, parseStrictJson, checkLimit } from './archive.js';
 import { hasImageMaterialCustody } from './controller.js';
 import { validateDeck, defaultKeyOf, DeckStateError, SECTIONS, KINDS } from '../deck_state.js';
@@ -722,8 +723,12 @@ function checkSettings(issues, data, owners, settingsRevision) {
     if (data.back.mode === 'custom') check.field(data.back.attachmentId !== null, 'data.back.attachmentId', 'missing-bytes');
   }
   const pdfKeys = ['format', 'scale', 'gap', 'cutBorder', 'cropMarks', 'bleed', 'safetyMargin', 'registrationMarks'];
+  if (isRecord(data.pdf) && own(data.pdf, 'imageFormat')) pdfKeys.push('imageFormat');
   if (check.exact(data.pdf, pdfKeys, 'data.pdf')) {
     const pdf = data.pdf;
+    if (own(pdf, 'imageFormat')) {
+      check.field(pdf.imageFormat === 'jpeg' || pdf.imageFormat === 'lossless', 'data.pdf.imageFormat');
+    }
     check.field(PAPER_FORMATS.includes(pdf.format), 'data.pdf.format');
     check.field(onStep(pdf.scale, 70, 130, 1), 'data.pdf.scale', 'range');
     check.field(onStep(pdf.gap, 0, 10, 0.5), 'data.pdf.gap', 'range');
@@ -1117,7 +1122,13 @@ export function settingsDataOf(values, { doc, setNumberOf, sourcePrintedOriginal
   // The same key order as DEFAULT_SETTINGS (nested objects too), so equal documents give equal bytes
   const ordered = (shape, value) =>
     isRecord(shape) ? Object.fromEntries(Object.keys(shape).map((key) => [key, value[key]])) : value;
-  return Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map((key) => [key, ordered(DEFAULT_SETTINGS[key], data[key])]));
+  const result = Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map((key) =>
+    [key, ordered(DEFAULT_SETTINGS[key], data[key])]));
+  // Legacy project print settings imply JPEG. Preserve their canonical
+  // bytes and store the optional setting when a different format is chosen.
+  const imageFormat = values[PDF_IMAGE_FORMAT_CONTROL];
+  if (imageFormat !== undefined && imageFormat !== DEFAULT_PDF_IMAGE_FORMAT) result.pdf.imageFormat = imageFormat;
+  return result;
 }
 
 /**
@@ -1128,6 +1139,7 @@ export function settingsDataOf(values, { doc, setNumberOf, sourcePrintedOriginal
 export function controlValuesOf(data) {
   const values = {};
   for (const [control, [key, sub]] of SETTINGS_CONTROLS) values[control] = sub ? data[key][sub] : data[key];
+  values[PDF_IMAGE_FORMAT_CONTROL] = data.pdf.imageFormat ?? DEFAULT_PDF_IMAGE_FORMAT;
   return values;
 }
 

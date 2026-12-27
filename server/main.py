@@ -16,7 +16,7 @@ from datetime import date
 from types import MappingProxyType
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -2546,6 +2546,27 @@ def api_export_pdf(payload: dict[str, Any]) -> Response:
     if job:
         headers.update({"X-PF-Job": job.job_id, "X-PF-Attempt": str(job.attempt), "X-PF-Policy": job.policy})
     return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
+
+
+# One export request; user Cancel closes that same response stream.
+from .single_pdf_route import SinglePDFOwner
+_single_pdf_owner = SinglePDFOwner()
+
+
+@app.on_event("startup")
+async def _single_pdf_startup():
+    await _single_pdf_owner.startup()
+
+
+@app.post("/api/export-pdf/single")
+async def api_single_export_pdf(request: Request):
+    return await _single_pdf_owner.endpoint(request)
+
+
+@app.on_event("shutdown")
+async def close_single_export_pdf():
+    if not await _single_pdf_owner.shutdown():
+        raise RuntimeError("single PDF cleanup remains pending")
 
 
 if CLIENT_DIR.exists():

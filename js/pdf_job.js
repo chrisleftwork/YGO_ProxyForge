@@ -157,12 +157,14 @@ export function createPdfJobController(deps) {
     }
     const running = live.running;
     const hiFi = hiFiIssues().length > 0;
-    const paused = live.paused;
+    const paused = live.paused && (!live.job.singleNative || !running);
     const mixedOk = live.thresholdReached && mixedBlock() === null;
     return {
       // A Retry under way cannot be repeated; any other action may replace the attempt under way
       retry: paused && running?.round !== 'retry',
-      allStandard: paused && hiFi && running?.policy !== 'all-standard',
+      allStandard: paused && hiFi && (live.job.singleNative
+        ? live.lastPolicy !== 'all-standard' && live.nativeStandardUsable
+        : running?.policy !== 'all-standard'),
       mixed: paused && mixedOk && !live.disclosure && running?.policy !== 'mixed',
       approve:
         paused && mixedOk && !!live.disclosure && live.disclosure.revision === live.revision && running?.policy !== 'mixed',
@@ -181,7 +183,8 @@ export function createPdfJobController(deps) {
       requested: live.job.assetMode,
       attempt: live.attempt,
       revision: live.revision,
-      running: running ? { policy: running.policy, round: running.round } : null,
+      running: running ? { policy: running.policy, round: running.round, progress: running.progress ?? null } : null,
+      nativeFault: live.nativeFault,
       paused: live.paused,
       firstFailureMs: live.firstFailureMs,
       failedRetries: live.failedRetries,
@@ -258,8 +261,11 @@ export function createPdfJobController(deps) {
     live.outcome = { jobId: live.job.jobId, engine: live.job.engine, status, ...extra };
     stopClock();
     const running = live.running;
+    const resolve = owner.resolve;
     live.running = null;
     live.queued = null;
+    owner.adapter = null;
+    owner.resolve = null;
     running?.controller.abort();
     trace('end', { status, policy: extra.policy ?? null });
     try {
@@ -271,7 +277,7 @@ export function createPdfJobController(deps) {
     const outcome = live.outcome;
     update();
     deps.onEnd?.(outcome);
-    owner.resolve(outcome);
+    resolve(outcome);
     return outcome;
   }
 
@@ -297,7 +303,7 @@ export function createPdfJobController(deps) {
   }
 
   /** One synchronous check and claim: one download, then the click's settings, in their order. */
-  function publish(blob, policy, approved, attempt) {
+  function publish(blob, policy, approved, attempt, retainBlob) {
     if (live.outcome || live.published) return;
     // A mixed PDF prints only under the consent given for this very attempt (see act 'approve')
     if (policy === 'mixed' && (live.approval?.attempt !== attempt ||
@@ -309,7 +315,8 @@ export function createPdfJobController(deps) {
     }
     live.published = true;
     try {
-      deps.download(blob, live.job.filename);
+      if (retainBlob) deps.download(blob, live.job.filename, retainBlob);
+      else deps.download(blob, live.job.filename);
     } catch (error) {
       finish('failed', { policy, error: 'download' });
       return;
@@ -362,9 +369,9 @@ export function createPdfJobController(deps) {
   }
 
   function releaseCheckedResult(res, primary) {
-    const checked = res?.checked;
-    if (typeof checked?.release !== 'function') return pendingCleanups.size === 0;
-    const release = () => checked.release();
+    const owner = res?.checked ?? res;
+    if (typeof owner?.release !== 'function') return pendingCleanups.size === 0;
+    const release = () => owner.release();
     try {
       release();
     } catch (cleanup) {
@@ -401,7 +408,7 @@ export function createPdfJobController(deps) {
 
   function assertCheckedPdf(job, policy, approved, checked) {
     const alternative = policy !== 'requested';
-    if (alternative || checked.qualityChecks !== undefined) {
+    if ((alternative && !job.singleNative) || checked.qualityChecks !== undefined) {
       const assessed = checkedQualityIssues(job.requirements, job.assetMode,
         policy === 'all-standard' ? policy : 'requested', checked.qualityChecks);
       if (policy === 'mixed') {
@@ -446,8 +453,8 @@ export function createPdfJobController(deps) {
         if (checked) {
           try {
             assertCheckedResult(owner.job, attempt, policy, res.checked);
-            assertCheckedPdf(owner.job, policy, approved, res.checked);
-            if (policy === 'all-standard') {
+            if (!owner.job.singleNative) assertCheckedPdf(owner.job, policy, approved, res.checked);
+            if (policy === 'all-standard' && !owner.job.singleNative) {
               setAssessment(checkedQualityIssues(owner.job.requirements, owner.job.assetMode,
                 'requested', res.checked.qualityChecks));
             }
@@ -463,12 +470,26 @@ export function createPdfJobController(deps) {
           update();
           return;
         }
-        publish(res.blob, policy, approved, attempt);
+        publish(res.blob, policy, approved, attempt, res.retainBlob);
       } finally {
         const clean = releaseCheckedResult(res, primaryError);
         if (checked) settlingChecked = false;
         if (!clean) pauseForCleanup();
       }
+      return;
+    }
+    if (owner.job.singleNative && res?.kind === 'fit') {
+      finish('fit', { rows: res.rows, policy, attempt });
+      return;
+    }
+    if (owner.job.singleNative && res?.kind === 'fault') {
+      live.nativeFault = res.fault;
+      live.assessment = null;
+      live.disclosure = null;
+      live.approval = null;
+      live.revision += 1;
+      live.paused = true;
+      update();
       return;
     }
     let issues = Array.isArray(res?.issues) ? res.issues : null;
@@ -484,6 +505,10 @@ export function createPdfJobController(deps) {
         if (policy === 'all-standard') {
           checkedRequestedIssues = checkedQualityIssues(owner.job.requirements, owner.job.assetMode,
             'requested', res.checked.qualityChecks);
+        }
+        if (owner.job.singleNative && policy !== 'all-standard' && owner.job.assetMode === 'lossless') {
+          live.nativeStandardUsable = checkedQualityIssues(owner.job.requirements, owner.job.assetMode,
+            'all-standard', res.checked.qualityChecks).length === 0;
         }
         if (policy !== 'mixed' && issues.length === 0) throw new TypeError('Empty checked failure assessment');
         if (policy === 'mixed' && checkedMixedMatches(owner.job.requirements, issues,
@@ -516,7 +541,7 @@ export function createPdfJobController(deps) {
         if (checkedRequestedIssues.some(hasLossless) && live.firstFailureMs === null) startClock();
         setAssessment(checkedRequestedIssues);
       }
-      if (!live.assessment?.complete) {
+      if (!owner.job.singleNative && !live.assessment?.complete) {
         update();
         run('requested', 'diagnostic');
         return;
@@ -555,7 +580,8 @@ export function createPdfJobController(deps) {
     const kind = error?.name === 'ServerOutdatedError' ? 'outdated' : error?.kind === 'request' ? 'request' : error instanceof TypeError ? 'invalid' : 'transport';
     trace('error', { kind });
     if (kind !== 'transport') {
-      finish('failed', { error: kind });
+      finish('failed', { error: kind, ...(kind === 'request' && error?.detail?.reason === 'invalid-custom-back'
+        ? { reason: 'invalid-custom-back' } : {}) });
       return;
     }
     // A transport or generic failure: no count, no clock, no consent; Retry or Cancel
@@ -565,7 +591,7 @@ export function createPdfJobController(deps) {
       live.approval = null;
       live.revision += 1;
     }
-    live.transportError = { kind: error?.kind ?? 'transport' };
+    live.transportError = { kind: error?.name === 'QuotaExceededError' ? 'capacity' : error?.kind ?? 'transport' };
     live.paused = true;
     checkThreshold();
     update();
@@ -603,9 +629,14 @@ export function createPdfJobController(deps) {
     const owner = live;
     live.running = { attempt, policy, round, controller, approved,
       retryAfterFailure: policy === 'requested' && round === 'retry' && live.firstFailureMs !== null };
+    if (owner.job.singleNative) live.paused = false;
     live.transportError = null;
+    live.nativeFault = null;
+    live.nativeStandardUsable = false;
+    live.lastPolicy = policy;
     trace('run', { policy, round });
     update();
+    if (!isCurrent(owner, attempt)) return;
     let call;
     const checkedAttempt = live.job.checkedOutputVersion === 2 ? { owner, attempt } : null;
     if (checkedAttempt) pendingCheckedAttempts.add(checkedAttempt);
@@ -618,6 +649,16 @@ export function createPdfJobController(deps) {
           approved: policy === 'mixed' ? approvedSet.map((s) => ({ assetId: s.assetId, copyIds: [...s.copyIds] })) : [],
           signal: controller.signal,
           onFirstFailure: (issue) => firstFailure(owner, attempt, issue),
+          ...(owner.job.singleNative ? { onProgress(progress) {
+            if (!isCurrent(owner, attempt)) return;
+            const { completed, total } = progress;
+            if (!Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
+                completed < 0 || total <= 0 || completed > total) return;
+            const previous = live.running.progress;
+            if (previous?.completed === completed && previous.total === total) return;
+            live.running.progress = { completed, total };
+            update();
+          } } : {}),
         })
       );
     } catch (err) {
@@ -677,17 +718,33 @@ export function createPdfJobController(deps) {
   }
 
   return {
-    /** Starts a sealed job (one per page): attempt 0 runs the requested plan. */
-    start(job, adapter) {
+    /** Starts a sealed job. A revised native fit uses the next attempt number.
+     * Mixed consent was scoped to the prior attempt and must be given again. */
+    start(job, adapter, { attempt = 0, policy = 'requested' } = {}) {
       if (live && !live.outcome) throw new Error('A PDF job is already running');
+      if (!Number.isSafeInteger(attempt) || attempt < 0 ||
+          (job.singleNative ? !['requested', 'all-standard'].includes(policy) : attempt !== 0 || policy !== 'requested')) {
+        throw new TypeError('Invalid initial PDF attempt');
+      }
       if (settlingChecked || pendingCheckedAttempts.size || !retryPendingCleanup()) {
         throw new Error('Previous checked PDF resources are still being retired');
+      }
+      const revision = job.singleNative && live?.job.jobId === job.jobId ? live.revision + 1 : 0;
+      if (revision) {
+        const revisedPolicy = live.outcome?.policy === 'mixed' ? 'requested' : live.outcome?.policy;
+        if (live.outcome?.status !== 'fit' || attempt !== live.attempt + 1 ||
+            job.snapshotId !== live.job.snapshotId || policy !== revisedPolicy) {
+          throw new TypeError('Native PDF revision does not follow the measured attempt');
+        }
       }
       live = {
         job,
         adapter,
-        attempt: 0,
-        revision: 0,
+        attempt,
+        revision,
+        nativeFault: null,
+        nativeStandardUsable: false,
+        lastPolicy: policy,
         firstFailureMs: null,
         failedRetries: 0,
         thresholdReached: false,
@@ -709,7 +766,7 @@ export function createPdfJobController(deps) {
         live.resolve = resolve;
       });
       trace('start', { engine: job.engine, requested: job.assetMode });
-      run('requested', 'initial');
+      run(policy, 'initial');
       return done;
     },
 
@@ -858,16 +915,30 @@ export function createPdfJobPanel(el, host) {
     const part = partOf(issue.assetId);
     const reasons = [...new Set((issue.failures ?? []).map((f) => tr(REASON_KEYS[f.reason] ?? 'pdfJobReasonLoad')))];
     const copies = copyRows(issue.copyIds);
+    const damagedFrame = job?.singleNative && job.requirements.some(({ assetId, role }) =>
+      assetId === issue.assetId && role === 'frame') && issue.failures.some(({ reason }) => ['decode', 'invalid'].includes(reason));
     const head = document.createElement('span');
     head.textContent = disclosed ? tr('pdfJobDisclosurePart', { part }) : tr('pdfJobFailurePart', { part, reasons: reasons.join(', ') });
     const sub = document.createElement('ul');
     for (const c of copies) {
       const item = document.createElement('li');
-      item.textContent = tr('pdfJobCopyRow', c);
+      const label = tr('pdfJobCopyRow', c);
+      item.textContent = damagedFrame
+        ? `${tr('pdfJobDamagedFrame', { frame: issue.assetId.slice(issue.assetId.indexOf(':') + 1), name: c.name })} ${label}`
+        : label;
       sub.append(item);
     }
     li.append(head, sub);
     return li;
+  }
+
+  function nativeFaultRows(fault) {
+    if (!fault) return [];
+    return copyRows(fault.copyIds).map(({ name, section, position, count }) => {
+      const item = document.createElement('li');
+      item.textContent = `${tr('pdfJobMissingPicture', { name })} ${tr('pdfJobCopyRow', { name, section, position, count })}`;
+      return item;
+    });
   }
 
   function assessmentNote(view) {
@@ -886,7 +957,13 @@ export function createPdfJobPanel(el, host) {
   function noteFor(view) {
     if (view.outcome) return '';
     const notes = [];
-    if (view.transportError) notes.push(tr('pdfJobTransportFailed'));
+    if (view.transportError) {
+      const { kind } = view.transportError;
+      const key = kind === 'fit' ? 'fitCheckFailed' :
+        kind === 'material' || kind === 'capacity' ? 'pdfJobContentFailed' : 'pdfJobTransportFailed';
+      notes.push(tr(key));
+    }
+    if (view.nativeFault) notes.push(tr('pdfJobNothingSaved'));
     if (view.alternativeFault) {
       const part = view.alternativeFault.issues.map((i) => partOf(i.assetId)).join(', ');
       notes.push(tr('pdfJobAllStandardFailed', { part }));
@@ -900,6 +977,7 @@ export function createPdfJobPanel(el, host) {
     const o = view.outcome;
     if (o) {
       if (o.status === 'cancelled') return tr('pdfJobCancelled');
+      if (o.status === 'fit') return tr('fitExportTitle');
       if (o.status === 'failed') {
         const key = o.error === 'outdated' ? 'pdfJobServerOld' : o.error === 'request' ? 'pdfJobContentFailed' : 'pdfJobTransportFailed';
         return tr(key);
@@ -909,7 +987,10 @@ export function createPdfJobPanel(el, host) {
         : tr(o.policy === 'all-standard' || view.requested === 'standard' ? 'pdfJobDoneLoFi' : 'pdfJobDoneHiFi');
       return o.saveFailed ? `${done} ${tr('pdfJobSaveFailed')}` : done;
     }
-    if (view.running && !view.paused) return tr(view.running.round === 'initial' ? 'pdfJobPreparing' : 'pdfJobChecking');
+    if (view.running && !view.paused) {
+      if (view.running.progress) return tr('pdfJobNativeProgress', view.running.progress);
+      return tr(view.running.round === 'initial' ? 'pdfJobPreparing' : 'pdfJobChecking');
+    }
     const hiFi = (view.assessment?.issues ?? []).filter((i) => i.failures.some((f) => f.variant === 'lossless'));
     if (hiFi.length > 0) {
       const paused = tr('pdfJobPaused', { count: hiFi.length });
@@ -934,7 +1015,7 @@ export function createPdfJobPanel(el, host) {
       el.panel.hidden = !active;
       // One polite announcement per transition (phase, list revision, threshold, outcome)
       const key = view
-        ? JSON.stringify([host.lang(), view.outcome?.status, view.paused, view.revision, view.thresholdReached, view.running?.round, !!view.transportError, !!view.alternativeFault, !!view.disclosure, view.listChanged])
+        ? JSON.stringify([host.lang(), view.outcome?.status, view.paused, view.revision, view.thresholdReached, view.running?.round, view.running?.progress, !!view.transportError, !!view.alternativeFault, !!view.disclosure, view.listChanged])
         : '';
       if (view && key !== announced) {
         announced = key;
@@ -951,8 +1032,11 @@ export function createPdfJobPanel(el, host) {
       const issues = disclosed
         ? view.assessment.issues.filter((i) => disclosed.set.some((s) => s.assetId === i.assetId))
         : view.assessment?.issues ?? [];
-      el.list.replaceChildren(...issues.map((i) => row(i, !!disclosed)));
-      el.note.textContent = noteFor(view);
+      const showIssues = !job?.singleNative || view.paused;
+      el.list.replaceChildren(...(showIssues
+        ? [...issues.map((i) => row(i, !!disclosed)), ...nativeFaultRows(view.nativeFault)]
+        : []));
+      el.note.textContent = showIssues ? noteFor(view) : '';
       let lostFocus = false;
       for (const name of Object.keys(ACTIONS)) {
         const button = el.buttons[name];

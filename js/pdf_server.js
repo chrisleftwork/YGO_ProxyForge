@@ -4,12 +4,13 @@
  * and sends deck models to POST /api/export-pdf for fast multi-threaded PDF export.
  */
 
-import { normalizeAssetMode, sourcePath, variantFor } from './assets.js';
+import { backSource, normalizeAssetMode, sourcePath, variantFor } from './assets.js';
 import { checkedJobRequirements, computeLayout } from './pdf.js';
+import { checkedQualityIssues } from './pdf_job.js';
 import { planCheckedOrdinaryFront } from './model.js';
-import { ordinaryFacePolicy } from './typography.js';
+import { ordinaryFacePolicy, parseEffectText } from './typography.js';
 import { ATTACHMENT_ID, attachmentIdOf, IMAGE_MIMES } from './project/attachments.js';
-import { isLayerValues, isOpacity } from './art_placement.js';
+import { isLayerValues, isOpacity, pdfFrontArtLayers, pdfPictureOwners } from './art_placement.js';
 import { LIMITS, parseStrictJson } from './project/archive.js';
 
 /**
@@ -24,6 +25,10 @@ export async function detectLocalBackend() {
   const host = window.location.hostname;
   if (host !== '127.0.0.1' && host !== 'localhost') {
     return none;
+  }
+  if (!singlePdfSweepStarted) {
+    singlePdfSweepStarted = true;
+    void sweepSinglePdfFiles().catch(reportSinglePdfCleanup);
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1200);
@@ -1208,4 +1213,546 @@ export async function requestServerPdf(job, items, options, control = {}) {
     throw error;
   }
   throw new ServerJobError('server', `Local PDF request failed (${resp.status})`);
+}
+
+// Single-request PDF v1. The App owns the checked click. The loopback
+// backend verifies the original bytes and the selected installed sources.
+const PDF_MIB = 1024 * 1024;
+const SINGLE_PDF_ROUTE = '/api/export-pdf/single';
+const SINGLE_PDF_INPUT = 'application/vnd.proxyforge.pdf-input-v1';
+const SINGLE_PDF_OUTPUT = 'application/vnd.proxyforge.pdf-stream-v1';
+const SINGLE_PDF_FRAME_LIMITS = Object.freeze({ P: 4096, E: 65536, M: 4096, D: PDF_MIB, Z: 0 });
+const SINGLE_PDF_MAX = 1280 * PDF_MIB;
+const SINGLE_PDF_MEMORY_MAX = 128 * PDF_MIB;
+const SINGLE_PDF_DIRECTORY = 'proxyforge-native-pdf-v1';
+const SINGLE_PDF_FILENAME = /^proxyforge-export-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.pdf$/;
+let singlePdfSweepStarted = false;
+const SINGLE_PDF_WORK_IDLE = 45000;
+const SINGLE_PDF_TRANSFER_IDLE = 30000;
+const SINGLE_PDF_MAGIC = Uint8Array.of(37, 80, 68, 70, 45); // %PDF-
+const SINGLE_PDF_FAILURES = new Set(['fit', 'missing-picture', 'material', 'request', 'capacity', 'cancelled', 'internal']);
+const SINGLE_PDF_MATERIAL_CODES = new Set(['lossless-assets-unavailable', 'required-asset-unavailable', 'asset-plan-changed']);
+const SINGLE_PDF_REASON = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function singleFields(value, keys) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+function prepareSinglePdf(job, options, projection, originals) {
+  requireNative(typeof job?.jobId === 'string' && JOB_ID.test(job.jobId) &&
+    Number.isSafeInteger(job.attempt) && job.attempt >= 0 && nonempty(job.snapshotId) &&
+    Array.from(job.snapshotId).length <= MAX_NATIVE_SNAPSHOT_CHARS && POLICIES.has(job.policy) &&
+    dense(job.approved) && (job.approved.length > 0) === (job.policy === 'mixed'),
+  'Invalid single PDF job');
+  requireNative(projection && Object.isFrozen(projection) && dense(projection.fronts) && projection.fronts.length > 0 &&
+    dense(projection.runs) && projection.runs.length > 0 && dense(projection.art?.plan?.tiles) &&
+    projection.art.plan.tiles.length === projection.fronts.length && dense(originals),
+  'Missing accepted single PDF projection');
+  const approved = job.approved.map(({ assetId, copyIds }) => ({ assetId, copyIds }));
+  const identity = { jobId: job.jobId, attempt: job.attempt, snapshotId: job.snapshotId };
+  const { format, scale, gap, safetyMargin, registrationMarks, cropMarks, bleed, cutBorder, backMode,
+    assetMode, pdfImageFormat, watermark } = options ?? {};
+  const backAttachmentId = projection.art.backAttachmentId;
+  requireNative(NATIVE_FORMATS.has(format) && Number.isInteger(scale) && scale >= 70 && scale <= 130 &&
+    Number.isInteger(gap * 2) && gap >= 0 && gap <= 10 &&
+    [safetyMargin, registrationMarks, cropMarks, bleed].every((flag) => typeof flag === 'boolean') &&
+    !(registrationMarks && cropMarks) && [0, 0.5, 1].includes(cutBorder) &&
+    ['standard', 'lossless'].includes(assetMode) && (job.policy === 'requested' || assetMode === 'lossless') &&
+    ['jpeg', 'lossless'].includes(pdfImageFormat) && watermark && typeof watermark === 'object' &&
+    projection.art.backMode === backMode &&
+    (backMode === 'custom' ? typeof backAttachmentId === 'string' && ATTACHMENT_ID.test(backAttachmentId)
+      : backAttachmentId === null && (backMode === 'none' || backSource(backMode) !== null)),
+  'Invalid single PDF print options');
+
+  const tiles = projection.art.plan.tiles.map(({ tileId, editGroupId, base, foreground, background, mode, identity, values }) => {
+    for (const ref of [base, foreground, background]) {
+      if (ref !== null) {
+        requireNative(typeof ref?.attachmentId === 'string' && ATTACHMENT_ID.test(ref.attachmentId),
+          'Invalid single PDF artwork reference');
+      }
+    }
+    return { tileId, editGroupId, base, foreground, background, mode, identity, values };
+  });
+  const needed = pdfPictureOwners({ tiles }, backAttachmentId);
+  requireNative(originals.length <= LIMITS.imageMembers, 'Single PDF has too many original pictures', 'capacity');
+  let originalBytes = 0;
+  const members = [];
+  const descriptors = originals.map(({ id, mime, byteLength, widthPx, heightPx, blob }) => {
+    requireNative(needed.delete(id) && IMAGE_MIMES.includes(mime) && blob instanceof Blob &&
+      (!blob.type || blob.type === mime) && byteLength === blob.size &&
+      [byteLength, widthPx, heightPx].every((value) => Number.isSafeInteger(value) && value > 0),
+    'Invalid single PDF original descriptor');
+    requireNative(byteLength <= LIMITS.sourceBytes && widthPx * heightPx <= LIMITS.sourcePixels,
+      'Single PDF original exceeds its budget', 'capacity');
+    originalBytes += byteLength;
+    requireNative(originalBytes <= LIMITS.fileBytes, 'Single PDF originals exceed their byte budget', 'capacity');
+    members.push(blob);
+    return { id, mime, byteLength, widthPx, heightPx };
+  });
+  requireNative(needed.size === 0, 'Single PDF original pictures are incomplete');
+
+  const fronts = projection.fronts.map(({ tileId, editGroupId, copyIds, model, editionPlan }) => {
+    // Only P07's byte members supply artwork for this request.
+    const { artworkUrl, artworkFallbackUrl, ...paintModel } = model;
+    return { tileId, editGroupId, copyIds, model: paintModel, editionPlan };
+  });
+  const runs = projection.runs.map(({ tileId, editGroupId, section, index, copyIds }) =>
+    ({ tileId, editGroupId, section, index, copyIds }));
+  const metadata = new TextEncoder().encode(JSON.stringify({
+    version: 1,
+    job: { ...identity, policy: job.policy, approved },
+    options: { format, scale, gap, safetyMargin, registrationMarks, cropMarks, bleed, cutBorder,
+      backMode, backAttachmentId, assetMode, pdfImageFormat, watermark },
+    projection: { fronts, runs, art: { tiles, backAttachmentId } },
+    originals: descriptors,
+  }, (_key, value) => {
+    requireNative(typeof value !== 'number' || Number.isFinite(value), 'Invalid number in single PDF input');
+    return value;
+  }));
+  requireNative(metadata.byteLength <= 32 * PDF_MIB, 'Single PDF metadata exceeds its byte budget', 'capacity');
+  const header = new Uint8Array(10);
+  header.set(new TextEncoder().encode('PFIN1\n'));
+  new DataView(header.buffer).setUint32(6, metadata.byteLength);
+  requireNative(header.byteLength + metadata.byteLength + originalBytes <= 546 * PDF_MIB,
+    'Single PDF upload exceeds its byte budget', 'capacity');
+  const body = new Blob([header, metadata, ...members], { type: SINGLE_PDF_INPUT });
+  return { identity, body, policy: job.policy, assetMode, projection };
+}
+
+function singleResponseJson(bytes) {
+  try {
+    return parseStrictJson(bytes);
+  } catch (cause) {
+    throw new ServerJobError('protocol', 'Invalid single PDF response JSON', { cause });
+  }
+}
+
+function singleCardOrder(rows, fronts) {
+  requireNative(dense(rows) && rows.length > 0, 'Single PDF disclosure has no affected cards', 'protocol');
+  const byTile = new Map(fronts.map((front, index) => [front.tileId, { front, index }]));
+  let prior = -1;
+  return rows.map((row) => {
+    const match = byTile.get(row?.tileId);
+    requireNative(match && match.index > prior && sameWireValue(row.copyIds, match.front.copyIds) &&
+      row.name === match.front.model.name, 'Single PDF disclosure has a different card owner', 'protocol');
+    prior = match.index;
+    return match.front;
+  });
+}
+
+function singleFitError(cards, request) {
+  const fronts = singleCardOrder(cards, request.projection.fronts);
+  const checked = cards.map((card, index) => {
+    const roles = fronts[index].ordinary.roles.filter(({ geometry }) => geometry.kind === 'effect');
+    requireNative(singleFields(card, ['tileId', 'copyIds', 'name', 'fits']) && dense(card.fits) &&
+      card.fits.length === roles.length && card.fits.length > 0,
+      'Invalid single PDF fit disclosure', 'protocol');
+    let lastRole = -1;
+    let hasLoss = false;
+    const layouts = card.fits.map((row) => {
+      requireNative(singleFields(row, ['role', 'fit']), 'Invalid single PDF fit row', 'protocol');
+      const { role, fit } = row;
+      const at = roles.findIndex(({ input }) => input.role === role);
+      requireNative(at > lastRole && fit && fit.key === role &&
+        [fit.lines, fit.shown, fit.lost, fit.omitted].every((n) => Number.isSafeInteger(n) && n >= 0) &&
+        fit.shown + fit.lost === fit.lines && (fit.lost === 0) === (fit.omitted === 0) && dense(fit.omittedRanges),
+      'Invalid single PDF effect fit', 'protocol');
+      const { input } = roles[at];
+      const display = parseEffectText(input.text, { syntax: input.syntax, italic: input.italic }).display;
+      const scalarLength = Array.from(display).length;
+      let end = -1;
+      let omitted = 0;
+      for (const range of fit.omittedRanges) {
+        requireNative(dense(range) && range.length === 2 && range.every(Number.isSafeInteger) &&
+          range[0] > end && range[1] > range[0] && range[1] <= scalarLength,
+        'Invalid single PDF omitted range', 'protocol');
+        end = range[1];
+        omitted += end - range[0];
+      }
+      requireNative(omitted === fit.omitted, 'Single PDF omitted counts differ', 'protocol');
+      lastRole = at;
+      hasLoss ||= fit.lost > 0;
+      return { role, fit };
+    });
+    requireNative(hasLoss, 'Single PDF fit disclosure did not identify overflow', 'protocol');
+    return { tileId: card.tileId, copyIds: card.copyIds, name: card.name, fits: layouts };
+  });
+  return { kind: 'fit', cards: checked };
+}
+
+function singleMaterialError(detail, request) {
+  requireNative(singleFields(detail, ['kind', 'code', 'issues', 'cards', 'quality']) &&
+    SINGLE_PDF_MATERIAL_CODES.has(detail.code) && (detail.code === 'asset-plan-changed') === (request.policy === 'mixed') &&
+    dense(detail.quality) && detail.quality.every((row) =>
+      singleFields(row, ['assetId', 'copyIds', 'variant', 'reason']) && dense(row.copyIds)),
+  'Incomplete single PDF material disclosure', 'protocol');
+  const quality = Object.freeze(detail.quality.map((row) =>
+    Object.freeze({ ...row, copyIds: Object.freeze(row.copyIds) })));
+  const requirements = checkedJobRequirements(request.projection);
+  let issues;
+  try {
+    // A changed mixed plan discloses the current requested-quality failures.
+    const assessedPolicy = request.policy === 'all-standard' ? 'all-standard' : 'requested';
+    issues = checkedQualityIssues(requirements, request.assetMode, assessedPolicy, quality);
+  } catch (cause) {
+    throw new ServerJobError('protocol', 'Incomplete single PDF quality assessment', { cause });
+  }
+  requireNative((issues.length > 0 || detail.code === 'asset-plan-changed') && sameWireValue(detail.issues, issues),
+    'Single PDF material issues differ from the verified quality rows', 'protocol');
+  const affected = new Set(issues.flatMap(({ copyIds }) => copyIds));
+  const cards = request.projection.fronts.filter(({ copyIds }) => copyIds.some((id) => affected.has(id)))
+    .map(({ tileId, copyIds, model }) => ({ tileId, copyIds: copyIds.filter((id) => affected.has(id)), name: model.name }));
+  requireNative(sameWireValue(detail.cards, cards), 'Single PDF material cards differ', 'protocol');
+  return { kind: 'material', code: detail.code, issues, cards, quality };
+}
+
+function singlePdfFailure(body, request) {
+  let detail;
+  if (singleFields(body, ['kind', 'actionable', 'reason']) && body.actionable === false &&
+      SINGLE_PDF_FAILURES.has(body.kind) && typeof body.reason === 'string' && SINGLE_PDF_REASON.test(body.reason)) {
+    detail = body;
+  } else if (body?.kind === 'fit' && singleFields(body, ['kind', 'cards'])) {
+    detail = singleFitError(body.cards, request);
+  } else if (body?.kind === 'material') {
+    detail = singleMaterialError(body, request);
+  } else if (body?.kind === 'missing-picture' &&
+      singleFields(body, ['kind', 'tileId', 'copyIds', 'name', 'attachmentId', 'reason'])) {
+    const [front] = singleCardOrder([body], request.projection.fronts);
+    const art = request.projection.art.plan.tiles.find(({ tileId }) => tileId === front.tileId);
+    requireNative(REASONS.has(body.reason) && typeof body.attachmentId === 'string' &&
+      pdfFrontArtLayers(art).some((ref) => ref.attachmentId === body.attachmentId),
+    'Single PDF missing artwork differs from the selected original', 'protocol');
+    detail = body;
+  } else {
+    requireNative(body && singleFields(body, ['kind', 'reason']) &&
+      ['request', 'capacity', 'cancelled', 'internal'].includes(body.kind) &&
+      typeof body.reason === 'string' && SINGLE_PDF_REASON.test(body.reason),
+    'Invalid single PDF failure', 'protocol');
+    detail = body;
+  }
+  const error = new ServerJobError(detail.kind, 'Single PDF export stopped (' + detail.kind + ')');
+  error.detail = detail;
+  return error;
+}
+
+// Read at most one record, tolerating arbitrary Fetch chunk boundaries.
+function singlePdfReader(reader, signal) {
+  let chunk = new Uint8Array();
+  let offset = 0;
+  return async function read(length, allowEof = false) {
+    let bytes;
+    let used = 0;
+    while (used < length) {
+      signal.throwIfAborted();
+      if (offset === chunk.byteLength) {
+        const next = await waitForNative(reader.read(), signal);
+        signal.throwIfAborted();
+        if (next.done) {
+          if (allowEof && used === 0) return null;
+          throw new ServerJobError('protocol', 'Single PDF stream ended inside a record');
+        }
+        chunk = next.value;
+        offset = 0;
+        if (chunk.byteLength === 0) continue;
+      }
+      const size = Math.min(chunk.byteLength - offset, length - used);
+      const part = chunk.subarray(offset, offset + size);
+      offset += size;
+      if (used === 0 && size === length) return part;
+      bytes ??= new Uint8Array(length);
+      bytes.set(part, used);
+      used += size;
+    }
+    return bytes ?? new Uint8Array();
+  };
+}
+
+function singlePdfLock(name) {
+  return SINGLE_PDF_DIRECTORY + '/' + name;
+}
+
+function reportSinglePdfCleanup() {
+  console.warn('Single PDF private file cleanup failed');
+}
+
+async function removeSinglePdfFile(directory, name) {
+  try { await directory.removeEntry(name); }
+  catch (error) { if (error?.name !== 'NotFoundError') throw error; }
+}
+
+async function sweepSinglePdfFiles() {
+  const { storage, locks } = globalThis.navigator ?? {};
+  if (typeof storage?.getDirectory !== 'function' || typeof locks?.request !== 'function') return;
+  let directory;
+  try {
+    const root = await storage.getDirectory();
+    directory = await root.getDirectoryHandle(SINGLE_PDF_DIRECTORY);
+  } catch (error) {
+    if (error?.name === 'NotFoundError') return;
+    throw error;
+  }
+  for await (const [name, entry] of directory.entries()) {
+    if (entry.kind !== 'file' || !SINGLE_PDF_FILENAME.test(name)) continue;
+    await locks.request(singlePdfLock(name), { ifAvailable: true }, async (lock) => {
+      if (lock) await removeSinglePdfFile(directory, name);
+    }).catch(reportSinglePdfCleanup);
+  }
+}
+
+function singlePdfOutput(size, signal) {
+  if (size <= SINGLE_PDF_MEMORY_MAX) {
+    const parts = [];
+    return {
+      write(bytes) { parts.push(bytes); },
+      finish() {
+        const blob = new Blob(parts, { type: 'application/pdf' });
+        parts.length = 0;
+        return { blob };
+      },
+      discard() { parts.length = 0; },
+    };
+  }
+
+  const { storage, locks } = globalThis.navigator ?? {};
+  requireNative(typeof storage?.getDirectory === 'function' && typeof locks?.request === 'function' &&
+    typeof globalThis.crypto?.randomUUID === 'function',
+    'Large single PDF needs private file storage', 'capacity');
+  const name = 'proxyforge-export-' + globalThis.crypto.randomUUID() + '.pdf';
+
+  return new Promise((resolve, reject) => {
+    // Hold the file lock from before creation through the final download lease
+    // or disposal. Another document's startup sweep can skip an active file.
+    locks.request(singlePdfLock(name), { signal }, async () => {
+      let unlock;
+      const held = new Promise((release) => { unlock = release; });
+      let directory, writer, closed = false;
+      const discard = async () => {
+        try {
+          if (writer && !closed) {
+            try { await writer.abort(); } catch {}
+          }
+          if (directory) await removeSinglePdfFile(directory, name);
+        } finally {
+          unlock();
+        }
+      };
+      try {
+        signal.throwIfAborted();
+        const root = await storage.getDirectory();
+        signal.throwIfAborted();
+        directory = await root.getDirectoryHandle(SINGLE_PDF_DIRECTORY, { create: true });
+        signal.throwIfAborted();
+        const file = await directory.getFileHandle(name, { create: true });
+        signal.throwIfAborted();
+        writer = await file.createWritable();
+        signal.throwIfAborted();
+        resolve({
+          async write(bytes) {
+            try { await writer.write(bytes); }
+            catch (cause) { throw new ServerJobError('capacity', 'Single PDF private file could not be written', { cause }); }
+          },
+          async finish() {
+            try {
+              await writer.close();
+              closed = true;
+              signal.throwIfAborted();
+              const stored = await file.getFile();
+              signal.throwIfAborted();
+              requireNative(stored.size === size, 'Single PDF private file length differs', 'protocol');
+              // File.slice sets the MIME without reading the complete file.
+              const blob = stored.slice(0, size, 'application/pdf');
+              let owners = 1;
+              const lease = () => {
+                let active = true;
+                return () => {
+                  if (!active) return;
+                  active = false;
+                  if (--owners === 0) void discard().catch(reportSinglePdfCleanup);
+                };
+              };
+              return {
+                blob,
+                retainBlob() {
+                  requireNative(owners > 0, 'Single PDF private file was released');
+                  owners++;
+                  return lease();
+                },
+                release: lease(),
+              };
+            } catch (cause) {
+              if (cause instanceof ServerJobError) throw cause;
+              throw new ServerJobError('capacity', 'Single PDF private file could not be finished', { cause });
+            }
+          },
+          discard,
+        });
+      } catch (cause) {
+        reject(new ServerJobError('capacity', 'Single PDF private file could not be opened', { cause }));
+        await discard().catch(reportSinglePdfCleanup);
+      }
+      await held;
+    }).catch((cause) => {
+      reject(new ServerJobError('capacity', 'Single PDF private file could not be locked', { cause }));
+    });
+  });
+}
+
+async function readSinglePdf(response, request, signal, onProgress, arm) {
+  const reader = response.body.getReader();
+  const read = singlePdfReader(reader, signal);
+  const totalFronts = request.projection.fronts.length;
+  let completed = 0, received = 0, size, output, finished = false;
+  let pendingStorage;
+  async function storageStep(operation) {
+    pendingStorage = Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return operation();
+    });
+    const value = await waitForNative(pendingStorage, signal);
+    pendingStorage = null;
+    return value;
+  }
+  try {
+    const magic = await read(7);
+    requireNative(new TextDecoder().decode(magic) === 'PFOUT1\n', 'Invalid single PDF stream version', 'protocol');
+    while (true) {
+      const header = await read(5);
+      const tag = String.fromCharCode(header[0]);
+      const length = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(1);
+      requireNative(Object.hasOwn(SINGLE_PDF_FRAME_LIMITS, tag) && length <= SINGLE_PDF_FRAME_LIMITS[tag] &&
+        (tag === 'Z' ? length === 0 : length > 0), 'Invalid single PDF record length or tag', 'protocol');
+      if (tag === 'P') {
+        requireNative(!output, 'Single PDF progress appeared after file metadata', 'protocol');
+        const progress = singleResponseJson(await read(length));
+        requireNative(singleFields(progress, ['completed', 'total']) && progress.total === totalFronts &&
+          Number.isSafeInteger(progress.completed) && progress.completed >= completed && progress.completed <= totalFronts,
+        'Invalid single PDF work count', 'protocol');
+        if (progress.completed > completed) {
+          completed = progress.completed;
+          // After the last front, page assembly and the final spool flush
+          // still have work to do without increasing the card count.
+          const assembly = completed === totalFronts ? Math.min(120000, totalFronts * 500) : 0;
+          arm(SINGLE_PDF_WORK_IDLE + assembly);
+          onProgress?.({ completed, total: totalFronts });
+        }
+      } else if (tag === 'M') {
+        requireNative(!output, 'Duplicate single PDF file metadata', 'protocol');
+        const metadata = singleResponseJson(await read(length));
+        size = metadata?.byteLength;
+        requireNative(sameWireValue(metadata, { ...request.identity, byteLength: size }) &&
+          Number.isSafeInteger(size) && size >= SINGLE_PDF_MAGIC.length,
+        'Single PDF file metadata does not match its job', 'protocol');
+        requireNative(size <= SINGLE_PDF_MAX, 'Single PDF file exceeds its byte budget', 'capacity');
+        arm(SINGLE_PDF_TRANSFER_IDLE);
+        output = await storageStep(() => singlePdfOutput(size, signal));
+        signal.throwIfAborted();
+      } else if (tag === 'D') {
+        requireNative(output && length <= size - received, 'Single PDF bytes differ from their declared length', 'protocol');
+        const bytes = await read(length);
+        const prefixLength = Math.min(length, Math.max(0, SINGLE_PDF_MAGIC.length - received));
+        for (let i = 0; i < prefixLength; i++) {
+          requireNative(bytes[i] === SINGLE_PDF_MAGIC[received + i], 'Single PDF bytes are not PDF', 'protocol');
+        }
+        received += bytes.byteLength;
+        arm(SINGLE_PDF_TRANSFER_IDLE);
+        await storageStep(() => output.write(bytes));
+        signal.throwIfAborted();
+      } else if (tag === 'E') {
+        const body = singleResponseJson(await read(length));
+        requireNative(await read(1, true) === null, 'Bytes follow the single PDF error', 'protocol');
+        throw singlePdfFailure(body, request);
+      } else {
+        requireNative(output && received === size, 'Single PDF ended before all its bytes arrived', 'protocol');
+        requireNative(await read(1, true) === null, 'Bytes follow the single PDF completion', 'protocol');
+        const result = await storageStep(() => output.finish());
+        signal.throwIfAborted();
+        finished = true;
+        return result;
+      }
+    }
+  } catch (error) {
+    // Dispose once the already-issued operation settles. A late open supplies
+    // the owner here; a late write or finish still belongs to the current owner.
+    void Promise.resolve(pendingStorage).then(
+      (late) => (output ?? late)?.discard(),
+      () => output?.discard(),
+    ).catch(reportSinglePdfCleanup);
+    throw error;
+  } finally {
+    if (!finished) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+/**
+ * Send one frozen native export attempt. The App checks the active click again
+ * before publishing the fulfilled Blob. For a file-backed result it retains
+ * the Blob through the download URL's lifetime and releases the original
+ * lease on delivery or stale disposal.
+ */
+export async function requestSingleExportPdf({ job, options, projection, originals, signal, onProgress } = {}) {
+  const location = globalThis.location;
+  requireNative(location?.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname) &&
+    signal instanceof AbortSignal && (onProgress === undefined || typeof onProgress === 'function'),
+  'Single PDF requires an active local export');
+  const target = new URL(SINGLE_PDF_ROUTE, location.origin).href;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  let timer;
+  const arm = (milliseconds) => {
+    clearTimeout(timer);
+    timer = setTimeout(cancel, milliseconds);
+  };
+  signal.addEventListener('abort', cancel, { once: true });
+  if (signal.aborted) cancel();
+  try {
+    controller.signal.throwIfAborted();
+    const request = prepareSinglePdf(job, options, projection, originals);
+    // The server starts the response after upload. Allow bounded upload time
+    // proportional to its size, then watch advancing work rather than total time.
+    arm(30000 + Math.ceil(request.body.size / (2 * PDF_MIB)) * 1000);
+    let response;
+    try {
+      const posted = fetch(target, {
+        method: 'POST', body: request.body, signal: controller.signal,
+        headers: { 'Content-Type': SINGLE_PDF_INPUT }, credentials: 'same-origin',
+        mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      }).then((reply) => {
+        checkNativeResponse(reply, !controller.signal.aborted, 'Single PDF owner ended', 'cancelled');
+        return reply;
+      });
+      response = await waitForNative(posted, controller.signal);
+    } catch (cause) {
+      throw new ServerJobError('network', 'Single PDF connection failed', { cause });
+    }
+    checkNativeResponse(response, response.url === target && !response.redirected &&
+      globalThis.location?.origin === location.origin, 'Single PDF response origin differs');
+    if (response.status !== 200) {
+      if (nativeContentType(response) === 'application/json') {
+        arm(SINGLE_PDF_TRANSFER_IDLE);
+        const failure = await waitForNative(nativeJson(response, controller.signal), controller.signal);
+        if (SINGLE_PDF_FAILURES.has(failure?.kind)) throw singlePdfFailure(failure, request);
+      }
+      const kind = [413, 429, 507].includes(response.status) ? 'capacity' :
+        response.status >= 500 ? 'internal' : 'request';
+      checkNativeResponse(response, false, 'Single PDF request refused (' + response.status + ')', kind);
+    }
+    checkNativeResponse(response, response.body && nativeContentType(response) === SINGLE_PDF_OUTPUT,
+      'Single PDF streamed response is unavailable');
+    arm(SINGLE_PDF_WORK_IDLE);
+    const result = await readSinglePdf(response, request, controller.signal, onProgress, arm);
+    if (controller.signal.aborted || globalThis.location?.origin !== location.origin) {
+      result.release?.();
+      throw new ServerJobError('cancelled', 'Single PDF owner ended');
+    }
+    return result;
+  } catch (error) {
+    if (signal.aborted) throw new ServerJobError('cancelled', 'Single PDF export cancelled');
+    if (controller.signal.aborted) throw new ServerJobError('timeout', 'Single PDF export stopped advancing', { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+  }
 }

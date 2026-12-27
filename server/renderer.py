@@ -4,10 +4,12 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import math
 import threading
 import unicodedata
-from collections import deque
+from collections import OrderedDict, deque
+from contextlib import ExitStack, closing
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
@@ -41,6 +43,9 @@ from .config import (
     normalize_asset_mode,
     resolve_asset_path,
 )
+
+_LOG = logging.getLogger(__name__)
+
 
 # Text colors per frame (title, passcode / bottom watermark, set code); others use dark text.
 _LIGHT_TEXT = ("#ffffff", "#f0f0f0", "#f0f0f0")
@@ -1872,11 +1877,17 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
     P04 prepare_job_face supplies the retained registered bytes and size-specific
     decoded face. An image-only Job cannot establish the owner association.
     """
+    return _prepare_checked_ordinary_text(
+        job, front, operation=operation, generation=generation, is_current=is_current, frame_opacity=frame_opacity,
+    )
+
+
+def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_current, frame_opacity, pdf=None):
     # pdf_builder imports this renderer. Resolve its actual producer only at
     # the checked entry point, after both modules have been initialized.
     from .pdf_builder import Job, prepare_job_face
 
-    if (type(job) is not Job or type(job.job_id) is not str or not job.job_id
+    if pdf is None and (type(job) is not Job or type(job.job_id) is not str or not job.job_id
             or type(job.attempt) is not int or job.attempt < 0 or operation is None
             or type(generation) is not int or generation < 0 or not callable(is_current)
             or type(front) is not MappingProxyType
@@ -1887,8 +1898,8 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
             or any(type(copy_id) is not str or not copy_id for copy_id in front["copyIds"])
             or len(set(front["copyIds"])) != len(front["copyIds"])):
         raise OrdinaryTextUnavailable("ordinary", "invalid-owner-material")
+    accepted_job_id, accepted_attempt = (job.job_id, job.attempt) if pdf is None else (None, None)
     accepted_copy_ids = front["copyIds"]
-    accepted_job_id, accepted_attempt = job.job_id, job.attempt
     lock = threading.RLock()
     released = False
     layer = None
@@ -1913,6 +1924,8 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
                 and is_current(operation, job, generation, front, accepted_copy_ids) is True)
 
     def assert_current(*, check_snapshot=False):
+        if pdf is not None:
+            return pdf.check_cancelled()
         with lock:
             if (released or job.job_id != accepted_job_id or job.attempt != accepted_attempt
                     or front["copyIds"] is not accepted_copy_ids
@@ -1955,6 +1968,9 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
             if failure is not None:
                 raise failure
 
+    if pdf is not None:
+        pdf.defer_release(release, "ordinary text")
+
     def source_failure(font_id, reason):
         return assets.RequiredAssetUnavailableError(
             "The checked card font could not be used.",
@@ -1965,8 +1981,8 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
     def role_failure(row, reason, **detail):
         return OrdinaryTextUnavailable(row["input"]["role"], reason, role_index=row["ordinal"], **detail)
 
-    try:
-        assert_current()
+    def checked_projection():
+        nonlocal snapshot_json
         snapshot = _checked_native_snapshot(front)
         snapshot_json = json.dumps(snapshot, sort_keys=True, allow_nan=False)
         model = snapshot["model"]
@@ -2000,8 +2016,20 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
             if lease.identity != identity or lease.style_id != "intrinsic" or lease.copy_ids != accepted_copy_ids:
                 raise source_failure(font_id, "invalid")
             assert_current()
+        return model, projection
+
+    try:
+        assert_current()
+        if pdf is None:
+            model, projection = checked_projection()
+        else:
+            snapshot = pdf.snapshot
+            model = snapshot["model"]
+            projection = snapshot["ordinary"]
 
         def face_for(font_id, size):
+            if pdf is not None:
+                return pdf.font_for(font_id, size, source_failure)
             assert_current()
             if font_id not in leases or type(size) is not int or size <= 0:
                 raise source_failure(font_id, "invalid")
@@ -2098,6 +2126,17 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
                     "baselineOffset": baseline_offset, "paintRuns": runs, "gaps": gaps,
                     "positionableCuts": {run["start"] for run in runs[1:]}}
 
+        def fit_receipt(layout, role):
+            row = {
+                "fit": MappingProxyType(dict(layout["fit"], omittedRanges=tuple(
+                    tuple(span) for span in layout["fit"]["omittedRanges"]))),
+                "rowSpans": tuple(MappingProxyType(dict(span)) for span in layout["rowSpans"]),
+                "display": layout["display"],
+            }
+            if pdf is not None:
+                row["role"] = role
+            return MappingProxyType(row)
+
         measured_roles = []
         fits = []
         for row, plan in zip(projection["roles"], projection["plan"]["roles"]):
@@ -2118,8 +2157,11 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
                 except (ValueError, OverflowError) as error:
                     assert_current()
                     raise role_failure(row, "unmeasurable") from error
-                if layout["fit"]["lost"]:
+                if pdf is None and layout["fit"]["lost"]:
                     raise role_failure(row, "fit-approval-required")
+                if pdf is not None and (layout["fit"]["lost"] or layout["fit"]["omitted"]):
+                    fits.append(fit_receipt(layout, row["input"]["role"]))
+                    continue
                 paint_rows = []
                 for measured in layout["rows"][:layout["fit"]["shown"]]:
                     if not measured["runs"]:
@@ -2134,12 +2176,7 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
                                        "scaleX": measured["ratio"],
                                        "gapShifts": [(end, extra) for _, end in gaps] if extra else []})
                 result.update(layout=layout, paintRows=paint_rows)
-                fits.append(MappingProxyType({
-                    "fit": MappingProxyType(dict(layout["fit"], omittedRanges=tuple(
-                        tuple(span) for span in layout["fit"]["omittedRanges"]))),
-                    "rowSpans": tuple(MappingProxyType(dict(span)) for span in layout["rowSpans"]),
-                    "display": layout["display"],
-                }))
+                fits.append(fit_receipt(layout, row["input"]["role"]))
             else:
                 try:
                     metric = measure_span(row, plan["clusters"], g["size"], plan["metricFontIds"])
@@ -2151,6 +2188,10 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
                     raise role_failure(row, "unmeasurable")
                 result.update(measure=metric, trackingCuts=cuts)
             measured_roles.append(result)
+
+        if pdf is not None and any(row["fit"]["lost"] or row["fit"]["omitted"] for row in fits):
+            assert_current()
+            raise PdfFrontFitRequired(front, fits)
 
         placements, header_icon, bottom_row_x = _place_checked_native_roles(measured_roles)
         title_color, passcode_color, set_code_color = _FRAME_STYLES.get(model["frameType"], _DEFAULT_STYLE)
@@ -2214,11 +2255,11 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
             if min(sw, sh, dw, dh) <= 0 or 16 * (sw * sh + dw * dh + card_pixels) > MAX_SOURCE_BYTES:
                 raise role_failure(row, "raster-budget")
             assert_current()
-            with Image.new("RGBA", (sw, sh), (0, 0, 0, 0)) as strip:
+            with closing(Image.new("RGBA", (sw, sh), (0, 0, 0, 0))) as strip:
                 draw = ImageDraw.Draw(strip)
                 for run, offset in positioned:
                     assert_current()
-                    if face_for(run["fontId"], run["size"]) is not run["font"]:
+                    if pdf is None and face_for(run["fontId"], run["size"]) is not run["font"]:
                         raise source_failure(run["fontId"], "invalid")
                     draw.text((offset - left, -top), run["paintText"], font=run["font"], fill=color, anchor="ls",
                               stroke_width=run["strokeRadius"], stroke_fill=color)
@@ -2227,9 +2268,11 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
                 if raw_ink and (raw_ink[0] == 0 or raw_ink[1] == 0
                                 or raw_ink[2] == strip.width or raw_ink[3] == strip.height):
                     raise role_failure(row, "ink-outside-box")
-                with strip.transform((dw, dh), Image.Transform.AFFINE,
-                                     (1 / scale, 0, (dx - x) / scale - left, 0, 1, dy - baseline - top),
-                                     resample=Image.Resampling.BICUBIC) as raster:
+                with closing(strip.transform(
+                    (dw, dh), Image.Transform.AFFINE,
+                    (1 / scale, 0, (dx - x) / scale - left, 0, 1, dy - baseline - top),
+                    resample=Image.Resampling.BICUBIC,
+                )) as raster:
                     ink = raster.getchannel("A").getbbox()
                     if ink is None:
                         if any(any(ch not in _ORDINARY_EFFECT_SPACE for ch in run["paintText"]) for run, _ in positioned):
@@ -2243,13 +2286,14 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
                     if (ink_rect[0] < bounds[0] or ink_rect[1] < bounds[1]
                             or ink_rect[2] > bounds[2] or ink_rect[3] > bounds[3]):
                         raise role_failure(row, "ink-outside-box")
-                    with raster.crop(ink) as actual:
+                    with closing(raster.crop(ink)) as actual:
                         assert_current()
                         if role == "diagonalWatermark":
-                            with Image.new("RGBA", layer.size, (0, 0, 0, 0)) as overlay:
+                            with closing(Image.new("RGBA", layer.size, (0, 0, 0, 0))) as overlay:
                                 overlay.alpha_composite(actual, (ink_rect[0], ink_rect[1]))
-                                with overlay.rotate(-g["angle"], center=(g["x"], g["y"]),
-                                                    resample=Image.Resampling.BICUBIC) as rotated:
+                                with closing(overlay.rotate(
+                                    -g["angle"], center=(g["x"], g["y"]), resample=Image.Resampling.BICUBIC,
+                                )) as rotated:
                                     rotated_ink = rotated.getchannel("A").getbbox()
                                     if (rotated_ink is None or rotated_ink[0] == 0 or rotated_ink[1] == 0
                                             or rotated_ink[2] == CARD_WIDTH or rotated_ink[3] == CARD_HEIGHT):
@@ -2291,7 +2335,7 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
             protect_text()
         # A required face can have no visible ink, for example a blank effect.
         # Verify its actual selected face too before reporting source closure.
-        used_faces = {font_id for font_id, _ in faces}
+        used_faces = {font_id for font_id, _ in (faces if pdf is None else pdf.faces)}
         for entry in projection["sourceEntries"]:
             if entry["assetId"] not in used_faces:
                 geometry = projection["roles"][entry["roleIndices"][0]]["geometry"]
@@ -2314,9 +2358,10 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
                 except (OSError, ValueError) as error:
                     raise OrdinaryTextUnavailable("ordinary", "unmeasurable") from error
                 assert_current(check_snapshot=True)
+                font_ids = leases if pdf is None else (entry["assetId"] for entry in projection["sourceEntries"])
                 source_results = tuple(MappingProxyType({
                     "assetId": font_id, "drawn": "shared", "failures": (),
-                }) for font_id in leases)
+                }) for font_id in font_ids)
 
         def current_source_results():
             with lock:
@@ -2331,6 +2376,10 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
         })
     except BaseException as error:
         failure = OrdinaryTextUnavailable("ordinary", "raster-budget") if isinstance(error, MemoryError) else error
+        if pdf is not None:
+            if failure is not error:
+                raise failure from error
+            raise
         try:
             release()
         except BaseException as cleanup:
@@ -3045,9 +3094,17 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
     validates it against the exact registry; no request path is used here.
     The caller authenticates its same-front private target through transfer.
     """
+    return _prepare_checked_selected_title(
+        job, front, operation=operation, generation=generation, is_current=is_current,
+        pattern_identity=pattern_identity, frame_opacity=frame_opacity, art_mode=art_mode,
+    )
+
+
+def _prepare_checked_selected_title(job, front, *, operation, generation, is_current, pattern_identity,
+                                    frame_opacity, art_mode=None, pdf=None):
     from .pdf_builder import Job, prepare_job_face, prepare_job_title_material
 
-    if (type(job) is not Job or operation is None or type(generation) is not int or generation < 0
+    if pdf is None and (type(job) is not Job or operation is None or type(generation) is not int or generation < 0
             or not callable(is_current) or type(front) is not MappingProxyType
             or set(front) != {"tileId", "editGroupId", "copyIds", "model", "watermark", "editionPlan",
                               "titlePlan", "drawPlan", "ordinary"}
@@ -3056,8 +3113,8 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
             or any(type(copy_id) is not str or not copy_id for copy_id in front["copyIds"])
             or len(set(front["copyIds"])) != len(front["copyIds"])):
         raise OrdinaryTextUnavailable("name", "invalid-owner-material")
+    job_id, attempt = (job.job_id, job.attempt) if pdf is None else (None, None)
     copies = front["copyIds"]
-    job_id, attempt = job.job_id, job.attempt
     lock = threading.RLock()
     released = False
     leases = []
@@ -3075,6 +3132,8 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
                 and at_copies == copies and is_current(operation, job, generation, front, copies) is True)
 
     def assert_current(*, check_snapshot=False):
+        if pdf is not None:
+            return pdf.check_cancelled()
         with lock:
             if (released or job.job_id != job_id or job.attempt != attempt or front["copyIds"] is not copies
                     or not owner_current(operation, job, generation, copies)):
@@ -3130,8 +3189,15 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
             if failure is not None:
                 raise failure
 
+    if pdf is not None:
+        pdf.defer_release(release, "selected title")
+
     def fail(error):
         failure = OrdinaryTextUnavailable("name", "raster-budget") if isinstance(error, MemoryError) else error
+        if pdf is not None:
+            if failure is not error:
+                raise failure from error
+            raise failure
         try:
             release()
         except BaseException as cleanup:
@@ -3166,6 +3232,8 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
         return lease
 
     def face_for(font_id, size):
+        if pdf is not None:
+            return pdf.font_for(font_id, size, source_failure)
         assert_current()
         try:
             face = font_leases[font_id].font_for(size)
@@ -3181,8 +3249,8 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
         assert_current()
         return face
 
-    try:
-        assert_current()
+    def checked_title():
+        nonlocal snapshot_json, pattern_lease, pattern
         snapshot = _checked_native_snapshot(front)
         snapshot_json = json.dumps(snapshot, sort_keys=True, allow_nan=False)
         model = snapshot["model"]
@@ -3198,7 +3266,7 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
         if plan is None:
             if pattern_identity is not None:
                 raise OrdinaryTextUnavailable("name", "invalid-owner-material")
-            return None
+            return snapshot, None
 
         if plan["recipeProvider"]:
             identity = dict(NAME_RECIPE_PROVIDER, version="p05-name-recipes-v1-67afe5010163")
@@ -3260,7 +3328,28 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
             assert_current()
         elif pattern_identity is not None:
             raise OrdinaryTextUnavailable("name", "invalid-owner-material")
+        return snapshot, plan
 
+    try:
+        assert_current()
+        if pdf is None:
+            snapshot, plan = checked_title()
+            if plan is None:
+                return None
+        else:
+            snapshot = pdf.snapshot
+            plan = snapshot["titlePlan"]
+            if plan is None:
+                return None
+            for font_id in plan["fontIds"]:
+                if not any(run["fontId"] == font_id for run in plan["runs"]):
+                    face_for(font_id, TITLE_FACES[font_id]["size"])
+            if plan["patternId"]:
+                pattern = pdf.pack_images.get((plan["patternId"], "shared"))
+                if pattern is None:
+                    raise source_failure(plan["patternId"], "missing")
+
+        model = snapshot["model"]
         recipe = plan["recipe"]
         tracking = 0.93 if plan["primary"] == "font:arial_bold" else 0.985 if plan["primary"] == "font:ocg" else 1
         baseline = 114 - (3 if plan["primary"] == "font:arial_bold" and model["cardCategory"] == "skill" else 0)
@@ -3378,8 +3467,8 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
                                         for token in tokens)
                         if needs_ink and glyph.getbbox() is None:
                             raise OrdinaryTextUnavailable("name", "unmeasurable")
-                        if pattern_lease is not None:
-                            if pattern_lease.pattern_image() is not pattern:
+                        if pattern is not None:
+                            if pattern_lease is not None and pattern_lease.pattern_image() is not pattern:
                                 raise source_failure(plan["patternId"], "invalid")
                             fill = own(canvas.crop((60, 0, 60 + _TITLE_LAYER_WIDTH, _TITLE_LAYER_HEIGHT)))
                             draw_plan = snapshot["drawPlan"]
@@ -3461,10 +3550,15 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
                     assert_current(check_snapshot=True)
                     retire_scratch()
                     assert_current()
-                    identities = (lease.identity for lease in leases)
+                    if pdf is None:
+                        source_ids = [lease.identity.get("fontId", lease.identity.get("id")) for lease in leases]
+                    else:
+                        recipe_id = [plan["recipeProvider"]["id"]] if plan["recipeProvider"] else []
+                        pattern_id = [plan["patternId"]] if plan["patternId"] else []
+                        source_ids = [*recipe_id, *plan["fontIds"], *pattern_id]
                     source_results = tuple(MappingProxyType({
-                        "assetId": identity.get("fontId", identity.get("id")), "drawn": "shared", "failures": (),
-                    }) for identity in identities)
+                        "assetId": asset_id, "drawn": "shared", "failures": (),
+                    }) for asset_id in source_ids)
                 except BaseException as error:
                     fail(error)
                 finally:
@@ -3494,9 +3588,223 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
     ordered copy tuple and material. The returned source receipt is available
     only after transfer to an independently current owner target.
     """
+    return _prepare_checked_front(
+        job, front, material, operation=operation, generation=generation, is_current=is_current,
+    )
+
+
+def pdf_front_art_layers(art):
+    """Return the selected C07 draw inputs for one validated PDF front.
+
+    C07 projects the base as the foreground when it is inherited. A selected
+    replacement occupies that foreground slot. The distinct retained base is
+    for Reset and is never underneath the foreground in the painter.
+    """
+    return tuple(
+        (role, art[role]["attachmentId"])
+        for role in ("background", "foreground") if art[role] is not None
+    )
+
+
+class PdfFrontFitRequired(OrdinaryTextUnavailable):
+    """An admitted PDF front needs a fit choice before it can be painted."""
+
+    def __init__(self, front, fits):
+        super().__init__("ordinary", "fit-approval-required")
+        self.tile_id = front["tileId"]
+        self.copy_ids = front["copyIds"]
+        self.fits = tuple(fits)
+
+
+class PdfFrontSourceUnavailable(OrdinaryTextUnavailable):
+    """One required picture or frame for an admitted PDF front is unavailable."""
+
+    def __init__(self, front, reason, *, asset_id, role, variant=None, failure="missing"):
+        super().__init__(role, reason)
+        self.tile_id = front["tileId"]
+        self.copy_ids = front["copyIds"]
+        self.card_name = front["model"]["name"]
+        self.asset_id = asset_id
+        self.variant = variant
+        self.failure = failure
+
+
+def _release_pdf_local(release, tile_id, part, *, failed):
+    def finish():
+        if release() is False:
+            raise RuntimeError("Native PDF local release did not finish.")
+
+    try:
+        finish()
+    except Exception:
+        # Retry only a failed release in the same worker. Each release has
+        # already retired its successful items before surfacing a failure.
+        _LOG.warning("Retrying local PDF %s release for tile %r", part, tile_id, exc_info=True)
+        try:
+            finish()
+        except Exception:
+            _LOG.exception("Local PDF %s release failed for tile %r", part, tile_id)
+            if not failed:
+                raise
+
+
+class PdfPainterResources:
+    """Request-owned prepared resources for the single-request native painter.
+
+    The request owner supplies the admitted pack images at their verified
+    dimensions and the installed font bytes. Close these resources after all
+    workers finish, then release the admitted inputs. Resized pack images are
+    shared read-only, while decoded font faces never cross worker threads.
+    """
+
+    _MAX_RESIZED_BYTES = 32 * 1024 * 1024
+    _MAX_FACES_PER_WORKER = 96
+
+    def __init__(self, pack_images, font_bytes):
+        self._pack_images = pack_images
+        self._font_bytes = font_bytes
+        self._resized = {}
+        self._resized_bytes = 0
+        self._resize_lock = threading.Lock()
+        self._worker = threading.local()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exception):
+        self.close()
+
+    def close(self):
+        for image in self._resized.values():
+            image.close()
+        self._resized.clear()
+        self._resized_bytes = 0
+        self._worker = threading.local()
+
+    def _resize(self, pack_key, image, size):
+        key = (pack_key, size)
+        with self._resize_lock:
+            cached = self._resized.get(key)
+            if cached is not None:
+                return cached
+            cost = size[0] * size[1] * 4
+            if self._resized_bytes + cost > self._MAX_RESIZED_BYTES:
+                return None
+            resized = image.resize(size, Image.Resampling.LANCZOS)
+            self._resized[key] = resized
+            self._resized_bytes += cost
+            return resized
+
+    def _font_for(self, font_id, size):
+        faces = getattr(self._worker, "faces", None)
+        if faces is None:
+            faces = self._worker.faces = OrderedDict()
+        key = (font_id, size)
+        face = faces.get(key)
+        if face is not None:
+            faces.move_to_end(key)
+            return face
+        with io.BytesIO(self._font_bytes[font_id]) as stream:
+            face = ImageFont.truetype(stream, size=size)
+        faces[key] = face
+        if len(faces) > self._MAX_FACES_PER_WORKER:
+            faces.popitem(last=False)
+        return face
+
+    def paint_front(self, front, art, *, image_variants, originals, check_cancelled, art_layers=None):
+        """Paint one admitted front, returning owned RGBA, exact fits and sources.
+
+        art_layers is the ordered tuple retained by admission from
+        pdf_front_art_layers. The standalone caller may let the painter
+        read it from the same checked C07 art.
+        """
+        check_cancelled()
+        if art_layers is None:
+            art_layers = pdf_front_art_layers(art)
+        pdf = _PdfFrontPaint(self, front, art, art_layers, image_variants, originals, check_cancelled)
+        canvas = None
+        try:
+            with pdf.releases:
+                canvas, fits, sources = _prepare_checked_front(
+                    None, front, None, operation=None, generation=None, is_current=None, pdf=pdf,
+                )
+            check_cancelled()
+            return canvas, fits, sources
+        except BaseException:
+            if canvas is not None:
+                _release_pdf_local(canvas.close, pdf.tile_id, "transferred canvas", failed=True)
+            raise
+        finally:
+            pdf.faces.clear()
+
+
+class _PdfFrontPaint:
+    """Per-card inputs and the exact faces pinned through measurement and ink."""
+
+    def __init__(self, resources, front, art, art_layers, image_variants, originals, check_cancelled):
+        self.resources = resources
+        self.snapshot = _checked_native_snapshot(front)
+        self.tile_id = front["tileId"]
+        self.art = art
+        self.art_layers = art_layers
+        self.image_variants = image_variants
+        self.pack_images = resources._pack_images
+        self.originals = originals
+        self.check_cancelled = check_cancelled
+        self.faces = {}
+        self.releases = ExitStack()
+
+    def defer_release(self, release, part):
+        def retire(exc_type, _error, _traceback):
+            _release_pdf_local(release, self.tile_id, part, failed=exc_type is not None)
+
+        self.releases.push(retire)
+
+    def font_for(self, font_id, size, source_failure):
+        self.check_cancelled()
+        key = (font_id, size)
+        face = self.faces.get(key)
+        if face is None:
+            try:
+                face = self.resources._font_for(font_id, size)
+            except KeyError as error:
+                raise source_failure(font_id, "missing") from error
+            except (OSError, ValueError) as error:
+                raise source_failure(font_id, "decode") from error
+            self.check_cancelled()
+            self.faces[key] = face
+        return face
+
+
+def paint_pdf_front(front, art, *, image_variants, pack_images, originals, font_bytes, check_cancelled):
+    """One-card entry for the admitted single-request PDF painter.
+
+    The request owner has verified and frozen the front, artwork and source
+    choices. image_variants has the composition_sources order and pack_images
+    is keyed by (asset_id, variant), including any selected shared pattern.
+    check_cancelled raises on cancellation. The caller closes the returned
+    canvas after encoding or discard. Use PdfPainterResources for a deck.
+    """
+    with PdfPainterResources(pack_images, font_bytes) as resources:
+        return resources.paint_front(
+            front, art, image_variants=image_variants, originals=originals, check_cancelled=check_cancelled,
+        )
+
+
+def _checked_protected_frame(model, plan, opacity):
+    # Only the independently sealed Link surface and protected sources
+    # can use this separate opacity pass; other held frames still refuse.
+    styled_stats = model["cardCategory"] == "monster" and model["frameStyle"] != "auto" and model["frameType"] != "link"
+    if opacity != 1 and not _protected_frame_ink(model, opacity) and not (plan["border"] and
+            (styled_stats or model["cardCategory"] in ("spell", "trap"))):
+        raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
+    return styled_stats
+
+
+def _prepare_checked_front(job, front, material, *, operation, generation, is_current, pdf=None):
     from .pdf_builder import Job
 
-    if (type(job) is not Job or job.policy != "requested" or job.approved
+    if pdf is None and (type(job) is not Job or job.policy != "requested" or job.approved
             or operation is None or type(generation) is not int or generation < 0
             or not callable(is_current) or type(front) is not MappingProxyType
             or set(front) != {"tileId", "editGroupId", "copyIds", "model", "watermark",
@@ -3515,10 +3823,9 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
             or type(material["assetMode"]) is not str
             or not all(callable(material[key]) for key in ("assert_current", "image_for", "original_for"))):
         raise OrdinaryTextUnavailable("front", "invalid-owner-material")
-
+    job_id, attempt = (job.job_id, job.attempt) if pdf is None else (None, None)
+    bindings = tuple(material.items()) if pdf is None else ()
     copies = front["copyIds"]
-    job_id, attempt = job.job_id, job.attempt
-    bindings = tuple(material.items())
     metadata_keys = ("art", "imageEntries", "originalEntries", "patternIdentity")
     lock = threading.RLock()
     released = False
@@ -3534,6 +3841,8 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
     originals = {}
 
     def assert_owner():
+        if pdf is not None:
+            return pdf.check_cancelled()
         if (released or job.job_id != job_id or job.attempt != attempt
                 or job.policy != "requested" or job.approved or front["copyIds"] is not copies
                 or len(material) != len(bindings)
@@ -3559,6 +3868,8 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
                 raise OrdinaryTextUnavailable("art", "changed-owner-material")
 
     def assert_current(*, check_snapshot=True):
+        if pdf is not None:
+            return pdf.check_cancelled()
         with lock:
             assert_owner()
             if check_snapshot:
@@ -3633,12 +3944,15 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
             raise failure from error
         raise failure
 
+    if pdf is not None:
+        pdf.defer_release(release, "front")
+
     def acquire(prepare):
         assert_current()
         child = prepare()
         if child is None:
             return None
-        if type(child) is MappingProxyType and callable(child.get("release")):
+        if pdf is None and type(child) is MappingProxyType and callable(child.get("release")):
             cleanups.append(child["release"])
         if (type(child) is not MappingProxyType or child.get("job") is not job
                 or child.get("front") is not front or child.get("operation") is not operation
@@ -3664,6 +3978,10 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
                       and value["artworkId"].isdecimal() and value["artworkId"][0] != "0")))
 
     def source_failure(asset_id, variant, reason):
+        if pdf is not None and asset_id.startswith(("frame:", "border:")):
+            return PdfFrontSourceUnavailable(
+                front, "damaged-frame", asset_id=asset_id, role="frame", variant=variant, failure=reason,
+            )
         failure_type = LosslessAssetsUnavailableError if variant == "lossless" else assets.RequiredAssetUnavailableError
         return failure_type(
             "A checked card image could not be used.",
@@ -3671,7 +3989,8 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
               "failures": [{"variant": variant, "reason": reason}]}],
         )
 
-    try:
+    def checked_inputs():
+        nonlocal snapshot_json, metadata_json
         assert_owner()
         snapshot = _checked_native_snapshot(front)
         metadata = {key: _checked_native_snapshot(material[key]) for key in metadata_keys}
@@ -3709,7 +4028,6 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
         if (json.dumps(expected, sort_keys=True, allow_nan=False)
                 != json.dumps({key: snapshot[key] for key in expected}, sort_keys=True, allow_nan=False)):
             raise OrdinaryTextUnavailable("front", "invalid-owner-material")
-        plan = expected["drawPlan"]
         requested = normalize_asset_mode(material["assetMode"])
         image_variants = {}
         for asset_id in composition_sources(model, snapshot["watermark"], values["frameOpacity"]):
@@ -3729,12 +4047,7 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
                     or type(entry["version"]) is not str or not entry["version"] or not digest(entry["sha256"])):
                 raise source_failure(asset_id, image_variants[asset_id], "invalid")
 
-        # Only the independently sealed Link surface and protected sources
-        # can use this separate opacity pass; other held frames still refuse.
-        styled_stats = model["cardCategory"] == "monster" and model["frameStyle"] != "auto" and model["frameType"] != "link"
-        if values["frameOpacity"] != 1 and not _protected_frame_ink(model, values["frameOpacity"]) and not (plan["border"] and
-                (styled_stats or model["cardCategory"] in ("spell", "trap"))):
-            raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
+        styled_stats = _checked_protected_frame(model, expected["drawPlan"], values["frameOpacity"])
         original_ids = {ref["attachmentId"] for ref in (art["base"], art["foreground"], art["background"]) if ref is not None}
         rows = metadata["originalEntries"]
         if (type(rows) is not list or len(rows) != len(original_ids)
@@ -3773,15 +4086,47 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
                 raise OrdinaryTextUnavailable("art", "checked-material-unavailable")
             originals[ident] = image
             assert_owner()
-        assert_current()
+        return snapshot, expected, art, image_variants, styled_stats
 
-        ordinary = acquire(lambda: prepare_checked_ordinary_text(
+    def pdf_inputs():
+        art = pdf.art
+        for asset_id, variant in pdf.image_variants.items():
+            image = pdf.pack_images.get((asset_id, variant))
+            if image is None:
+                raise source_failure(asset_id, variant, "missing")
+            images[(asset_id, variant)] = image
+        for role, attachment_id in pdf.art_layers:
+            if attachment_id in originals:
+                continue
+            image = pdf.originals.get(attachment_id)
+            if image is None:
+                raise PdfFrontSourceUnavailable(front, "missing-picture", asset_id=attachment_id, role=role)
+            originals[attachment_id] = image
+        return pdf.snapshot, pdf.snapshot, art, pdf.image_variants
+
+    # Both entry points use the same protected-surface guard and paint stages.
+    try:
+        assert_owner()
+        if pdf is None:
+            snapshot, expected, art, image_variants, styled_stats = checked_inputs()
+        else:
+            snapshot, expected, art, image_variants = pdf_inputs()
+            opacity = art["values"]["frameOpacity"]
+            if (snapshot["model"]["frameType"] == "link" and opacity != 1
+                    and not expected["drawPlan"].get("linkProtection")):
+                raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
+            styled_stats = _checked_protected_frame(snapshot["model"], expected["drawPlan"], opacity)
+        model, title_plan = snapshot["model"], expected["titlePlan"]
+        values, plan = art["values"], expected["drawPlan"]
+
+        assert_current()
+        ordinary = acquire(lambda: _prepare_checked_ordinary_text(
             job, front, operation=operation, generation=generation, is_current=child_current,
-            frame_opacity=values["frameOpacity"]))
-        title = acquire(lambda: prepare_checked_selected_title(
+            frame_opacity=values["frameOpacity"], pdf=pdf))
+        title = acquire(lambda: _prepare_checked_selected_title(
             job, front, operation=operation, generation=generation, is_current=child_current,
-            pattern_identity=material["patternIdentity"], frame_opacity=values["frameOpacity"],
-            art_mode=art["mode"]))
+            pattern_identity=material["patternIdentity"] if pdf is None else None,
+            frame_opacity=values["frameOpacity"], art_mode=art["mode"], pdf=pdf))
         if ordinary is None or (title is None) != (title_plan is None):
             raise OrdinaryTextUnavailable("front", "invalid-owner-material")
         fits = ordinary["fits"]
@@ -3797,12 +4142,11 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
                 pendulum_geometry(model["pendulumSize"])["art"] if model["isPendulum"] else (92, 214, 629, 622))
         x, y, w, h = dest
         ImageDraw.Draw(stage).rectangle((x, y, x + w - 1, y + h - 1), fill="#121212")
-        for role in ("background", "foreground"):
-            ref = art[role]
-            if ref is not None:
-                assert_current()
-                draw_layer(stage, originals[ref["attachmentId"]], dest, values[role], anchor_for(model, art["mode"]))
-                assert_current()
+        art_layers = pdf_front_art_layers(art) if pdf is None else pdf.art_layers
+        for role, attachment_id in art_layers:
+            assert_current()
+            draw_layer(stage, originals[attachment_id], dest, values[role], anchor_for(model, art["mode"]))
+            assert_current()
 
         results = {}
         def source(asset_id):
@@ -3815,7 +4159,7 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
                 "assetId": asset_id, "drawn": image_variants[asset_id], "failures": (),
             })
 
-        def draw_image(image, rect, opacity=1, *, target_image=None):
+        def draw_image(image, rect, opacity=1, *, target_image=None, pack_key=None):
             assert_owner()
             destination = stage if target_image is None else target_image
             x, y, width, height = rect
@@ -3827,8 +4171,13 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
             if min(width, height) <= 0 or x < 0 or y < 0 or x + width > destination.width or y + height > destination.height:
                 raise OrdinaryTextUnavailable("front", "ink-outside-box")
             resized = image
+            owns_resized = False
             if image.size != (width, height):
-                resized = own(image.resize((width, height), Image.Resampling.LANCZOS))
+                size = (width, height)
+                resized = pdf.resources._resize(pack_key, image, size) if pack_key is not None else None
+                if resized is None:
+                    resized = own(image.resize(size, Image.Resampling.LANCZOS))
+                    owns_resized = True
             if opacity == 1:
                 destination.alpha_composite(resized, (x, y))
             else:
@@ -3839,12 +4188,13 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
                 destination.alpha_composite(faded, (x, y))
                 for temporary in (scaled_alpha, alpha, faded):
                     close_image(temporary)
-            if resized is not image:
+            if owns_resized:
                 close_image(resized)
             assert_owner()
 
         def draw_source(asset_id, rect, opacity=1):
-            draw_image(source(asset_id), rect, opacity)
+            pack_key = (asset_id, image_variants[asset_id]) if pdf is not None else None
+            draw_image(source(asset_id), rect, opacity, pack_key=pack_key)
             complete(asset_id)
 
         protection = plan.get("linkProtection")
@@ -3966,6 +4316,11 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
         completed_results = tuple(results[asset_id] for asset_id in expected_variants)
         assert_current()
 
+        if pdf is not None:
+            result = stage, fits, completed_results
+            scratch.remove(stage)
+            return result
+
         def paint_to(canvas, copy_ids, is_target_current):
             nonlocal target, source_results
             with lock:
@@ -3996,4 +4351,8 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
             "paint_to": paint_to, "release": release, "source_results": current_source_results,
         })
     except BaseException as error:
+        if pdf is not None:
+            if isinstance(error, MemoryError):
+                raise OrdinaryTextUnavailable("front", "raster-budget") from error
+            raise
         fail(error)

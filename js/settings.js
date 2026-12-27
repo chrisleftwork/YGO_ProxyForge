@@ -9,6 +9,13 @@ import {
 } from './history_controls.js';
 
 const STORAGE_KEY = 'gprx_settings';
+export const PDF_IMAGE_FORMAT_CONTROL = 'pdf-image-format';
+export const DEFAULT_PDF_IMAGE_FORMAT = 'jpeg';
+
+export function normalizePdfImageFormat(value = DEFAULT_PDF_IMAGE_FORMAT) {
+  if (value !== 'jpeg' && value !== 'lossless') throw new TypeError('Invalid PDF image format');
+  return value;
+}
 // The Lo-Fi / Hi-Fi switch (on = Hi-Fi). Its checked state is the current selection whether or not
 // it is shown and whatever any pack check says: only a saved true starts in Hi-Fi (C04 v1)
 const ASSET_SWITCH = 'asset-mode-switch';
@@ -41,6 +48,7 @@ const CONTROLS = [
   'passcode-custom',
   'back-mode',
   'pdf-format',
+  PDF_IMAGE_FORMAT_CONTROL,
   'pdf-scale',
   'pdf-bleed',
   'pdf-gap',

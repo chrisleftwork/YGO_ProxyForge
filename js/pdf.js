@@ -1,5 +1,6 @@
 /**
- * PDF Exporter powered by jsPDF (window.jspdf.jsPDF, loaded from js/vendor/jspdf.umd.min.js)
+ * Browser PDF layout and checked image preparation. App exports use binary
+ * image streams; callers without a format keep the jsPDF adapter behavior.
  * - Paper sizes from A5 to A2, plus Letter, Legal and Tabloid
  * - Centered grid of 59x86 mm cards (scaled by user %), as many as fit on the sheet
  * - Configurable gap in mm and corner crop marks
@@ -24,10 +25,13 @@ import {
   sourcePath,
   variantFor,
 } from './assets.js';
+import { pdfPictureOwners } from './art_placement.js';
 import { CARD_WIDTH, CARD_HEIGHT, prepareCard } from './renderer.js';
 import * as checkedRenderer from './renderer.js';
 import { compositionDrawPlan, nameRecipeProviderMatches } from './model.js';
 import { checkedMixedMatches, checkedQualityIssues, checkedQualityVariants } from './pdf_job.js';
+import { createRasterPdf, encodePdfRaster } from './pdf_raster.js';
+import { normalizePdfImageFormat } from './settings.js';
 
 /**
  * The sources a card front draws, with the part each is (C05 draw plan, the renderer's own): in
@@ -139,11 +143,11 @@ function watchPdfCanvas(canvas) {
 }
 
 /**
- * Converts a card canvas or image into a Data URL, optionally drawing a cut border borderPx wide
+ * Encodes a card canvas or image, optionally drawing a cut border borderPx wide
  * just inside its edge, then extending outer borders by bleedPx. The caller can retain the
  * currentness check of its completed front through the final encoding.
  */
-function sourceToDataUrl(
+async function encodeCardRaster(
   source,
   {
     width = CARD_WIDTH,
@@ -154,6 +158,8 @@ function sourceToDataUrl(
     quality,
     fillBg = false,
     assertSourceCurrent,
+    imageFormat,
+    signal,
   } = {}
 ) {
   const watches = [];
@@ -166,8 +172,13 @@ function sourceToDataUrl(
     assertSourceCurrent?.();
     for (const owner of watches) owner.assertCurrent();
   };
-  const encode = (canvas) => {
+  const encode = async (canvas) => {
     assertCurrent();
+    if (imageFormat !== undefined) {
+      const raster = await encodePdfRaster(canvas, imageFormat, signal);
+      assertCurrent();
+      return raster;
+    }
     const dataUrl = canvas.toDataURL(mimeType, quality);
     assertCurrent();
     const prefix = `data:${mimeType};base64,`;
@@ -200,7 +211,7 @@ function sourceToDataUrl(
     }
 
     if (bleedPx <= 0) {
-      return encode(srcCanvas);
+      return await encode(srcCanvas);
     }
 
     const outCanvas = document.createElement('canvas');
@@ -245,7 +256,7 @@ function sourceToDataUrl(
     // Card face centered
     ctx.drawImage(srcCanvas, bleedPx, bleedPx, width, height);
 
-    return encode(outCanvas);
+    return await encode(outCanvas);
   } finally {
     for (const owner of watches) owner.release();
   }
@@ -474,6 +485,7 @@ function assertQualityMaterial(material, checkedInput, projection, requirements,
       JSON.stringify(material.art.plan) !== JSON.stringify(projection.art.plan) ||
       JSON.stringify(material.art.record) !== JSON.stringify(projection.art.record) ||
       !sameCopies(material.art.originalIds, projection.art.originalIds) ||
+      material.art.pdfPicturesOnly !== projection.art.pdfPicturesOnly ||
       material.art.backMode !== projection.art.backMode || material.art.backAttachmentId !== projection.art.backAttachmentId) {
     throw new TypeError('Checked quality material is outside its accepted projection');
   }
@@ -585,14 +597,8 @@ async function assessCheckedQuality(material, signal, assertCurrent, onFailure) 
     if (reason !== null && row.variant === 'lossless') onFailure(row, reason);
     checks.push(Object.freeze({ assetId: row.assetId, copyIds: row.copyIds, variant: row.variant, reason }));
   }
-  const originals = new Set();
-  for (const tile of material.art.plan.tiles) {
-    for (const ref of [tile.background, tile.foreground]) {
-      if (ref !== null) originals.add(ref.attachmentId);
-    }
-  }
-  if (material.art.backMode === 'custom') originals.add(material.art.backAttachmentId);
-  for (const id of originals) {
+  const backAttachmentId = material.art.backMode === 'custom' ? material.art.backAttachmentId : null;
+  for (const id of pdfPictureOwners(material.art.plan, backAttachmentId).keys()) {
     assertCurrent();
     const image = await prepareCheckedOriginalImage(material, id, signal);
     let primaryError;
@@ -738,16 +744,16 @@ function disposeCheckedWork(disposers, primary, message) {
 const abortError = () => Object.assign(new Error('PDF attempt abandoned'), { name: 'AbortError' });
 
 /**
- * Lays out the fronts (one data URL per item, repeated qty times in order) and the back on jsPDF
- * pages, as exportDeckToPdf does, and returns the PDF as a Blob. Nothing is downloaded here.
+ * Lays out an encoded front per tile, ordered copies and the shared back.
+ * The adapter returns the complete PDF as a Blob.
  */
-async function assemblePdf(JsPDF, fronts, backDataUrl, options, onProgress, signal) {
+async function assemblePdf(JsPDF, writer, fronts, backRaster, options, onProgress, signal) {
   const { paper, gapMm, cols, rows, cardW, cardH, startX, startY } = computeLayout(options);
   const cardsPerPage = cols * rows;
   const bleedMm = options.bleed ? BLEED_MM : 0;
   const markLen = bleedMm > 0 ? 3 : 2.5;
-  const flatSlots = fronts.flatMap(({ dataUrl, qty }) => Array(Math.max(1, qty)).fill(dataUrl));
-  const doc = new JsPDF({ orientation: 'portrait', unit: 'mm', format: [paper.width, paper.height], compress: true });
+  const flatSlots = fronts.flatMap(({ raster, qty }) => Array(Math.max(1, qty)).fill(raster));
+  const doc = writer ?? new JsPDF({ orientation: 'portrait', unit: 'mm', format: [paper.width, paper.height], compress: true });
   const totalFrontPages = Math.ceil(flatSlots.length / cardsPerPage);
   for (let pageIdx = 0; pageIdx < totalFrontPages; pageIdx++) {
     // Large decks span many sheets. Let pending cancellation/input run between batches.
@@ -760,27 +766,30 @@ async function assemblePdf(JsPDF, fronts, backDataUrl, options, onProgress, sign
       for (const [x, y, w, h] of registrationMarkRects(paper.width, paper.height)) doc.rect(x, y, w, h, 'F');
     }
     const slice = flatSlots.slice(pageIdx * cardsPerPage, (pageIdx + 1) * cardsPerPage);
-    slice.forEach((dataUrl, slotIdx) => {
+    slice.forEach((raster, slotIdx) => {
       const x = startX + (slotIdx % cols) * (cardW + gapMm);
       const y = startY + Math.floor(slotIdx / cols) * (cardH + gapMm);
-      doc.addImage(dataUrl, 'PNG', x - bleedMm, y - bleedMm, cardW + 2 * bleedMm, cardH + 2 * bleedMm);
+      doc.addImage(raster, 'PNG', x - bleedMm, y - bleedMm, cardW + 2 * bleedMm, cardH + 2 * bleedMm);
       if (options.cropMarks) drawCropMarks(doc, x, y, cardW, cardH, markLen);
     });
-    if (backDataUrl) {
+    if (backRaster) {
       doc.addPage();
       slice.forEach((_, slotIdx) => {
         const x = startX + (cols - 1 - (slotIdx % cols)) * (cardW + gapMm);
         const y = startY + Math.floor(slotIdx / cols) * (cardH + gapMm);
-        doc.addImage(backDataUrl, 'JPEG', x - bleedMm, y - bleedMm, cardW + 2 * bleedMm, cardH + 2 * bleedMm);
+        doc.addImage(backRaster, 'JPEG', x - bleedMm, y - bleedMm, cardW + 2 * bleedMm, cardH + 2 * bleedMm);
         if (options.cropMarks) drawCropMarks(doc, x, y, cardW, cardH, markLen);
       });
     }
   }
   if (signal.aborted) throw abortError();
-  const blob = doc.output('blob');
+  const output = writer ? await doc.output() : { blob: doc.output('blob') };
   if (totalFrontPages > 16) await new Promise((resolve) => setTimeout(resolve, 0));
-  if (signal.aborted) throw abortError();
-  return blob;
+  if (signal.aborted) {
+    output.release?.();
+    throw abortError();
+  }
+  return output;
 }
 
 /**
@@ -795,6 +804,10 @@ async function assemblePdf(JsPDF, fronts, backDataUrl, options, onProgress, sign
  */
 export function createBrowserPdfAdapter(job) {
   const assetMode = normalizeAssetMode(job.options.assetMode);
+  // App exports supply a persisted format. Existing adapter callers that
+  // omit it keep their encoded-front/back convention.
+  const imageFormat = job.options.imageFormat === undefined ? undefined : normalizePdfImageFormat(job.options.imageFormat);
+  const printOptions = Object.freeze({ ...job.options, imageFormat });
   if (job.checkedOutputVersion !== undefined && job.checkedOutputVersion !== 2) {
     throw new TypeError('Unknown checked PDF output version');
   }
@@ -843,14 +856,19 @@ export function createBrowserPdfAdapter(job) {
       throw new TypeError('Checked PDF front composition unavailable');
     }
     const JsPDF = window.jspdf?.jsPDF;
-    if (!JsPDF) throw new Error('jsPDF library not loaded.');
+    if (imageFormat === undefined && !JsPDF) throw new Error('jsPDF library not loaded.');
     if (attempt > 0) retryAssetSources(requirements.map(({ assetId }) => assetId));
     let material;
     let qualityMaterial;
     let qualityChecks;
+    let writer;
+    let output;
     let handedOff = false;
     let attemptError;
-    const release = () => checkedInput.release();
+    const release = () => {
+      try { checkedInput.release(); }
+      finally { output?.release?.(); }
+    };
     const assertCurrent = () => {
       if (signal.aborted) throw abortError();
       checkedInput.assertCurrent();
@@ -910,6 +928,7 @@ export function createBrowserPdfAdapter(job) {
       if (material.jobId !== jobId || material.attempt !== attempt || material.policy !== policy ||
           material.snapshotId !== checkedInput.snapshotId || material.fronts !== projection.fronts ||
           material.runs !== projection.runs || material.requirements !== projection.requirements ||
+          material.art.pdfPicturesOnly !== projection.art.pdfPicturesOnly ||
           material.art.backMode !== job.options.backMode || material.art.backAttachmentId !== projection.art.backAttachmentId) {
         throw new TypeError('Checked PDF material is outside its accepted projection');
       }
@@ -923,8 +942,9 @@ export function createBrowserPdfAdapter(job) {
           throw new TypeError('Checked PDF selected material differs from its assessed bytes');
         }
       }
-      const options = job.options;
-      const scaleW = computeLayout(options).cardW;
+      const options = printOptions;
+      const { cardW: scaleW, paper } = computeLayout(options);
+      if (imageFormat !== undefined) writer = await createRasterPdf(paper, signal);
       const bleedPx = options.bleed ? Math.round((BLEED_MM / scaleW) * CARD_WIDTH) : 0;
       const borderPx = Math.round(((options.cutBorder || 0) / scaleW) * CARD_WIDTH);
       const encoded = new Map();
@@ -970,7 +990,9 @@ export function createBrowserPdfAdapter(job) {
             drawnSources.set(result.assetId, result.drawn);
           }
           if (expectedSources.size !== 0) throw new TypeError('Checked PDF front source results are incomplete');
-          encoded.set(front.tileId, sourceToDataUrl(canvas, { bleedPx, borderPx, mimeType: 'image/png', assertSourceCurrent }));
+          const raster = await encodeCardRaster(canvas, { bleedPx, borderPx, imageFormat, signal, assertSourceCurrent });
+          encoded.set(front.tileId, writer ? await writer.storeImage(raster) : raster);
+          assertSourceCurrent();
         } catch (error) {
           primaryError = error;
           throw error;
@@ -980,7 +1002,7 @@ export function createBrowserPdfAdapter(job) {
           disposeCheckedWork(disposers, primaryError, 'Checked PDF front cleanup failed');
         }
       }
-      let backDataUrl = null;
+      let backRaster = null;
       const backId = backSource(options.backMode);
       if (backId || options.backMode === 'custom') {
         const back = backId
@@ -994,8 +1016,10 @@ export function createBrowserPdfAdapter(job) {
                 !material.entries.includes(back.identity)) throw new TypeError('Checked PDF back source mismatch');
             drawnSources.set(backId, back.variant);
           }
-          backDataUrl = sourceToDataUrl(back.image, { bleedPx, borderPx, mimeType: 'image/jpeg', quality: 0.95,
-            fillBg: true, assertSourceCurrent() { assertCurrent(); back.assertCurrent(); } });
+          backRaster = await encodeCardRaster(back.image, { bleedPx, borderPx, imageFormat, signal,
+            mimeType: 'image/jpeg', quality: 0.95, fillBg: true,
+            assertSourceCurrent() { assertCurrent(); back.assertCurrent(); } });
+          if (writer) backRaster = await writer.storeImage(backRaster);
         } catch (error) {
           backError = error;
           throw error;
@@ -1004,10 +1028,10 @@ export function createBrowserPdfAdapter(job) {
         }
       }
       assertCurrent();
-      const fronts = projection.runs.map((run) => ({ qty: run.copyIds.length, dataUrl: encoded.get(run.tileId) }));
-      const blob = await assemblePdf(JsPDF, fronts, backDataUrl, options, job.onProgress, signal);
+      const fronts = projection.runs.map((run) => ({ qty: run.copyIds.length, raster: encoded.get(run.tileId) }));
+      output = await assemblePdf(JsPDF, writer, fronts, backRaster, options, job.onProgress, signal);
       assertCurrent();
-      if (!(blob?.size > 0)) throw new Error('Empty checked PDF');
+      if (!(output.blob?.size > 0)) throw new Error('Empty checked PDF');
       if (drawnSources.size !== requirements.length) throw new TypeError('Incomplete checked PDF drawn sources');
       const sourceResults = Object.freeze(requirements.map(({ assetId, copyIds }) => {
         const drawn = drawnSources.get(assetId);
@@ -1016,12 +1040,15 @@ export function createBrowserPdfAdapter(job) {
       }));
       const checked = candidate(sourceResults);
       handedOff = true;
-      return { kind: 'pdf', blob, checked };
+      return { kind: 'pdf', blob: output.blob, retainBlob: output.retainBlob, checked };
     } catch (error) {
       attemptError = error;
       throw error;
     } finally {
-      if (!handedOff) disposeCheckedWork([release], attemptError, 'Checked PDF attempt cleanup failed');
+      if (!handedOff) {
+        await writer?.discard().catch((error) => console.warn('[PDF] Staging cleanup failed:', error));
+        disposeCheckedWork([release], attemptError, 'Checked PDF attempt cleanup failed');
+      }
     }
   }
 
@@ -1089,51 +1116,57 @@ export function createBrowserPdfAdapter(job) {
 
   async function render(policy, approved, signal, { items, customBack }) {
     const JsPDF = window.jspdf?.jsPDF;
-    if (!JsPDF) throw new Error('jsPDF library not loaded.');
-    const options = job.options;
-    const scaleW = computeLayout(options).cardW;
-    const bleedPx = options.bleed ? Math.round((BLEED_MM / scaleW) * CARD_WIDTH) : 0;
-    const borderPx = Math.round(((options.cutBorder || 0) / scaleW) * CARD_WIDTH);
-    const fronts = [];
-    const canvas = document.createElement('canvas');
-    const target = watchPdfCanvas(canvas);
+    if (imageFormat === undefined && !JsPDF) throw new Error('jsPDF library not loaded.');
+    const options = printOptions;
+    const { cardW: scaleW, paper } = computeLayout(options);
+    const writer = imageFormat === undefined ? null : await createRasterPdf(paper, signal);
     try {
-      for (const [index, item] of items.entries()) {
-        if (index > 0 && index % 16 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-        if (signal.aborted) throw abortError();
-        target.assertCurrent();
-        // The very sources checked for this attempt (kept by URL and generation); a source that
-        // fails now rejects, and the whole candidate is dropped
-        const draw = await prepareCard(item.model, options.watermark, assetMode, { policy, approved });
-        if (signal.aborted) throw abortError();
-        target.assertCurrent();
-        const receipt = draw(canvas);
-        const assertSourceCurrent = () => {
+      const bleedPx = options.bleed ? Math.round((BLEED_MM / scaleW) * CARD_WIDTH) : 0;
+      const borderPx = Math.round(((options.cutBorder || 0) / scaleW) * CARD_WIDTH);
+      const fronts = [];
+      const canvas = document.createElement('canvas');
+      const target = watchPdfCanvas(canvas);
+      try {
+        for (const [index, item] of items.entries()) {
+          if (index > 0 && index % 16 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
           if (signal.aborted) throw abortError();
           target.assertCurrent();
-          if (receipt?.canvas !== canvas || receipt.model !== item.model || !receipt.isCurrent() ||
-              canvas.width !== CARD_WIDTH || canvas.height !== CARD_HEIGHT) {
-            throw new Error('PDF front changed before encoding');
-          }
-        };
-        const dataUrl = sourceToDataUrl(canvas, { bleedPx, borderPx, mimeType: 'image/png', assertSourceCurrent });
-        fronts.push({ qty: item.qty, dataUrl });
+          // The very sources checked for this attempt (kept by URL and generation); a source that
+          // fails now rejects, and the whole candidate is dropped
+          const draw = await prepareCard(item.model, options.watermark, assetMode, { policy, approved });
+          if (signal.aborted) throw abortError();
+          target.assertCurrent();
+          const receipt = draw(canvas);
+          const assertSourceCurrent = () => {
+            if (signal.aborted) throw abortError();
+            target.assertCurrent();
+            if (receipt?.canvas !== canvas || receipt.model !== item.model || !receipt.isCurrent() ||
+                canvas.width !== CARD_WIDTH || canvas.height !== CARD_HEIGHT) {
+              throw new Error('PDF front changed before encoding');
+            }
+          };
+          const raster = await encodeCardRaster(canvas, { bleedPx, borderPx, imageFormat, signal, assertSourceCurrent });
+          fronts.push({ qty: item.qty, raster: writer ? await writer.storeImage(raster) : raster });
+        }
+      } finally {
+        target.release();
       }
+      let backRaster = null;
+      const backId = backSource(options.backMode);
+      const backOpts = { bleedPx, borderPx, imageFormat, signal, mimeType: 'image/jpeg', quality: 0.95, fillBg: true };
+      if (backId) {
+        const { image } = await resolveSource(backId, assetMode, policy, approved);
+        if (!image) throw Object.assign(new Error('Back changed during the attempt'), { name: 'PlanChanged' });
+        backRaster = await encodeCardRaster(image, backOpts);
+      } else if (options.backMode === 'custom') {
+        backRaster = await encodeCardRaster(customBack, backOpts);
+      }
+      if (signal.aborted) throw abortError();
+      if (writer && backRaster) backRaster = await writer.storeImage(backRaster);
+      return await assemblePdf(JsPDF, writer, fronts, backRaster, options, job.onProgress, signal);
     } finally {
-      target.release();
+      await writer?.discard().catch((error) => console.warn('[PDF] Staging cleanup failed:', error));
     }
-    let backDataUrl = null;
-    const backId = backSource(options.backMode);
-    const backOpts = { bleedPx, borderPx, mimeType: 'image/jpeg', quality: 0.95, fillBg: true };
-    if (backId) {
-      const { image } = await resolveSource(backId, assetMode, policy, approved);
-      if (!image) throw Object.assign(new Error('Back changed during the attempt'), { name: 'PlanChanged' });
-      backDataUrl = sourceToDataUrl(image, backOpts);
-    } else if (options.backMode === 'custom') {
-      backDataUrl = sourceToDataUrl(customBack, backOpts);
-    }
-    if (signal.aborted) throw abortError();
-    return assemblePdf(JsPDF, fronts, backDataUrl, options, job.onProgress, signal);
   }
 
   return {
@@ -1162,9 +1195,12 @@ export function createBrowserPdfAdapter(job) {
           if (issues.length > 0) return { kind: 'issues', issues };
         }
         try {
-          const blob = await render(policy, approved, signal, content);
-          if (!(blob?.size > 0)) throw new Error('Empty PDF');
-          return { kind: 'pdf', blob };
+          const { blob, retainBlob, release } = await render(policy, approved, signal, content);
+          if (!(blob?.size > 0)) {
+            release?.();
+            throw new Error('Empty PDF');
+          }
+          return { kind: 'pdf', blob, ...(release ? { retainBlob, release } : {}) };
         } catch (err) {
           if (err?.name === 'AbortError') throw err;
           if (err?.name === 'AssetSourceError' || err?.name === 'LosslessAssetError' || err?.name === 'PlanChanged') {

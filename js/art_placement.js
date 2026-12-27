@@ -516,6 +516,24 @@ function artTilePlan(tile, row, groupImages) {
   });
 }
 
+/** Effective C07 paint layers in painting order. An inherited base is the
+ * foreground. Selected layers participate through clipping and opacity. */
+export function pdfFrontArtLayers(tile) {
+  return [tile.background, tile.foreground].filter((ref) => ref !== null);
+}
+
+/** Distinct PDF originals in first-use order. A back-only original has no tile owner. */
+export function pdfPictureOwners(plan, backAttachmentId = null) {
+  const owners = new Map();
+  for (const tile of plan.tiles) {
+    for (const { attachmentId } of pdfFrontArtLayers(tile)) {
+      if (!owners.has(attachmentId)) owners.set(attachmentId, tile);
+    }
+  }
+  if (backAttachmentId !== null && !owners.has(backAttachmentId)) owners.set(backAttachmentId, null);
+  return owners;
+}
+
 export function hasUploadedForeground(group) {
   return group?.foreground?.origin === 'upload' && typeof group.foreground.attachmentId === 'string' &&
     /^sha256:[0-9a-f]{64}$/.test(group.foreground.attachmentId);

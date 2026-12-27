@@ -36,6 +36,7 @@ import {
   drawingImageBase,
   fitZoom,
   imagesRecordOf,
+  pdfPictureOwners,
   isConvertedCatalogBase,
   isIdentity,
   isOpacity,
@@ -389,14 +390,27 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
      * returns independent byte copies. The caller owns the other records and the
      * actual committed operation/selection generation for the entire Save.
      */
-    captureCheckedProject(owners, { acceptsBlank } = {}) {
+    captureCheckedProject(owners, { acceptsBlank, pdfDeck = null } = {}) {
       const { record, ids } = checkedRecord(owners);
       for (const { tileId, base } of record.byTile) {
         if (base === null && (typeof acceptsBlank !== 'function' || acceptsBlank(tileId) !== true)) {
           throw new ArtStateError('invalid', { tileId, reason: 'blank-source-unverified' });
         }
       }
-      return { record, originals: store.originals(ids) };
+      if (pdfDeck === null) return { record, originals: store.originals(ids) };
+      const plan = liveArtPlan(pdfDeck, record);
+      const originals = new Map();
+      const rows = [];
+      for (const [id, { tileId, editGroupId }] of pdfPictureOwners(plan)) {
+        if (!store.has(id)) {
+          throw new ArtStateError('unavailable', {
+            reason: 'pdf-picture-unavailable', tileId, editGroupId, attachmentId: id,
+          });
+        }
+        rows.push(store.row(id));
+        originals.set(id, store.bytes(id));
+      }
+      return { record, originals, rows: Object.freeze(rows), plan };
     },
 
     /** Assert this document still matches the same checked logical C07 input. */
@@ -938,9 +952,11 @@ export async function prepareLiveDocumentArt(doc, {
         convertedPlacement,
       });
     },
-    capture() {
+    capture({ forPdf = false } = {}) {
       requireState('published');
-      const result = art.captureCheckedProject(plan, { acceptsBlank: (tileId) => blanks.has(tileId) });
+      const result = art.captureCheckedProject(plan, {
+        acceptsBlank: (tileId) => blanks.has(tileId), pdfDeck: forPdf ? doc : null,
+      });
       requireState('published');
       // The host checks the current project capture and adds its instance and
       // composite revision. The C01 doc revision is not that project revision.
