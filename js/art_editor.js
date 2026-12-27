@@ -1605,16 +1605,31 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   function onValueInput(event) {
     const input = event.target;
     const name = input.dataset.artValue;
-    if (!name || input.type !== 'range') return;
+    if (!name) return;
+    if (input.type === 'number') {
+      session.restoredNumbers.delete(name);
+      return;
+    }
+    if (input.type !== 'range') return;
     const raw = Number(input.value);
     applyValue(name, name === 'zoom' ? 10 ** raw : raw);
+  }
+
+  function restoreEmptyNumber(input) {
+    const name = input.dataset.artValue;
+    if (!name || input.type !== 'number' || Number.isFinite(input.valueAsNumber)) return false;
+    input.value = fmt(currentPct(name));
+    // A later change event must preserve the draft's full precision.
+    session.restoredNumbers.add(name);
+    return true;
   }
 
   function onValueChange(event) {
     const input = event.target;
     const name = input.dataset.artValue;
-    // The native number value keeps blank or incomplete entries uncommitted.
-    if (name && input.type === 'number') applyValue(name, input.valueAsNumber);
+    if (!name || input.type !== 'number') return;
+    if (restoreEmptyNumber(input) || session.restoredNumbers.has(name)) return;
+    applyValue(name, input.valueAsNumber);
   }
 
   // ----- Gestures (pointer and touch; the value controls are their keyboard equivalents)
@@ -1775,6 +1790,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     });
     container.addEventListener('keydown', (event) => editable() && onValueKey(event));
     container.addEventListener('input', (event) => editable() && onValueInput(event));
+    container.addEventListener('focusout', (event) => editable() && restoreEmptyNumber(event.target));
     container.addEventListener('change', (event) => {
       if (!editable()) return;
       const input = event.target;
@@ -2031,6 +2047,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         intake,
         view: activeStore.holder(`editor:${intake.opening.generation}`),
         gesture: null,
+        restoredNumbers: new Set(),
         revision: 0,
         pending: 0,
         failure: null,
