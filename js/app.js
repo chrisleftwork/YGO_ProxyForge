@@ -10010,6 +10010,12 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
     const install = () => {
       if (installed || discarded || rollbackFailure) throw new ProjectError('changed');
       assertCurrent();
+      // Closing Replace can restore focus to the card whose editor was just closed.
+      // Move focus before publication so blur handlers run on the still-current root.
+      if (oldRoot.grid.contains(document.activeElement)) {
+        document.getElementById('project-open-btn')?.focus({ preventScroll: true });
+        assertCurrent();
+      }
       shell.assertPublishable();
       try {
         viewHandle.seal();
