@@ -6011,10 +6011,18 @@ function retireImageReceipts(publication) {
     const receipt = entry.checkedFrontReceipt;
     if (receipt?.imageOperation !== publication.operation) continue;
     const paint = restoredConvertedPaints.get(base.converted);
-    // A renewed publication can use the same entry while its checked
-    // fronts are pending. The old output receipt is bound to the old
-    // operation, but its still-current paint can vouch for the JPEG.
-    if (nextEntries.has(entry) && paint?.isCurrent === receipt.isTargetCurrent &&
+    // A sibling redraw can retire the publication before its replacement
+    // exists. Keep the watch for a still-current restored paint so that
+    // preparing the next publication can check that tile's own JPEG.
+    const liveTile = paint && !imagePublication && publication.frame.doc.instance === deckDoc.instance
+      ? tilesById.get(receipt.front.tileId) : null;
+    const keepRestoredPaint = liveTile && compositionRows.get(liveTile) === entry &&
+      entry.imageSource?.base === base && liveTile.editKey === receipt.front.editGroupId &&
+      sameSourceValue(liveTile.copyIds, receipt.front.copyIds) && liveTile.model === receipt.model &&
+      liveTile.canvas === receipt.canvas && receipt.canvas.isConnected &&
+      liveTile.painted === receipt.key && liveTile.paintedMode === receipt.assetMode &&
+      receipt.assetMode === state.assetMode && receipt.key === paintKey(liveTile.model, state.watermark, state.assetMode);
+    if ((nextEntries.has(entry) || keepRestoredPaint) && paint?.isCurrent === receipt.isTargetCurrent &&
         acceptedConvertedBaseOf(base)) continue;
     retireCheckedFrontReceipt(entry);
   }
