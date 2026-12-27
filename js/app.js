@@ -5907,6 +5907,8 @@ async function saveProjectFromExchange() {
 let backPicking = false;
 // Any committed change outside the deck document (settings controls, language, quality, selectors)
 let projectTick = 0;
+// Sheet layout changes still invalidate a project capture without retiring card artwork.
+let projectLayoutTick = 0;
 const liveRevision = () => `${deckDoc.revision}.${projectTick}.${quantityDraftEpoch}`;
 
 // Project operations also depend on the currently published C05 generation. The direct
@@ -5923,8 +5925,9 @@ function projectSourceRevision() {
 
 const projectLiveRevision = () => {
   const sourceRevision = projectSourceRevision();
-  const checked = !missingCheckedReceipt(tilesOf(deckDoc), deckDoc, sourceRevision);
-  return `${sourceRevision}.${imagePublicationEpoch}.${checked}`;
+  const paintOptionsKey = JSON.stringify([state.watermark, state.assetMode]);
+  const checked = !missingCheckedReceipt(tilesOf(deckDoc), deckDoc, sourceRevision, paintOptionsKey);
+  return `${sourceRevision}.${projectLayoutTick}.${imagePublicationEpoch}.${checked}`;
 };
 
 function quantityPendingLabel() {
@@ -7285,7 +7288,22 @@ function checkedFrontResult(layer, front, assetMode) {
   return { results, quality: results.map((result) => ({ ...result, role: sources.get(result.assetId) })) };
 }
 
-function checkedReceiptIsCurrent(tile, doc, sourceRevision) {
+// Only the paint-key comparison is reusable. Receipt ownership, source
+// generations and the target watch still take the normal currentness path.
+const checkedReceiptPaintOptions = new WeakMap();
+
+function checkedReceiptPaintKeyMatches(receipt, paintOptionsKey) {
+  const { model, key } = receipt;
+  if (paintOptionsKey === null || !Object.isFrozen(receipt) || !immutableRestoredPaintModels.has(model)) {
+    return key === paintKey(model, state.watermark, state.assetMode);
+  }
+  if (checkedReceiptPaintOptions.get(receipt) === paintOptionsKey) return true;
+  if (key !== paintKey(model, state.watermark, state.assetMode)) return false;
+  checkedReceiptPaintOptions.set(receipt, paintOptionsKey);
+  return true;
+}
+
+function checkedReceiptIsCurrent(tile, doc, sourceRevision, paintOptionsKey = null) {
   const item = tilesById.get(tile.tileId);
   const entry = item && compositionRows.get(item);
   const receipt = entry?.checkedFrontReceipt;
@@ -7301,7 +7319,7 @@ function checkedReceiptIsCurrent(tile, doc, sourceRevision) {
     imagePublication && receipt.imageOperation === imagePublication.operation &&
     imagePublication.frame.sourceRevision === sourceRevision &&
     receipt.model === item.model && receipt.canvas === item.canvas && receipt.canvas.isConnected &&
-    receipt.key === item.painted && receipt.key === paintKey(item.model, state.watermark, state.assetMode) &&
+    receipt.key === item.painted && checkedReceiptPaintKeyMatches(receipt, paintOptionsKey) &&
     receipt.assetMode === state.assetMode && item.paintedMode === state.assetMode && receipt.isTargetCurrent() &&
     (!catalog || offline || (qualified && receipt.converted &&
       acceptedConvertedBaseOf(entry.imageSource?.base) === receipt.converted) ||
@@ -7319,10 +7337,10 @@ function checkedReceiptIsCurrent(tile, doc, sourceRevision) {
     receipt.front.copyIds.length === tile.copyIds.length && tile.copyIds.every((id, i) => receipt.front.copyIds[i] === id));
 }
 
-function missingCheckedReceipt(tiles, doc, sourceRevision) {
+function missingCheckedReceipt(tiles, doc, sourceRevision, paintOptionsKey = null) {
   const first = tilesById.get(tiles[0]?.tileId);
   const owner = first && compositionRows.get(first)?.checkedFrontReceipt?.owner;
-  return tiles.find((tile) => !checkedReceiptIsCurrent(tile, doc, sourceRevision) ||
+  return tiles.find((tile) => !checkedReceiptIsCurrent(tile, doc, sourceRevision, paintOptionsKey) ||
     compositionRows.get(tilesById.get(tile.tileId))?.checkedFrontReceipt?.owner !== owner);
 }
 
@@ -10311,6 +10329,14 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
   }
 }
 
+// The live Save capture owns the current sheet gap and scale. Checked
+// fronts are composed and measured at card dimensions.
+function sameMarkedSaveFrontRecords(records, checked) {
+  const { gap, scale } = checked.settings.pdf;
+  const settings = { ...records.settings, pdf: { ...records.settings.pdf, gap, scale } };
+  return sameSourceValue({ ...records, settings }, checked);
+}
+
 function createMarkedProjectSaveFacet() {
   const captures = new WeakMap();
   const bindings = new WeakMap();
@@ -10372,7 +10398,7 @@ function createMarkedProjectSaveFacet() {
       const refusal = saved.refusalEvidence ? orderedMarkedSaveRefusal(saved.refusalEvidence, currentFailure) : currentFailure;
       if (refusal) throw refusal;
       if (!cohort || cohort !== markedLiveFrontCohort || cohort.publication !== publication ||
-          rows !== cohort.convertedRows || !sameSourceValue(snapshot.records, cohort.records) ||
+          rows !== cohort.convertedRows || !sameMarkedSaveFrontRecords(snapshot.records, cohort.records) ||
           !sameSourceValue(tilesOf(snapshot.deck).map(({ tileId, editGroupId, copyIds }) => ({ tileId, editGroupId, copyIds })),
             cohort.targets.map(({ owner }) => owner))) {
         throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'checked-live-save-handoff' });
@@ -10449,11 +10475,19 @@ function initProject() {
   const projectControls = new Set(Object.keys(readSettings()));
   const projectControlChanged = (e) => {
     const el = e.target;
-    if (projectControls.has(el?.id) || projectControls.has(el?.name)) {
-      invalidateMarkedLiveFrontCohort();
-      projectTick++;
-      scheduleImagePublication();
+    if (!projectControls.has(el?.id) && !projectControls.has(el?.name)) return;
+    const sheetLayoutOnly = el.id === 'pdf-gap' || el.id === 'pdf-scale';
+    // An active qualification already captured the full settings. Keep its
+    // existing invalidation path if a layout change interrupts that work.
+    if (sheetLayoutOnly && !imagePreparation && !liveFrontPreparation && !ordinaryDisplayRecovery) {
+      projectLayoutTick++;
+      refreshPrintPreview();
+      syncPdfExportControl();
+      return;
     }
+    invalidateMarkedLiveFrontCohort();
+    projectTick++;
+    scheduleImagePublication();
   };
   // Text inputs change the committed sidebar before the debounce or blur.
   document.addEventListener('input', projectControlChanged, true);
