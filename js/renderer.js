@@ -2087,7 +2087,7 @@ async function prepareCardPaint(
   watermark,
   assetMode,
   { policy = 'requested', approved = null, artworkModel = model,
-    ordinaryView = null, convertedArtworkAdmission = null },
+    ordinaryView = null, convertedArtworkAdmission = null, recoveredCatalogView = null },
   retained = null
 ) {
   if (ordinaryView && (policy !== 'view' || ordinaryView.model !== model)) {
@@ -2150,7 +2150,17 @@ async function prepareCardPaint(
   }
   const admissionCurrent = () => admission === null || (!admission.signal.aborted &&
     admission.selection === selection && selectionMatches() && admission.isCurrent() === true);
+  const recoveredViewCurrent = () => recoveredCatalogView === null ||
+    (selectionMatches() && recoveredCatalogView.isCurrent() &&
+      assetSources.isRecoveredCatalogViewCurrent(recoveredCatalogView.artwork, artworkUrl, artworkFallbackUrl));
+  if (recoveredCatalogView !== null &&
+      (policy !== 'view' || ordinaryView !== null || admission !== null || retained !== null ||
+        art !== null || !recoveredViewCurrent())) throw new ArtworkUnavailableError('foreground');
   const loadForeground = () => {
+    if (recoveredCatalogView !== null) {
+      if (!recoveredViewCurrent()) throw new ArtworkUnavailableError('foreground');
+      return recoveredCatalogView.artwork;
+    }
     if (capturedForeground) return loadArtworkSource(capturedForeground.url, '');
     if (admission === null) return loadArtworkSource(artworkUrl, artworkFallbackUrl);
     if (!admissionCurrent()) throw new ArtworkUnavailableError('foreground');
@@ -2227,7 +2237,7 @@ async function prepareCardPaint(
   const artworkCurrent = () => artworkMatches(model) && (model.art ?? null) === art &&
     (art === null || JSON.stringify(art) === artSnapshot) &&
     localCurrent(artwork, capturedForeground) && localCurrent(backgroundArtwork, background) &&
-    admissionCurrent() && (converted === null || convertedCurrent()) &&
+    admissionCurrent() && recoveredViewCurrent() && (converted === null || convertedCurrent()) &&
     (artwork.branch !== 'direct-original' || (
       Boolean(artwork.image && original) && artwork.requestAddress === artworkFallbackUrl &&
       artwork.selectedAddress === artworkFallbackUrl && original.selectedAddress === artworkFallbackUrl &&
@@ -2240,7 +2250,8 @@ async function prepareCardPaint(
   };
   const draw = (canvas) => {
     assertTypographyCurrent();
-    if (!artworkCurrent() || (admission !== null && canvas !== admission.canvas)) {
+    if (!artworkCurrent() || (admission !== null && canvas !== admission.canvas) ||
+        (recoveredCatalogView !== null && canvas !== recoveredCatalogView.canvas)) {
       throw new Error('Artwork source changed before paint');
     }
     const paint = {};
@@ -2378,6 +2389,8 @@ async function prepareCardPaint(
       selection: selectedArtwork, branch: artwork.branch, requestAddress: artwork.requestAddress,
       selectedAddress: artwork.selectedAddress, originalFailure: artwork.originalFailure,
       original: receipt, isCurrent,
+      ...(admission?.viewOnly &&
+        assetSources.isRecoveredCatalogViewCurrent(artwork, artworkUrl, artworkFallbackUrl) ? { recoveredArtwork: artwork } : {}),
       ...(convertedReceipt === null ? {} : { converted: convertedReceipt }),
     });
   };

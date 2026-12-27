@@ -1653,6 +1653,7 @@ const rejectedOriginalIdentity = new WeakSet();
 const convertedArtworkAdmissions = new WeakSet();
 const convertedCatalogAttempts = new WeakMap();
 const usedDirectRetries = new WeakSet();
+const recoveredCatalogViews = new WeakSet();
 
 /** One readable, checked original response provides both the drawn image and private bytes. */
 function loadOriginalArtwork(address) {
@@ -1742,6 +1743,22 @@ function viewArtwork(image, branch, requestAddress, selectedAddress = null, orig
   });
 }
 
+/** Validate the same cached drawable that completed the Retry without resolving a URL. */
+export function isRecoveredCatalogViewCurrent(artwork, primaryUrl, selectedAddress) {
+  if (!recoveredCatalogViews.has(artwork) || artwork.requestAddress !== primaryUrl ||
+      artwork.selectedAddress !== selectedAddress) return false;
+  const { image } = artwork;
+  return imageCache.get(`cors:${primaryUrl}`) === image && image.complete &&
+    image.src === primaryUrl && image.currentSrc === primaryUrl && image.srcset === '' &&
+    image.naturalWidth > 0 && image.naturalHeight > 0;
+}
+
+function recoveredCatalogView(image, primaryUrl, selectedAddress, originalFailure) {
+  const artwork = viewArtwork(image, 'proxy', primaryUrl, selectedAddress, originalFailure);
+  if (image) recoveredCatalogViews.add(artwork);
+  return artwork;
+}
+
 /** Share the whole direct-first attempt, including the existing view-only fallback. */
 function loadCatalogArtwork(primaryUrl, selectedAddress) {
   const key = JSON.stringify([primaryUrl, selectedAddress]);
@@ -1762,11 +1779,16 @@ function loadCatalogArtwork(primaryUrl, selectedAddress) {
   return promise;
 }
 
-/** The App mints this only after verifying the committed ordinary selected C02 owner.
- * A deliberate Retry click can supply its own one-use object as directRetry.
+/** The App verifies the committed selection before minting an admission.
+ * A deliberate Retry supplies a one-use token. An unresolved owner can use the ordinary
+ * view fallback. Checked converted bytes still require a verified C02 owner.
  */
-export function createConvertedArtworkAdmission({ root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, directRetry }) {
-  const admission = Object.freeze({ root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, directRetry });
+export function createConvertedArtworkAdmission({
+  root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, directRetry, viewOnly = false,
+}) {
+  const admission = Object.freeze({
+    root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, directRetry, viewOnly,
+  });
   convertedArtworkAdmissions.add(admission);
   return admission;
 }
@@ -1910,22 +1932,30 @@ function checkedCatalogPairAttempt(admission, primaryUrl, selectedAddress) {
 
   const existing = attempts.get(primaryUrl);
   if (existing) {
-    if (retry && existing.direct.failed) existing.direct = checkedDirectAttempt(selectedAddress);
-    return existing;
+    const retryFailedDirect = retry && existing.direct.failed;
+    if (retryFailedDirect) existing.direct = checkedDirectAttempt(selectedAddress);
+    return { attempt: existing, retry, retryFailedDirect };
   }
 
-  // The canonical proxy URL names the entire approved pair. Retrying the direct lookup
-  // leaves this record and its conversion debit in the stable owner root.
+  // The canonical proxy URL names the entire approved pair in the stable owner root.
   const attempt = {
     direct: checkedDirectAttempt(selectedAddress), controller: new AbortController(),
     subscribers: new Map(), conversionStarted: false,
     pending: null, picture: null, failure: null,
   };
   attempts.set(primaryUrl, attempt);
-  return attempt;
+  return { attempt, retry, retryFailedDirect: false };
 }
 
-function joinCatalogConversion(attempt, admission, primaryUrl, selectedAddress) {
+function joinCatalogConversion(attempt, admission, primaryUrl, selectedAddress, retryFailedDirect) {
+  // An explicit retry may reopen a settled conversion after its new direct lookup fails.
+  // A pending conversion or a still-owned picture is shared with its current subscribers.
+  if (retryFailedDirect && attempt.conversionStarted && !attempt.pending &&
+      !attempt.picture && attempt.subscribers.size === 0) {
+    attempt.controller = new AbortController();
+    attempt.conversionStarted = false;
+    attempt.failure = null;
+  }
   if (attempt.failure || attempt.controller.signal.aborted) return;
   subscribeToConvertedArtwork(attempt, admission);
   if (attempt.conversionStarted) return;
@@ -1950,6 +1980,7 @@ function checkedCatalogViewOnly(primaryUrl, selectedAddress, admission, original
   const image = imageCache.get(`cors:${primaryUrl}`);
   const cached = image?.complete && image.currentSrc === primaryUrl && image.srcset === '' &&
     image.naturalWidth > 0 && image.naturalHeight > 0 ? image : null;
+  if (admission.viewOnly) return recoveredCatalogView(cached, primaryUrl, selectedAddress, originalFailure);
   return viewArtwork(cached, 'proxy', primaryUrl, selectedAddress, originalFailure);
 }
 
@@ -1957,7 +1988,7 @@ async function loadCheckedCatalogArtwork(primaryUrl, selectedAddress, admission)
   if (!validConvertedArtworkPair(admission, primaryUrl, selectedAddress) || !selectedAcquisitionIsCurrent(admission)) {
     return viewArtwork(null, 'missing', null);
   }
-  const attempt = checkedCatalogPairAttempt(admission, primaryUrl, selectedAddress);
+  const { attempt, retry, retryFailedDirect } = checkedCatalogPairAttempt(admission, primaryUrl, selectedAddress);
   const directAttempt = attempt.direct;
   let direct;
   try {
@@ -1975,7 +2006,19 @@ async function loadCheckedCatalogArtwork(primaryUrl, selectedAddress, admission)
   if (!direct.availableForConversion) {
     return checkedCatalogViewOnly(primaryUrl, selectedAddress, admission, originalFailure);
   }
-  joinCatalogConversion(attempt, admission, primaryUrl, selectedAddress);
+  if (admission.viewOnly) {
+    if (!retry) return checkedCatalogViewOnly(primaryUrl, selectedAddress, admission, originalFailure);
+    try {
+      const image = await waitForSelectedArtwork(loadImageSafe(primaryUrl, true), admission);
+      if (selectedAcquisitionIsCurrent(admission)) {
+        return recoveredCatalogView(image, primaryUrl, selectedAddress, originalFailure);
+      }
+    } catch {
+      // An expired or superseded selection does not own a terminal picture result.
+    }
+    return viewArtwork(null, 'missing', null);
+  }
+  joinCatalogConversion(attempt, admission, primaryUrl, selectedAddress, retryFailedDirect);
   try {
     if (attempt.pending && attempt.subscribers.has(admission)) {
       await waitForSelectedArtwork(attempt.pending, admission);

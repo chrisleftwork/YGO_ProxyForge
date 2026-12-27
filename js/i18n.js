@@ -84,8 +84,12 @@ export const UI_STRINGS = {
     errataLookupNotFound: 'Non trovato automaticamente (puoi inserirlo a mano).',
     loadingStatus: 'Caricamento {done}/{total}...',
     // Only 1 is singular (0 is plural in every language here); the adjective agrees with the first count
-    loadedSummary: ({ unique, copies }) =>
-      `${unique} ${one(unique) ? 'carta unica' : 'carte uniche'} (${copies} ${one(copies) ? 'copia totale' : 'copie totali'}) ${one(unique) ? 'pronta' : 'pronte'}.`,
+    loadedSummary: ({ unique, copies, artworkUnavailable }) => {
+      const status = artworkUnavailable
+        ? `${one(unique) ? 'caricata' : 'caricate'}. Alcune illustrazioni non sono disponibili.`
+        : `${one(unique) ? 'pronta' : 'pronte'}.`;
+      return `${unique} ${one(unique) ? 'carta unica' : 'carte uniche'} (${copies} ${one(copies) ? 'copia totale' : 'copie totali'}) ${status}`;
+    },
     errorEmptyInput: 'Inserisci almeno una carta o un file .ydk.',
     errorNotFound: 'Carte non trovate: {cards}',
     errorGeneric: 'Errore durante il caricamento: {msg}',
@@ -261,6 +265,7 @@ export const UI_STRINGS = {
     // P04 Hi-Fi/Lo-Fi quality and PDF job (C04; P04 strings rev 1b/1c/1d, it/fr/de/pt machine-drafted, need native review)
     qualityTileFallback: "{parts} non disponibile in Hi-Fi. Viene mostrato Lo-Fi.",
     qualityTileUnavailable: "{parts} non disponibile. Ripristina il file della release corrispondente o reinstalla, poi riprova.",
+    qualitySelectedArtworkUnavailable: "Illustrazione non disponibile per {name} ({artworkId}).",
     qualityRetry: "Riprova",
     qualityRetryName: "Riprova le immagini per {name}, carta {section} {position}",
     qualityPartFrame: "Cornice",
@@ -743,8 +748,10 @@ export const UI_STRINGS = {
     errataLookupNotFound: 'Not found automatically (you can enter it manually).',
     loadingStatus: 'Loading {done}/{total}...',
     // Only 1 is singular (0 is plural in every language here); the adjective agrees with the first count
-    loadedSummary: ({ unique, copies }) =>
-      `${unique} unique ${one(unique) ? 'card' : 'cards'} (${copies} total ${one(copies) ? 'copy' : 'copies'}) ready.`,
+    loadedSummary: ({ unique, copies, artworkUnavailable }) => {
+      const status = artworkUnavailable ? 'loaded. Some artwork is unavailable.' : 'ready.';
+      return `${unique} unique ${one(unique) ? 'card' : 'cards'} (${copies} total ${one(copies) ? 'copy' : 'copies'}) ${status}`;
+    },
     errorEmptyInput: 'Please enter at least one card or load a .ydk file.',
     errorNotFound: 'Cards not found: {cards}',
     errorGeneric: 'Loading error: {msg}',
@@ -920,6 +927,7 @@ export const UI_STRINGS = {
     // P04 Hi-Fi/Lo-Fi quality and PDF job (C04; P04 strings rev 1b/1c/1d, it/fr/de/pt machine-drafted, need native review)
     qualityTileFallback: "{parts} unavailable in Hi-Fi. Showing Lo-Fi.",
     qualityTileUnavailable: "{parts} unavailable. Restore the matching release file or reinstall, then retry.",
+    qualitySelectedArtworkUnavailable: "Artwork unavailable for {name} ({artworkId}).",
     qualityRetry: "Retry",
     qualityRetryName: "Retry images for {name}, {section} card {position}",
     qualityPartFrame: "Frame",
@@ -1401,8 +1409,12 @@ export const UI_STRINGS = {
     errataLookupNotFound: 'Introuvable automatiquement (saisie manuelle possible).',
     loadingStatus: 'Chargement {done}/{total}...',
     // Only 1 is singular (0 is plural in every language here); the adjective agrees with the first count
-    loadedSummary: ({ unique, copies }) =>
-      `${unique} ${one(unique) ? 'carte unique' : 'cartes uniques'} (${copies} ${one(copies) ? 'exemplaire' : 'exemplaires'}) ${one(unique) ? 'prête' : 'prêtes'}.`,
+    loadedSummary: ({ unique, copies, artworkUnavailable }) => {
+      const status = artworkUnavailable
+        ? `${one(unique) ? 'chargée' : 'chargées'}. Certaines illustrations sont indisponibles.`
+        : `${one(unique) ? 'prête' : 'prêtes'}.`;
+      return `${unique} ${one(unique) ? 'carte unique' : 'cartes uniques'} (${copies} ${one(copies) ? 'exemplaire' : 'exemplaires'}) ${status}`;
+    },
     errorEmptyInput: 'Veuillez saisir au moins une carte ou un fichier .ydk.',
     errorNotFound: 'Cartes introuvables : {cards}',
     errorGeneric: 'Erreur de chargement : {msg}',
@@ -1578,6 +1590,7 @@ export const UI_STRINGS = {
     // P04 Hi-Fi/Lo-Fi quality and PDF job (C04; P04 strings rev 1b/1c/1d, it/fr/de/pt machine-drafted, need native review)
     qualityTileFallback: "{parts} indisponible en Hi-Fi. Lo-Fi affiché.",
     qualityTileUnavailable: "{parts} indisponible. Restaurez le fichier de version correspondant ou réinstallez, puis réessayez.",
+    qualitySelectedArtworkUnavailable: "Illustration indisponible pour {name} ({artworkId}).",
     qualityRetry: "Réessayer",
     qualityRetryName: "Réessayer les images pour {name}, carte {section} {position}",
     qualityPartFrame: "Cadre",
@@ -2060,8 +2073,10 @@ export const UI_STRINGS = {
     errataLookupNotFound: 'Nicht automatisch gefunden (manuell eingeben).',
     loadingStatus: 'Lade {done}/{total}...',
     // Only 1 is singular (0 is plural in every language here); the adjective agrees with the first count
-    loadedSummary: ({ unique, copies }) =>
-      `${unique} einzigartige ${one(unique) ? 'Karte' : 'Karten'} (${copies} ${one(copies) ? 'Kopie' : 'Kopien'}) bereit.`,
+    loadedSummary: ({ unique, copies, artworkUnavailable }) => {
+      const status = artworkUnavailable ? 'geladen. Einige Kartenbilder sind nicht verfügbar.' : 'bereit.';
+      return `${unique} einzigartige ${one(unique) ? 'Karte' : 'Karten'} (${copies} ${one(copies) ? 'Kopie' : 'Kopien'}) ${status}`;
+    },
     errorEmptyInput: 'Bitte mindestens eine Karte eingeben oder .ydk laden.',
     errorNotFound: 'Karten nicht gefunden: {cards}',
     errorGeneric: 'Ladefehler: {msg}',
@@ -2237,6 +2252,7 @@ export const UI_STRINGS = {
     // P04 Hi-Fi/Lo-Fi quality and PDF job (C04; P04 strings rev 1b/1c/1d, it/fr/de/pt machine-drafted, need native review)
     qualityTileFallback: "{parts} in Hi-Fi nicht verfügbar. Es wird Lo-Fi angezeigt.",
     qualityTileUnavailable: "{parts} nicht verfügbar. Stelle die passende Release-Datei wieder her oder installiere neu und versuche es dann erneut.",
+    qualitySelectedArtworkUnavailable: "Kartenbild für {name} ({artworkId}) nicht verfügbar.",
     qualityRetry: "Erneut versuchen",
     qualityRetryName: "Bilder für {name} erneut laden, Karte {section} {position}",
     qualityPartFrame: "Rahmen",
@@ -2718,8 +2734,12 @@ export const UI_STRINGS = {
     errataLookupNotFound: 'Não encontrado automaticamente (você pode digitar manualmente).',
     loadingStatus: 'Carregando {done}/{total}...',
     // Only 1 is singular (0 is plural in every language here); the adjective agrees with the first count
-    loadedSummary: ({ unique, copies }) =>
-      `${unique} ${one(unique) ? 'carta única' : 'cartas únicas'} (${copies} ${one(copies) ? 'cópia' : 'cópias'} no total) ${one(unique) ? 'pronta' : 'prontas'}.`,
+    loadedSummary: ({ unique, copies, artworkUnavailable }) => {
+      const status = artworkUnavailable
+        ? `${one(unique) ? 'carregada' : 'carregadas'}. Algumas ilustrações estão indisponíveis.`
+        : `${one(unique) ? 'pronta' : 'prontas'}.`;
+      return `${unique} ${one(unique) ? 'carta única' : 'cartas únicas'} (${copies} ${one(copies) ? 'cópia' : 'cópias'} no total) ${status}`;
+    },
     errorEmptyInput: 'Insira pelo menos uma carta ou carregue um arquivo .ydk.',
     errorNotFound: 'Cartas não encontradas: {cards}',
     errorGeneric: 'Erro ao carregar: {msg}',
@@ -2895,6 +2915,7 @@ export const UI_STRINGS = {
     // P04 Hi-Fi/Lo-Fi quality and PDF job (C04; P04 strings rev 1b/1c/1d, it/fr/de/pt machine-drafted, need native review)
     qualityTileFallback: "{parts} indisponível em Hi-Fi. Mostrando Lo-Fi.",
     qualityTileUnavailable: "{parts} indisponível. Restaure o arquivo de versão correspondente ou reinstale e tente de novo.",
+    qualitySelectedArtworkUnavailable: "Ilustração indisponível para {name} ({artworkId}).",
     qualityRetry: "Tentar de novo",
     qualityRetryName: "Tentar as imagens de novo para {name}, carta {section} {position}",
     qualityPartFrame: "Moldura",

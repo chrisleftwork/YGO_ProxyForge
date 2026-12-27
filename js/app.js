@@ -80,6 +80,7 @@ import {
   AssetSourceError,
   ASSET_FETCH_TIMEOUT_MS,
   createConvertedArtworkAdmission,
+  isRecoveredCatalogViewCurrent,
   retryAssetSources,
   backSource, isKnownSource, resolveSource, sourceGeneration, sourceVariants, variantFor,
 } from './assets.js';
@@ -445,6 +446,8 @@ const checkedLocalBases = new WeakMap();
 const checkedCatalogSources = new WeakMap();
 const convertedArtworkActions = new Map();
 const selectedArtworkOwners = new WeakMap();
+// A recovered proxy drawable belongs to its live tile. It carries no checked source custody.
+const recoveredCatalogSelections = new WeakMap();
 const catalogBaseOrigins = new WeakMap();
 // The verified installed JPEG stays with its source. Its current paint
 // witness can move to a newly verified front of the same entry.
@@ -736,6 +739,8 @@ function syncGrid({ publishSelection = true } = {}) {
     items.forEach((item, i) => {
       if (!item.cardEl) item.cardEl = createCardElement(item);
       syncTileControls(item, { tile: i + 1, tiles: items.length, groupCopies: groupCopies.get(item.editKey) ?? 0 });
+      if (item.quality?.missingArtwork && !currentSelectedArtworkMissing(item)) syncTileQuality(item);
+      currentRecoveredCatalogSelection(item);
       wanted.push(item.cardEl);
     });
   }
@@ -754,6 +759,7 @@ function syncGrid({ publishSelection = true } = {}) {
     at = next;
   }
   if (publishSelection) syncSelection();
+  syncDeckSummary();
 }
 
 /**
@@ -970,10 +976,13 @@ const STATUS_GRAVITY = ['info', 'success', 'warn', 'error'];
 const graver = (a, b) => (STATUS_GRAVITY.indexOf(b) > STATUS_GRAVITY.indexOf(a) ? b : a);
 
 /** Writes the status line now (an action's own message, such as an unreadable back image) */
-function setStatus(message, type = 'info') {
-  dom.statusMessage.textContent = message;
-  dom.statusMessage.className = `status-message status-${type}`;
+function setStatus(message, type = 'info', summaryNotes = null) {
+  if (!summaryNotes || dom.statusMessage.textContent !== message || statusType !== type) {
+    dom.statusMessage.textContent = message;
+    dom.statusMessage.className = `status-message status-${type}`;
+  }
   statusType = type;
+  deckSummaryNotes = summaryNotes;
 }
 
 // The status line and the progress bar belong to the work that took them last: an import, a
@@ -983,10 +992,12 @@ function setStatus(message, type = 'info') {
 // how the refresh went when it ends.
 let statusOwner = 0;
 let statusOwners = 0;
+let deckSummaryNotes = null;
 
 /** Takes the status line and the progress bar for new work, hiding an older one's progress */
 function takeStatus() {
   statusOwner = ++statusOwners;
+  deckSummaryNotes = null;
   dom.progressContainer.hidden = true;
   return statusOwner;
 }
@@ -995,13 +1006,26 @@ function takeStatus() {
  * Writes the status line for the work that took it as `owner`, if that work still has it. The
  * messages that must be seen on that line stay after what it writes (see noticeLine).
  */
-function writeStatus(owner, message, type = 'info') {
+function writeStatus(owner, message, type = 'info', summaryNotes = null) {
   // What an import says last, kept even when newer work has taken its line (see runImport)
   if (owner !== null && owner === importLine) importResult = { message, type };
   if (owner !== statusOwner) return false;
-  if (owner === noticeLine) setStatus(`${message} ${notices.text}`.trim(), graver(type, notices.type));
-  else setStatus(message, type);
+  if (owner === noticeLine) setStatus(`${message} ${notices.text}`.trim(), graver(type, notices.type), summaryNotes);
+  else setStatus(message, type, summaryNotes);
   return true;
+}
+
+function writeDeckSummary(owner, notes = []) {
+  const artworkUnavailable = state.deck.some((item) => currentSelectedArtworkMissing(item));
+  const summary = t(state.lang, 'loadedSummary', {
+    unique: state.deck.length, copies: deckTotals().total, artworkUnavailable,
+  });
+  const type = notes.reduce((type, note) => graver(type, note.type), artworkUnavailable ? 'warn' : 'success');
+  writeStatus(owner, [summary, ...notes.map(({ text }) => text)].join(' '), type, notes);
+}
+
+function syncDeckSummary() {
+  if (deckSummaryNotes) writeDeckSummary(statusOwner, deckSummaryNotes);
 }
 
 // A PDF that fails says so even when newer work has the status line (CL-Q09). Such messages stay on the status
@@ -1030,7 +1054,7 @@ function addNotices(list) {
   const text = list.map((m) => m.text).join(' ');
   const type = list.reduce((kind, m) => graver(kind, m.type), 'info');
   notices = { text: `${notices.text} ${text}`.trim(), type: graver(notices.type, type) };
-  setStatus(`${dom.statusMessage.textContent} ${text}`.trim(), graver(statusType, type));
+  setStatus(`${dom.statusMessage.textContent} ${text}`.trim(), graver(statusType, type), deckSummaryNotes);
 }
 
 /**
@@ -2380,6 +2404,20 @@ function revokeStaleConvertedArtworkActions() {
   }
 }
 
+function checkedCatalogArtworkOwner(item, ready, serviceId, artworkId) {
+  if (ready?.state !== 'ready' || getReferenceState() !== ready || !item.canonicalId) return false;
+  const { view } = ready;
+  const service = view.resolve(serviceId);
+  return view.resolve(item.canonicalId).match === 'primary' && view.tokenStatus(item.canonicalId) === 'nonToken' &&
+    ['primary', 'alias'].includes(service.match) && service.canonicalId === item.canonicalId &&
+    view.artwork(item.canonicalId, artworkId) === artworkId;
+}
+
+function unresolvedArtworkRetryOwner(item, ready, serviceId) {
+  return ready?.state === 'ready' && getReferenceState() === ready &&
+    unresolvedCatalogServiceId(item) === serviceId && isUnresolvedImportSource(item, serviceId, ready.view);
+}
+
 // Called after a deliberate Load, artwork selection or Retry.
 // The tile map is P04's stable root across revisions and reselection.
 async function renderSelectedCatalogArtwork(items, targets, ready, { directRetry, qualityOnly = false } = {}) {
@@ -2399,15 +2437,14 @@ async function renderSelectedCatalogArtwork(items, targets, ready, { directRetry
   for (const item of items) {
     const tile = owners.get(item.tileId);
     const card = item.cardJson;
-    if (tile?.kind !== 'catalog' || !tile.canonicalId || !tile.artworkId ||
+    if (tile?.kind !== 'catalog' || !tile.artworkId ||
         kindOf(card) !== 'catalog' || item.restoredSource || item.customArtUrl ||
         committedArtGroups.has(tile.editGroupId)) continue;
     const serviceId = String(card.id);
-    const { view } = ready;
-    const service = view.resolve(serviceId);
-    if (view.resolve(tile.canonicalId).match !== 'primary' || view.tokenStatus(tile.canonicalId) !== 'nonToken' ||
-        !['primary', 'alias'].includes(service.match) || service.canonicalId !== tile.canonicalId ||
-        view.artwork(tile.canonicalId, tile.artworkId) !== tile.artworkId) continue;
+    const checkedOwner = checkedCatalogArtworkOwner(item, ready, serviceId, tile.artworkId);
+    const viewOnly = !checkedOwner && directRetry !== undefined &&
+      Boolean(currentSelectedArtworkMissing(item)) && unresolvedArtworkRetryOwner(item, ready, serviceId);
+    if (!checkedOwner && !viewOnly) continue;
     const artIndex = artIndexOfId(card, tile.artworkId);
     const gallery = card.card_images;
     const row = gallery?.[artIndex];
@@ -2421,7 +2458,7 @@ async function renderSelectedCatalogArtwork(items, targets, ready, { directRetry
     retireConvertedArtworkAction(item);
     const action = {
       root, card, canvas, serviceId, artworkId: tile.artworkId, artIndex, address, artworkUrl, deadlineMs,
-      directRetry,
+      directRetry, viewOnly,
       controller: new AbortController(), waitingForHistory: false, draw: null,
       isCurrent: () => convertedArtworkActions.get(item) === action && !action.controller.signal.aborted &&
         Date.now() < deadlineMs && doc === deckDoc && root === tilesById && root.get(tile.tileId) === item &&
@@ -2468,7 +2505,7 @@ function admitSelectedArtwork(item, action, currentBase, model, isCurrent) {
   action.draw = draw;
   return createConvertedArtworkAdmission({
     root: action.root, cardJson, selection, canvas: action.canvas, signal: action.controller.signal,
-    deadlineMs: action.deadlineMs, directRetry: action.directRetry,
+    deadlineMs: action.deadlineMs, directRetry: action.directRetry, viewOnly: action.viewOnly,
     isCurrent: () => action.isCurrent() && item.draws === draw && item.artIndex === action.artIndex && isCurrent(),
   });
 }
@@ -2562,6 +2599,7 @@ function settler() {
 /** A tile that has left the deck (removed, cleared or replaced): its draws wait for nothing more */
 function leaveDeck(item) {
   retireConvertedArtworkAction(item);
+  recoveredCatalogSelections.delete(item);
   const state = selectedArtworkOwners.get(item);
   if (state) {
     clearSelectedArtworkOwner(state);
@@ -2659,8 +2697,21 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
       }
       if (!retainedRead) {
         admission = admitSelectedArtwork(item, artworkAction, currentBase, model, paintCurrent);
-        if (admission && !fence) selectedArtworkState(item, true).fences.set(item.artworkId, 'attempted');
+        if (admission && !admission.viewOnly && !fence) {
+          selectedArtworkState(item, true).fences.set(item.artworkId, 'attempted');
+        }
       }
+      const recovered = !admission && !retainedRead ? currentRecoveredCatalogSelection(item) : null;
+      const recoveredCatalogView = recovered ? {
+        canvas, artwork: recovered.artwork,
+        isCurrent: () => retainedPaintCurrent() && currentRecoveredCatalogSelection(item) === recovered,
+      } : null;
+      const recoveredViewIsCurrent = () => recoveredCatalogView.isCurrent() &&
+        isRecoveredCatalogViewCurrent(recovered.artwork, model.artworkUrl, model.artworkFallbackUrl);
+      const clearRecoveredView = () => {
+        if (recoveredCatalogSelections.get(item) === recovered) recoveredCatalogSelections.delete(item);
+      };
+      const priorMissing = currentSelectedArtworkMissing(item);
       const showUnavailable = async (results) => {
         if (retainedRead && retainedRead.state.read === retainedRead) abortSelectedArtworkRead(retainedRead.state);
         const fit = publishModel();
@@ -2669,15 +2720,19 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
       };
       const publishViewPaint = (paint, draw, missingArtwork = null) => {
         const sources = paint.results ?? [];
-        const degraded = missingArtwork !== null || sources.some((source) => source.failures.length > 0);
+        const degraded = !draw || missingArtwork !== null || sources.some((source) => source.failures.length > 0);
         item.painted = degraded ? `${key}#degraded` : key;
         item.paintedMode = assetMode;
-        const fit = missingArtwork ? publishModel() : publishModel(draw, paintCurrent, admission);
+        const fit = !draw || missingArtwork ? publishModel() : publishModel(draw, paintCurrent, admission);
         syncTileQuality(item, sources, false, missingArtwork);
         syncArtLabel(item, model.artIndex ?? item.artIndex);
         return fit;
       };
       const paintWithoutSelectedArtwork = async () => {
+        if (!priorMissing) {
+          await showUnavailable([]);
+          return;
+        }
         // Keep the accepted model's selected address, but do not acquire it for this view-only draw.
         const missingArtView = { ...model, artworkUrl: '', artworkFallbackUrl: '' };
         let paint;
@@ -2694,11 +2749,11 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         if (!current() || item.canvas !== canvas || restartIfRetired() || !paint) return;
         paint(canvas);
         if (!current() || item.canvas !== canvas || restartIfRetired()) return;
-        await publishViewPaint(paint, null, binding);
+        await publishViewPaint(paint, null, priorMissing);
         if (current()) refreshPrintPreview();
       };
-      if (fence && !admission && !retainedRead && !localPhoto) {
-        if (fence === 'attempted' && !binding.customArtUrl && !binding.artGroup && !binding.restoredSource) {
+      if ((fence || priorMissing) && !admission && !retainedRead && !localPhoto) {
+        if (priorMissing || (fence === 'attempted' && !binding.customArtUrl && !binding.artGroup && !binding.restoredSource)) {
           await paintWithoutSelectedArtwork();
         } else {
           await showUnavailable([]);
@@ -2799,6 +2854,7 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         const prepared = prepareCard(model, view.watermark, assetMode, {
           policy: 'view', artworkModel: currentBase,
           ...(admission ? { convertedArtworkAdmission: admission } : {}),
+          ...(recoveredCatalogView ? { recoveredCatalogView } : {}),
         });
         paint = await Promise.race([prepared, replaced]);
       } catch (err) {
@@ -2809,6 +2865,9 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         } else if (admission && !admission.isCurrent()) {
           retireConvertedArtworkAction(item, artworkAction);
           await paintWithoutSelectedArtwork();
+        } else if (recoveredCatalogView && !recoveredViewIsCurrent()) {
+          clearRecoveredView();
+          await showUnavailable([]);
         } else {
           throw err;
         }
@@ -2820,9 +2879,23 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         await paintWithoutSelectedArtwork();
         return;
       }
+      if (recoveredCatalogView && !recoveredViewIsCurrent()) {
+        clearRecoveredView();
+        await showUnavailable([]);
+        return;
+      }
       const draw = paint(canvas);
       if (!current() || item.canvas !== canvas || restartIfRetired()) return;
-      const missingArtwork = admission && draw.branch === 'missing' ? binding : null;
+      const missingArtwork = selectedArtworkMissFromDraw(item, currentBase, model, draw);
+      if (admission?.viewOnly && draw.recoveredArtwork && draw.isCurrent()) {
+        recoveredCatalogSelections.set(item, {
+          instance: deckDoc.instance, root: tilesById, canvas, ready: getReferenceState(),
+          editGroupId: item.editKey, serviceId: artworkAction.serviceId, artworkId: artworkAction.artworkId,
+          gallery: artworkAction.card.card_images, artIndex: artworkAction.artIndex, artwork: draw.recoveredArtwork,
+        });
+      } else if (admission) {
+        recoveredCatalogSelections.delete(item);
+      }
       fitChecked = publishViewPaint(paint, draw, missingArtwork);
       if (admission) retireConvertedArtworkAction(item, artworkAction);
     } finally {
@@ -3070,11 +3143,52 @@ function ordinaryFailuresByTile(error, tiles) {
   return byTile;
 }
 
-function currentPinnedArtworkMissing(item) {
-  const missing = item.quality?.missingArtwork;
-  return missing && !item.restoredSource && !item.customArtUrl && !committedArtGroups.has(item.editKey) &&
-    kindOf(item.cardJson) === 'catalog' && selectedArtworkFence(item) === 'attempted' &&
-    compositionBindingIsCurrent(item, missing) ? missing : null;
+function currentRecoveredCatalogSelection(item) {
+  const recovered = recoveredCatalogSelections.get(item);
+  if (!recovered) return null;
+  const row = item.cardJson.card_images?.[item.artIndex];
+  if (recovered.root === tilesById && tilesById.get(item.tileId) === item && recovered.instance === deckDoc.instance &&
+      recovered.canvas === item.canvas && item.canvas.isConnected && item.cardEl?.parentElement === dom.previewGrid &&
+      item.cardEl.contains(item.canvas) && recovered.ready === getReferenceState() &&
+      item.unresolvedImportServiceId === recovered.serviceId && unresolvedCatalogServiceId(item) === recovered.serviceId &&
+      item.editKey === recovered.editGroupId && item.artworkId === recovered.artworkId &&
+      item.artIndex === recovered.artIndex && item.cardJson.card_images === recovered.gallery &&
+      String(row?.id) === recovered.artworkId && (row.image_url_cropped || row.image_url) === recovered.artwork.selectedAddress &&
+      !item.restoredSource && !item.customArtUrl && !committedArtGroups.has(item.editKey)) return recovered;
+  recoveredCatalogSelections.delete(item);
+  return null;
+}
+
+function selectedArtworkMissFromDraw(item, base, model, draw) {
+  const selection = catalogArtworkSelectionOf(base);
+  if (!selection || draw.branch !== 'missing' || !draw.originalFailure ||
+      draw.originalFailure.kind === 'cancelled' || !draw.isCurrent() ||
+      draw.artworkModel !== base || draw.model !== model || draw.canvas !== item.canvas ||
+      draw.selection !== selection || draw.selectedAddress !== selection.address) return null;
+  return currentSelectedArtworkMissing(item, {
+    instance: deckDoc.instance, tileId: item.tileId, editGroupId: item.editKey,
+    canonicalId: item.canonicalId, serviceId: selection.cardId, artworkId: selection.selectedId,
+    address: selection.address,
+  });
+}
+
+// The selected picture survives quantity and text changes. A draw can publish the fact
+// only while it owns the canvas. A later replacement invalidates the fact immediately.
+function currentSelectedArtworkMissing(item, missing = item.quality?.missingArtwork) {
+  if (!missing || tilesById.get(item.tileId) !== item || missing.instance !== deckDoc.instance ||
+      missing.tileId !== item.tileId || missing.editGroupId !== item.editKey ||
+      item.origin !== 'catalog' || kindOf(item.cardJson) !== 'catalog' || item.canonicalId !== missing.canonicalId ||
+      String(item.cardJson.id) !== missing.serviceId || item.artworkId !== missing.artworkId ||
+      item.restoredSource || item.customArtUrl || committedArtGroups.has(item.editKey)) return null;
+  const row = item.cardJson.card_images?.[artIndexOfId(item.cardJson, item.artworkId)];
+  return (row?.image_url_cropped || row?.image_url) === missing.address ? missing : null;
+}
+
+function selectedArtworkRetryIsAllowed(item, missing) {
+  if (!missing || !/^https:\/\/images\.ygoprodeck\.com\/images\/(?:cards|cards_cropped)\/[1-9][0-9]*\.jpg$/.test(missing.address)) return false;
+  const ready = getReferenceState();
+  return checkedCatalogArtworkOwner(item, ready, missing.serviceId, missing.artworkId) ||
+    unresolvedArtworkRetryOwner(item, ready, missing.serviceId);
 }
 
 function checkedFailureAffectsTile(failure, item) {
@@ -3103,7 +3217,7 @@ function checkedArtFailure(item) {
 function showCheckedFrontFailure() {
   for (const item of state.deck) {
     if (!checkedArtFailure(item)) continue;
-    if (item.canvas && !currentPinnedArtworkMissing(item)) item.canvas.style.visibility = 'hidden';
+    if (item.canvas && !currentSelectedArtworkMissing(item)) item.canvas.style.visibility = 'hidden';
     syncTileQuality(item);
   }
   refreshPrintPreview();
@@ -3115,13 +3229,15 @@ function showCheckedFrontFailure() {
  * failed source shows neither; focus on a Retry that goes away moves to the tile's Edit button.
  */
 function syncTileQuality(item, sources, unavailable, missingArtwork = null) {
+  const previousMissing = item.quality?.missingArtwork;
   if (sources === undefined) {
     ({ sources = [], unavailable, missingArtwork = null } = item.quality ?? {});
   }
+  missingArtwork = currentSelectedArtworkMissing(item, missingArtwork);
   item.quality = { sources, unavailable: !!unavailable, missingArtwork };
+  if (Boolean(previousMissing) !== Boolean(missingArtwork)) syncDeckSummary();
   if (!item.qualityWarning) return;
-  const pinnedArtwork = currentPinnedArtworkMissing(item);
-  const checkedFailure = pinnedArtwork ? null : checkedArtFailure(item);
+  const checkedFailure = missingArtwork ? null : checkedArtFailure(item);
   const failed = sources.filter((s) => s.failures.length > 0);
   const unusable = failed.filter((s) => s.drawn === null);
   const show = failed.length > 0 || !!unavailable || Boolean(checkedFailure || missingArtwork);
@@ -3142,7 +3258,7 @@ function syncTileQuality(item, sources, unavailable, missingArtwork = null) {
       }
     } else {
       if (missingArtwork) {
-        messages.push(t(state.lang, 'errorPinnedArtUnavailable', { cards: `${name} (${missingArtwork.artworkId})` }));
+        messages.push(t(state.lang, 'qualitySelectedArtworkUnavailable', { name, artworkId: missingArtwork.artworkId }));
       }
       if (unavailable || failed.length > 0) {
         const key = unavailable ? 'qualityTileUnavailable' : 'qualityTileFallback';
@@ -3162,9 +3278,12 @@ function syncTileQuality(item, sources, unavailable, missingArtwork = null) {
     );
   }
   const hadFocus = document.activeElement === item.qualityRetry;
+  const showRetry = failed.length > 0 || !!unavailable || Boolean(checkedFailure) ||
+    selectedArtworkRetryIsAllowed(item, missingArtwork);
+  item.qualityRetry.hidden = !showRetry;
   item.qualityWarning.hidden = !show;
   item.canvas?.closest('.proxy-card-item')?.classList.toggle('is-unavailable', !!unavailable || Boolean(checkedFailure));
-  if (!show && hadFocus) (item.editBtn ?? item.qtyInput)?.focus();
+  if (!showRetry && hadFocus) (item.editBtn ?? item.qtyInput)?.focus();
 }
 
 /**
@@ -3180,7 +3299,7 @@ function showTileUnavailable(item, results) {
   ctx.fillRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
   item.painted = null;
   item.paintedMode = undefined;
-  syncTileQuality(item, results, true);
+  syncTileQuality(item, results, true, currentSelectedArtworkMissing(item));
   refreshPrintPreview();
 }
 
@@ -3191,13 +3310,13 @@ function tileBlocked(item) {
 
 /**
  * Retry on a tile: shared release-file failures refresh their subscribers and the editor.
- * Only the clicked tile can also retry its missing selected original through the catalog admission.
+ * Only the clicked tile can also retry its missing selected picture through the catalog admission.
  */
 function retryTileSources(item) {
   if (!state.deck.includes(item)) return;
   const pendingArtwork = convertedArtworkActions.get(item);
   if (pendingArtwork?.directRetry && pendingArtwork.isCurrent()) return;
-  const retryArtwork = currentPinnedArtworkMissing(item);
+  const retryArtwork = selectedArtworkRetryIsAllowed(item, currentSelectedArtworkMissing(item));
   if (retryArtwork && pendingArtwork?.isCurrent()) return;
   const ids = [...new Set((item.quality?.sources ?? []).filter((s) => s.failures.length > 0).map((s) => s.assetId))];
   const failure = checkedArtFailure(item);
@@ -11217,8 +11336,12 @@ async function runImport(work) {
     messagesDuringImport = [];
     if (owner === statusOwner) {
       if (language) {
-        const type = statusType === 'error' ? 'error' : language.type;
-        writeStatus(owner, `${dom.statusMessage.textContent} ${language.text}`.trim(), type);
+        if (deckSummaryNotes) {
+          writeDeckSummary(owner, [...deckSummaryNotes, language]);
+        } else {
+          const type = statusType === 'error' ? 'error' : language.type;
+          writeStatus(owner, `${dom.statusMessage.textContent} ${language.text}`.trim(), type);
+        }
       }
       addNotices(queued);
     } else if (queued.length > 0 || language || (importResult && importResult.type !== 'success')) {
@@ -11462,16 +11585,9 @@ async function loadDeck(owner, { replaceList, includeSide, destination, artPref 
     writeStatus(owner, [language.text, ...misses].join(' '), 'error');
     return;
   }
-  if (language) misses.push(language.text);
-  const summary = t(state.lang, 'loadedSummary', {
-    unique: state.deck.length,
-    copies: deckTotals().total,
-  });
-  if (misses.length > 0) {
-    writeStatus(owner, `${summary} ${misses.join(' ')}`, 'warn');
-  } else {
-    writeStatus(owner, summary, 'success');
-  }
+  const notes = misses.map((text) => ({ text, type: 'warn' }));
+  if (language) notes.push(language);
+  writeDeckSummary(owner, notes);
 }
 
 // Each value once, in the order first given (a card listed under two sections is named once)
@@ -11682,13 +11798,7 @@ function reportRefresh(outcome, owner, originatingImport) {
     writeStatus(owner, language.text, 'error');
     return;
   }
-  const totalCopies = state.deck.reduce((sum, item) => sum + item.qty, 0);
-  const summary = t(state.lang, 'loadedSummary', {
-    unique: state.deck.length,
-    copies: totalCopies,
-  });
-  if (language) writeStatus(owner, `${summary} ${language.text}`, 'warn');
-  else writeStatus(owner, summary, 'success');
+  writeDeckSummary(owner, language ? [language] : []);
 }
 
 /**
