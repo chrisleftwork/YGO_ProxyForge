@@ -13130,8 +13130,9 @@ function bindEvents() {
           writeStatus(owner, t(state.lang, key), outcome.saveFailed ? 'warn' : 'success');
         } else if (outcome.status === 'cancelled') writeStatus(owner, t(state.lang, 'pdfJobCancelled'), 'info');
         else if (outcome.error === 'request') {
-          const key = outcome.reason === 'invalid-custom-back' ? 'backImageError' : 'pdfJobContentFailed';
-          reportExportFailure(owner, key);
+          const key = outcome.reason === 'invalid-custom-back' ? 'backImageError' :
+            outcome.reason === 'title-unavailable' ? 'pdfJobTitleFailed' : 'pdfJobContentFailed';
+          reportExportFailure(owner, key, outcome.reason === 'title-unavailable' ? { name: outcome.name } : undefined);
         }
         else reportExportFailure(owner, outcome.error === 'outdated' ? 'serverOutdated' : 'pdfJobTransportFailed');
         break;

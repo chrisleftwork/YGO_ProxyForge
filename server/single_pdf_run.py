@@ -15,7 +15,7 @@ from PIL import Image
 from . import assets, config, renderer
 from .art_placement import ArtworkError, MAX_SOURCE_PIXELS, OriginalDecoderOwner, open_admitted_original, sniff_mime
 from .pdf_builder import PAPER_SIZES_MM, _checked_plain, compute_layout
-from .single_pdf_plan import SinglePDFError, prepare_pack
+from .single_pdf_plan import SinglePDFError, prepare_pack, title_refusal
 from .single_pdf_writer import PDFSpool, PDFSpoolCancelled, PDFSpoolError
 
 
@@ -179,6 +179,11 @@ class SinglePDFRun:
                 raise SinglePDFError("material", "required-asset-unavailable", issues=[{
                     "assetId":error.asset_id, "copyIds":list(error.copy_ids),
                     "failures":[{"variant":error.variant,"reason":error.failure}],"standardUsable":None}]) from error
+            except renderer.OrdinaryTextUnavailable as error:
+                refusal = title_refusal(error, front)
+                if refusal is not None:
+                    raise refusal from error
+                raise
             finally:
                 release = []
                 if canvas is not None:

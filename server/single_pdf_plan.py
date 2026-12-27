@@ -26,6 +26,18 @@ class SinglePDFError(Exception):
         self.kind, self.reason, self.detail = kind, reason, detail
 
 
+def title_refusal(error, front):
+    """Name deterministic title drawing refusals without inventing fit counts."""
+    detail = error.detail
+    if (detail.get("role") in ("name", "legacyTitle")
+            and detail.get("reason") in ("ink-outside-box", "unmeasurable", "unsupported-paint-style",
+                                         "protected-background-unavailable", "raster-budget")
+            and not isinstance(error.__cause__, MemoryError)):
+        return SinglePDFError("request", "title-unavailable", tileId=front["tileId"],
+                              copyIds=list(front["copyIds"]), name=front["model"].get("name", ""))
+    return None
+
+
 _HEX = re.compile(r"sha256:[0-9a-f]{64}\Z")
 
 
@@ -112,9 +124,15 @@ def parse_plan(metadata):
             if value["editGroupId"] in groups and groups[value["editGroupId"]] != group:
                 raise PdfRequestError("The PDF artwork group is not valid.")
             groups[value["editGroupId"]] = group
-            renderer.validate_composition_model(value["model"])
-            expected = renderer.plan_checked_ordinary_front(value["model"], options["watermark"], value["editionPlan"],
-                assets.ordinary_face_policy, title_plan=renderer.selected_title_plan(value["model"]), frame_opacity=values["frameOpacity"])
+            try:
+                renderer.validate_composition_model(value["model"])
+                expected = renderer.plan_checked_ordinary_front(value["model"], options["watermark"], value["editionPlan"],
+                    assets.ordinary_face_policy, title_plan=renderer.selected_title_plan(value["model"]), frame_opacity=values["frameOpacity"])
+            except renderer.OrdinaryTextUnavailable as error:
+                refusal = title_refusal(error, value)
+                if refusal is not None:
+                    raise refusal from error
+                raise
             front = _checked_freeze({**value, "watermark": options["watermark"], **expected})
             fronts.append(front)
             art_by_tile[front["tileId"]] = art

@@ -581,7 +581,8 @@ export function createPdfJobController(deps) {
     trace('error', { kind });
     if (kind !== 'transport') {
       finish('failed', { error: kind, ...(kind === 'request' && error?.detail?.reason === 'invalid-custom-back'
-        ? { reason: 'invalid-custom-back' } : {}) });
+        ? { reason: 'invalid-custom-back' } : owner.job.singleNative && kind === 'request' && error?.detail?.reason === 'title-unavailable' &&
+          typeof error.detail.name === 'string' ? { reason: 'title-unavailable', name: error.detail.name } : {}) });
       return;
     }
     // A transport or generic failure: no count, no clock, no consent; Retry or Cancel
@@ -979,6 +980,7 @@ export function createPdfJobPanel(el, host) {
       if (o.status === 'cancelled') return tr('pdfJobCancelled');
       if (o.status === 'fit') return tr('fitExportTitle');
       if (o.status === 'failed') {
+        if (o.error === 'request' && o.reason === 'title-unavailable') return tr('pdfJobTitleFailed', { name: o.name });
         const key = o.error === 'outdated' ? 'pdfJobServerOld' : o.error === 'request' ? 'pdfJobContentFailed' : 'pdfJobTransportFailed';
         return tr(key);
       }

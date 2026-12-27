@@ -1424,9 +1424,14 @@ function singlePdfFailure(body, request) {
       pdfFrontArtLayers(art).some((ref) => ref.attachmentId === body.attachmentId),
     'Single PDF missing artwork differs from the selected original', 'protocol');
     detail = body;
+  } else if (body?.kind === 'request' && body.reason === 'title-unavailable' &&
+      singleFields(body, ['kind', 'reason', 'tileId', 'copyIds', 'name'])) {
+    singleCardOrder([body], request.projection.fronts);
+    detail = body;
   } else {
     requireNative(body && singleFields(body, ['kind', 'reason']) &&
       ['request', 'capacity', 'cancelled', 'internal'].includes(body.kind) &&
+      !(body.kind === 'request' && body.reason === 'title-unavailable') &&
       typeof body.reason === 'string' && SINGLE_PDF_REASON.test(body.reason),
     'Invalid single PDF failure', 'protocol');
     detail = body;
