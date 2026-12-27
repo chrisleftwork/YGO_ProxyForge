@@ -120,12 +120,13 @@ class PDFSpool:
             target.write(compressor.flush())
         self._check()
 
-    def _add_bleed(self, image, bleed_px):
+    def _add_bleed(self, image, bleed_px, *, preserve_alpha=False):
         # Match the existing local print geometry, but own and close every
         # temporary image so a 300-card attempt does not retain them.
         source = image.convert("RGB")
         width, height = source.size
         output = Image.new("RGB", (width + 2 * bleed_px, height + 2 * bleed_px), (0, 0, 0))
+        alpha_source = alpha_output = None
         inset, pad = 4, bleed_px + 4
         span_w, span_h = width - 2 * inset, height - 2 * inset
         pieces = (
@@ -139,6 +140,11 @@ class PDFSpool:
             ((width-1-inset,inset,width-inset,height-inset),(pad,span_h),(bleed_px+width-inset,pad)),
         )
         try:
+            if preserve_alpha:
+                # Resize alpha separately: Pillow's RGBA resize premultiplies
+                # color and can change the existing edge RGB at low opacity.
+                alpha_source = image.getchannel("A")
+                alpha_output = Image.new("L", output.size)
             for box, size, position in pieces:
                 self._check()
                 piece = source.crop(box)
@@ -150,12 +156,29 @@ class PDFSpool:
                     if scaled is not None:
                         scaled.close()
                     piece.close()
+                if alpha_source is not None:
+                    piece = alpha_source.crop(box)
+                    scaled = None
+                    try:
+                        scaled = piece.resize(size)
+                        alpha_output.paste(scaled, position)
+                    finally:
+                        if scaled is not None:
+                            scaled.close()
+                        piece.close()
             output.paste(source, (bleed_px, bleed_px))
+            if alpha_source is not None:
+                alpha_output.paste(alpha_source, (bleed_px, bleed_px))
+                output.putalpha(alpha_output)
             return output
         except BaseException:
             output.close()
             raise
         finally:
+            if alpha_output is not None:
+                alpha_output.close()
+            if alpha_source is not None:
+                alpha_source.close()
             source.close()
 
     def encode_front(self, tile_id, image, *, codec, border_px=0, bleed_px=0):
@@ -184,7 +207,7 @@ class PDFSpool:
                     tile.close()
             prepared = _with_cut_border(pixel, border_px) if border_px else pixel.copy()
             if bleed_px:
-                extended = self._add_bleed(prepared, bleed_px)
+                extended = self._add_bleed(prepared, bleed_px, preserve_alpha=codec == "lossless")
                 prepared.close()
                 prepared = extended
             fd, color_path = self._new_file("color-")
