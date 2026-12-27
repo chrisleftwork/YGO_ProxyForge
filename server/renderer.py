@@ -3037,7 +3037,7 @@ def _emboss_title_pixels(pixels: bytes, width: int, height: int) -> bytes:
 
 
 def prepare_checked_selected_title(job, front, *, operation, generation, is_current, pattern_identity=None,
-                                   frame_opacity=1):
+                                   frame_opacity=1, art_mode=None):
     """The native selected-title contribution for a genuine checked front.
 
     The owner supplies the registered pattern identity for an active pattern,
@@ -3382,7 +3382,9 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
                             if pattern_lease.pattern_image() is not pattern:
                                 raise source_failure(plan["patternId"], "invalid")
                             fill = own(canvas.crop((60, 0, 60 + _TITLE_LAYER_WIDTH, _TITLE_LAYER_HEIGHT)))
-                            if snapshot["drawPlan"].get("linkProtection"):
+                            draw_plan = snapshot["drawPlan"]
+                            if draw_plan.get("linkProtection") or (
+                                    art_mode == "normal" and draw_plan.get("normalProtection")):
                                 # Match the browser matte on the temporary title layer before blending.
                                 matte = own(Image.new("RGBA", fill.size, "#121212"))
                                 matte.alpha_composite(fill)
@@ -3778,7 +3780,8 @@ def prepare_checked_front(job, front, material, *, operation, generation, is_cur
             frame_opacity=values["frameOpacity"]))
         title = acquire(lambda: prepare_checked_selected_title(
             job, front, operation=operation, generation=generation, is_current=child_current,
-            pattern_identity=material["patternIdentity"], frame_opacity=values["frameOpacity"]))
+            pattern_identity=material["patternIdentity"], frame_opacity=values["frameOpacity"],
+            art_mode=art["mode"]))
         if ordinary is None or (title is None) != (title_plan is None):
             raise OrdinaryTextUnavailable("front", "invalid-owner-material")
         fits = ordinary["fits"]

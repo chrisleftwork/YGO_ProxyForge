@@ -1721,7 +1721,7 @@ export function embossTitlePixels(pixels, width, height) {
 }
 
 function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLayer = titleLayer,
-  protectedInk = false, checkedLinkMatte = false) {
+  protectedInk = false, checkedPatternMatte = false) {
   assertSelectedTitleCurrent(title);
   const { plan } = title;
   if (!plan.runs.length) return;
@@ -1740,7 +1740,7 @@ function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLaye
     // Reference pattern is laid over the actual frame/title background, then clipped to glyph alpha.
     fillCtx.drawImage(ctx.canvas, LAYOUT_CONFIG.title.x, 0, fill.width, fill.height, 0, 0, fill.width, fill.height);
     const previewMatte = protectedInk && !title.assertMaterialCurrent;
-    if (previewMatte || checkedLinkMatte) {
+    if (previewMatte || checkedPatternMatte) {
       // Back the sampled title layer with the art matte before pattern blending.
       // An opaque backdrop keeps its pixels, and the glyph mask clips the matte.
       fillCtx.globalCompositeOperation = 'destination-over';
@@ -1762,8 +1762,8 @@ function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLaye
     fillCtx.fillRect(0, 0, fill.width, fill.height);
   }
   if (title.assertMaterialCurrent || (protectedInk && plan.patternId)) {
-    // A patterned title over a faded Link must retain its protected glyph
-    // alpha in the preview as well as in checked output. Source-atop can
+    // A patterned title over a protected frame must retain its glyph alpha
+    // in the preview as well as in checked output. Source-atop can
     // otherwise erase the name where the actual backdrop is transparent.
     assertSelectedTitleCurrent(title);
     const glyph = maskCtx.getImageData(0, 0, mask.width, mask.height).data;
@@ -3230,7 +3230,7 @@ async function registerRetainedTypographyFace(material, identity, registration, 
  * output owner authenticates its private target and checked frame background
  * through paintTo's currentness predicate, including the texture sample.
  */
-export async function prepareCheckedSelectedTitle(front, material, assetMode) {
+export async function prepareCheckedSelectedTitle(front, material, assetMode, artMode = null) {
   if (!ordinaryRecord(front) || !ordinaryRecord(front.model) || !Object.isFrozen(front) ||
       !Object.isFrozen(front.model) || !Object.isFrozen(material) || !ordinaryRecord(front.front) ||
       !Object.isFrozen(front.front) || !Array.isArray(material?.fronts) || !Object.isFrozen(material.fronts) ||
@@ -3243,8 +3243,10 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode) {
   }
   material.assertCurrent();
   const plan = front.front.titlePlan;
-  const protectedInk = needsProtectedInk(front.front.drawPlan);
-  const checkedLinkMatte = Boolean(front.front.drawPlan?.linkProtection);
+  const drawPlan = front.front.drawPlan;
+  const protectedInk = needsProtectedInk(drawPlan);
+  const checkedPatternMatte = Boolean(drawPlan?.linkProtection ||
+    (artMode === 'normal' && drawPlan?.normalProtection));
   if (JSON.stringify(plan) !== JSON.stringify(selectedTitlePlan(front.model)) ||
       JSON.stringify(front.front.providerRequirement) !== JSON.stringify(selectedTitleProviderRequirement(plan))) {
     throw new OrdinaryTextUnavailable('name', 'invalid-owner-material');
@@ -3475,7 +3477,7 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode) {
             ctx.shadowColor = 'transparent';
             ctx.filter = 'none';
             paintSelectedTitle(ctx, front.model, title, pattern, getModelFrameStyle(front.model).title,
-              makeLayer, protectedInk, checkedLinkMatte);
+              makeLayer, protectedInk, checkedPatternMatte);
             assertCurrent();
           } finally {
             ctx.restore();
@@ -4367,7 +4369,7 @@ async function composeOwnedCheckedFront(front, material, {
       }
     }
     const ordinary = await acquire(() => prepareCheckedOrdinaryText(front, material));
-    const title = await acquire(() => prepareCheckedSelectedTitle(front, material, requested));
+    const title = await acquire(() => prepareCheckedSelectedTitle(front, material, requested, art.mode));
     if (ordinary?.front !== front || ordinary.material !== material ||
         Boolean(title) !== Boolean(sourcePlan.titlePlan) || (title && (title.front !== front || title.material !== material))) {
       throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
