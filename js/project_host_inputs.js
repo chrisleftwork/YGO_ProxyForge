@@ -1886,13 +1886,8 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
   };
   try {
     assertOwner();
-    const projection = owner.projection();
-    const paired = projection.requirements.some(({ requirement }) => sourceVariants(requirement.id) === 'paired');
-    if (assetMode === 'lossless' && paired) {
-      // Existing PDF recovery accepts ordinary ID-only or detached-stage roles.
-      // Live raw-assessment role access remains an explicit owner dependency.
-      liveCheckedFail('live-paired-recovery-unavailable');
-    }
+    // The requested-only loader authenticates the exact variant for every owner.
+    // Live role reads use those selected materials without entering PDF quality recovery.
     input = owner.beginAttempt({ jobId, attempt: 0, policy: 'requested', approved: [], signal });
     raw = await input.prepareMaterial();
     guardedPreparedImageMaterials.add(raw);

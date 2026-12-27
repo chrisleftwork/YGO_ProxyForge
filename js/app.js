@@ -82,7 +82,7 @@ import {
   createConvertedArtworkAdmission,
   isRecoveredCatalogViewCurrent,
   retryAssetSources,
-  backSource, isKnownSource, resolveSource, sourceGeneration, sourceVariants, variantFor,
+  backSource, isKnownSource, resolveSource, sourceGeneration, sourcePath, sourceVariants, variantFor,
 } from './assets.js';
 import {
   CARD_WIDTH,
@@ -6681,7 +6681,7 @@ function updateImagePublication() {
   imagePublicationFailure = null;
   imagePreparation = attempt;
   imagePublicationEpoch++;
-  void prepareImagePublication(attempt);
+  attempt.done = prepareImagePublication(attempt);
 }
 
 async function prepareImageFrame(frame, operation, signal, current) {
@@ -7856,24 +7856,25 @@ async function prepareLiveCheckedFronts(attempt) {
           !material || !Object.isFrozen(material) || material.jobId !== jobId || material.snapshotId !== deck.snapshotId ||
           material.attempt !== 0 || material.policy !== 'requested' || !liveRoleReader ||
           !Array.isArray(material.requirements) || !Object.isFrozen(material.requirements) ||
+          !Array.isArray(material.entries) || !Object.isFrozen(material.entries) ||
+          material.entries.length !== material.requirements.length ||
           !Array.isArray(material.fronts) || material.fronts.length !== owners.length ||
           !Array.isArray(material.runs) || material.runs.length !== items.length ||
           material.runs.some((run, i) => run.model !== items[i].model || !sameSourceValue(run.copyIds, items[i].copyIds))) {
         throw new ProjectError('binding-unavailable', { slot: 'requires', reason: 'live-selected-material' });
       }
       const deckCopyIds = deck.copies.map(({ copyId }) => copyId);
-      for (const { requirement, copyIds } of material.requirements) {
+      for (const [i, { requirement, copyIds }] of material.requirements.entries()) {
         const { id, kind } = requirement;
         const variants = sourceVariants(id);
+        const selected = material.entries[i];
+        const pairedPath = variants === 'paired' ? `assets/${sourcePath(id, variantFor(id, assetMode))}` : null;
         const copyOwners = new Set(copyIds);
         if ((!variants && kind !== 'font' && !(kind === 'render' && id === 'name-recipes')) ||
+            selected?.kind !== kind || selected.id !== id || (pairedPath && selected.path !== pairedPath) ||
             !Array.isArray(copyIds) || !Object.isFrozen(copyIds) ||
             !sameSourceValue(copyIds, deckCopyIds.filter((copyId) => copyOwners.has(copyId)))) {
-          throw new ProjectError('binding-unavailable', { slot: 'requires', reason: 'live-selected-material', id });
-        }
-        if (assetMode === ASSET_MODE_LOSSLESS && variants === 'paired') {
-          throw new ProjectError('binding-unavailable', { slot: 'requires',
-            reason: 'live-paired-recovery-unavailable', id, copyIds });
+          throw new ProjectError('binding-unavailable', { slot: 'requires', reason: 'live-selected-material', id, copyIds });
         }
       }
       assertMarkedBackSelection(markedBack, markedHandle, material);
@@ -11306,6 +11307,23 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
   return { ok: true };
 }
 
+// A preliminary redraw can finish before the replacement C07 publication owns the placed inputs.
+// Wait for the normal publication work while the split still owns the same source copy.
+async function awaitSplitImagePublication(isCurrent) {
+  while (isCurrent() && (!imagePublication || !imageFrameIsCurrent(imagePublication.frame))) {
+    const draws = state.deck.flatMap((item) => item.drawn ? [item.drawn.promise] : []);
+    if (draws.length) {
+      await Promise.all(draws);
+      continue;
+    }
+    scheduleImagePublication();
+    await Promise.resolve();
+    const preparation = imagePreparation;
+    if (!preparation) return;
+    await preparation.done;
+  }
+}
+
 /**
  * ✂ on a tile: opens the editor on its last copy alone, as a draft: a new tile and a new edit
  * group starting from a copy of the tile's edits, its photo copied, nothing in the deck changed.
@@ -11398,6 +11416,9 @@ async function startSplit(source) {
     }
   }
   if (pendingSplit !== split) return;
+  if (source.restoredSource?.uploadOnly || committedArtGroups.has(split.sourceGroupId)) {
+    await awaitSplitImagePublication(isCurrent);
+  }
   // An earlier editor may have finished preparing while the photo was being read. Leave its
   // form and focus alone rather than opening this split over it.
   if (dom.cardEditModal.open || !isCurrent()) {
