@@ -1671,6 +1671,15 @@ function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLaye
     if (!patternImage) throw titleFailure(title, plan.patternId, 'missing');
     // Reference pattern is laid over the actual frame/title background, then clipped to glyph alpha.
     fillCtx.drawImage(ctx.canvas, LAYOUT_CONFIG.title.x, 0, fill.width, fill.height, 0, 0, fill.width, fill.height);
+    if (protectedInk && !title.assertMaterialCurrent) {
+      // Normal art does not cover the title behind a faded Link frame.
+      // Back only the temporary pattern layer with the card's art matte.
+      // An opaque overframe backdrop stays intact, and the glyph mask below
+      // keeps the matte out of the visible card background.
+      fillCtx.globalCompositeOperation = 'destination-over';
+      fillCtx.fillStyle = '#121212';
+      fillCtx.fillRect(0, 0, fill.width, fill.height);
+    }
     fillCtx.globalCompositeOperation = plan.patternBlendMode;
     fillCtx.drawImage(patternImage, box.x, box.y, box.width, box.height);
   } else {
