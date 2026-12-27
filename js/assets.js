@@ -1652,6 +1652,7 @@ function isCatalogArtworkPair(primaryUrl, fallbackUrl) {
 const rejectedOriginalIdentity = new WeakSet();
 const convertedArtworkAdmissions = new WeakSet();
 const convertedCatalogAttempts = new WeakMap();
+const usedDirectRetries = new WeakSet();
 
 /** One readable, checked original response provides both the drawn image and private bytes. */
 function loadOriginalArtwork(address) {
@@ -1761,9 +1762,11 @@ function loadCatalogArtwork(primaryUrl, selectedAddress) {
   return promise;
 }
 
-/** The App mints this only after verifying the committed ordinary selected C02 owner. */
-export function createConvertedArtworkAdmission({ root, cardJson, selection, canvas, signal, isCurrent, deadlineMs }) {
-  const admission = Object.freeze({ root, cardJson, selection, canvas, signal, isCurrent, deadlineMs });
+/** The App mints this only after verifying the committed ordinary selected C02 owner.
+ * A deliberate Retry click can supply its own one-use object as directRetry.
+ */
+export function createConvertedArtworkAdmission({ root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, directRetry }) {
+  const admission = Object.freeze({ root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, directRetry });
   convertedArtworkAdmissions.add(admission);
   return admission;
 }
@@ -1880,26 +1883,42 @@ async function acquireConvertedArtwork(attempt, request) {
     isCurrent: captured.isCurrent, copyBytes: captured.copyBytes };
 }
 
+function checkedDirectAttempt(selectedAddress) {
+  const direct = { promise: null, failed: false };
+  direct.promise = loadOriginalArtwork(selectedAddress).then(
+    () => ({ failure: null, availableForConversion: false }),
+    (error) => {
+      direct.failed = true;
+      const failure = error instanceof ArtSourceError ? error : new ArtSourceError('unusable', 'damaged');
+      return { failure, availableForConversion: failure.kind === 'unavailable' && !rejectedOriginalIdentity.has(error) };
+    },
+  );
+  return direct;
+}
+
 function checkedCatalogPairAttempt(admission, primaryUrl, selectedAddress) {
   let attempts = convertedCatalogAttempts.get(admission.root);
   if (!attempts) {
     attempts = new Map();
     convertedCatalogAttempts.set(admission.root, attempts);
   }
-  const existing = attempts.get(primaryUrl);
-  if (existing) return existing;
 
-  // The canonical proxy URL names the entire approved pair. Keep its direct disposition and
-  // converted debit in this root, including after cancellation, retirement or a failed reply.
-  const direct = loadOriginalArtwork(selectedAddress).then(
-    () => ({ failure: null, availableForConversion: false }),
-    (error) => {
-      const failure = error instanceof ArtSourceError ? error : new ArtSourceError('unusable', 'damaged');
-      return { failure, availableForConversion: failure.kind === 'unavailable' && !rejectedOriginalIdentity.has(error) };
-    },
-  );
+  const { directRetry } = admission;
+  const retry = typeof directRetry === 'object' && directRetry !== null && !usedDirectRetries.has(directRetry);
+  // A click during a pending lookup joins that lookup and spends its token there.
+  if (retry) usedDirectRetries.add(directRetry);
+
+  const existing = attempts.get(primaryUrl);
+  if (existing) {
+    if (retry && existing.direct.failed) existing.direct = checkedDirectAttempt(selectedAddress);
+    return existing;
+  }
+
+  // The canonical proxy URL names the entire approved pair. Retrying the direct lookup
+  // leaves this record and its conversion debit in the stable owner root.
   const attempt = {
-    direct, controller: new AbortController(), subscribers: new Map(), conversionStarted: false,
+    direct: checkedDirectAttempt(selectedAddress), controller: new AbortController(),
+    subscribers: new Map(), conversionStarted: false,
     pending: null, picture: null, failure: null,
   };
   attempts.set(primaryUrl, attempt);
@@ -1939,13 +1958,16 @@ async function loadCheckedCatalogArtwork(primaryUrl, selectedAddress, admission)
     return viewArtwork(null, 'missing', null);
   }
   const attempt = checkedCatalogPairAttempt(admission, primaryUrl, selectedAddress);
+  const directAttempt = attempt.direct;
   let direct;
   try {
-    direct = await waitForSelectedArtwork(attempt.direct, admission);
+    direct = await waitForSelectedArtwork(directAttempt.promise, admission);
   } catch {
     return viewArtwork(null, 'missing', null);
   }
-  if (!selectedAcquisitionIsCurrent(admission)) return viewArtwork(null, 'missing', null);
+  if (directAttempt !== attempt.direct || !selectedAcquisitionIsCurrent(admission)) {
+    return viewArtwork(null, 'missing', null);
+  }
   const original = originalArtworkCache.get(selectedAddress);
   if (original?.original.isCurrent()) return original;
 

@@ -2272,12 +2272,16 @@ function paintKey(model, watermark, assetMode) {
  */
 function renderDeckItem(item, { qualityOnly = false, artworkAction = null } = {}) {
   if (tilesById.get(item.tileId) !== item) return Promise.resolve();
-  if (historyProjection || historyProjectionFailed || item.historyDrawFailed ||
-      !historyPublicationIsCurrent() || !historySourceIsCurrent(item)) {
+  if (tileNeedsHistoryProjection(item)) {
     return projectHistoryForArtworkAction(artworkAction);
   }
   if (qualityOnly) item.qualityRefreshing = true;
   return drawDeckItem(item, qualityOnly, historyPublished, artworkAction);
+}
+
+function tileNeedsHistoryProjection(item) {
+  return historyProjection || historyProjectionFailed || item.historyDrawFailed ||
+    !historyPublicationIsCurrent() || !historySourceIsCurrent(item);
 }
 
 // A deliberate action may need a fresh C05/history projection before it
@@ -2299,10 +2303,14 @@ function revokeStaleConvertedArtworkActions() {
   }
 }
 
-// Called only after a deliberate Load or artwork selection was committed.
+// Called after a deliberate Load, artwork selection or Retry.
 // The tile map is P04's stable root across revisions and reselection.
-async function renderSelectedCatalogArtwork(items, targets, ready) {
-  if (ready?.state !== 'ready' || getReferenceState() !== ready) return renderDeckItems(targets);
+async function renderSelectedCatalogArtwork(items, targets, ready, { directRetry, qualityOnly = false } = {}) {
+  const redrawWithoutAdmission = () => {
+    if (directRetry && !qualityOnly) return;
+    return renderDeckItems(targets, undefined, { qualityOnly });
+  };
+  if (ready?.state !== 'ready' || getReferenceState() !== ready) return redrawWithoutAdmission();
   const doc = deckDoc;
   const root = tilesById;
   const lang = state.lang;
@@ -2336,6 +2344,7 @@ async function renderSelectedCatalogArtwork(items, targets, ready) {
     retireConvertedArtworkAction(item);
     const action = {
       root, card, canvas, serviceId, artworkId: tile.artworkId, artIndex, address, artworkUrl, deadlineMs,
+      directRetry,
       controller: new AbortController(), waitingForHistory: false, draw: null,
       isCurrent: () => convertedArtworkActions.get(item) === action && !action.controller.signal.aborted &&
         Date.now() < deadlineMs && doc === deckDoc && root === tilesById && root.get(tile.tileId) === item &&
@@ -2353,14 +2362,14 @@ async function renderSelectedCatalogArtwork(items, targets, ready) {
     convertedArtworkActions.set(item, action);
     actions.set(item, action);
   }
-  if (actions.size === 0) return renderDeckItems(targets);
+  if (actions.size === 0) return redrawWithoutAdmission();
 
   const retire = () => {
     for (const [item, action] of actions) retireConvertedArtworkAction(item, action);
   };
   const timer = setTimeout(retire, Math.max(0, deadlineMs - Date.now()));
   try {
-    const result = await renderDeckItems(targets, actions);
+    const result = await renderDeckItems(targets, actions, { qualityOnly });
     if (historyProjection && [...actions.values()].some((action) => action.waitingForHistory)) await historyProjection;
     return result;
   } finally {
@@ -2382,7 +2391,7 @@ function admitSelectedArtwork(item, action, currentBase, model, isCurrent) {
   action.draw = draw;
   return createConvertedArtworkAdmission({
     root: action.root, cardJson, selection, canvas: action.canvas, signal: action.controller.signal,
-    deadlineMs: action.deadlineMs,
+    deadlineMs: action.deadlineMs, directRetry: action.directRetry,
     isCurrent: () => action.isCurrent() && item.draws === draw && item.artIndex === action.artIndex && isCurrent(),
   });
 }
@@ -2581,8 +2590,42 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         showTileUnavailable(item, results);
         await fit;
       };
+      const publishViewPaint = (paint, draw, missingArtwork = null) => {
+        const sources = paint.results ?? [];
+        const degraded = missingArtwork !== null || sources.some((source) => source.failures.length > 0);
+        item.painted = degraded ? `${key}#degraded` : key;
+        item.paintedMode = assetMode;
+        const fit = missingArtwork ? publishModel() : publishModel(draw, paintCurrent, admission);
+        syncTileQuality(item, sources, false, missingArtwork);
+        syncArtLabel(item, model.artIndex ?? item.artIndex);
+        return fit;
+      };
+      const paintWithoutSelectedArtwork = async () => {
+        // Keep the accepted model's selected address, but do not acquire it for this view-only draw.
+        const missingArtView = { ...model, artworkUrl: '', artworkFallbackUrl: '' };
+        let paint;
+        try {
+          paint = await Promise.race([
+            prepareCard(missingArtView, view.watermark, assetMode, { policy: 'view' }), replaced,
+          ]);
+        } catch (error) {
+          if (!current() || restartIfRetired()) return;
+          if (!(error instanceof AssetSourceError)) throw error;
+          await showUnavailable(error.results ?? []);
+          return;
+        }
+        if (!current() || item.canvas !== canvas || restartIfRetired() || !paint) return;
+        paint(canvas);
+        if (!current() || item.canvas !== canvas || restartIfRetired()) return;
+        await publishViewPaint(paint, null, binding);
+        if (current()) refreshPrintPreview();
+      };
       if (fence && !admission && !retainedRead && !localPhoto) {
-        await showUnavailable([]);
+        if (fence === 'attempted' && !binding.customArtUrl && !binding.artGroup && !binding.restoredSource) {
+          await paintWithoutSelectedArtwork();
+        } else {
+          await showUnavailable([]);
+        }
         return;
       }
 
@@ -2683,32 +2726,28 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         paint = await Promise.race([prepared, replaced]);
       } catch (err) {
         if (!current() || restartIfRetired()) return;
-        if (!(err instanceof AssetSourceError) && (!admission || admission.isCurrent())) throw err;
-        if (admission) retireConvertedArtworkAction(item, artworkAction);
-        await showUnavailable(err.results ?? []);
+        if (err instanceof AssetSourceError) {
+          if (admission) retireConvertedArtworkAction(item, artworkAction);
+          await showUnavailable(err.results ?? []);
+        } else if (admission && !admission.isCurrent()) {
+          retireConvertedArtworkAction(item, artworkAction);
+          await paintWithoutSelectedArtwork();
+        } else {
+          throw err;
+        }
         return;
       }
       if (!current() || item.canvas !== canvas || restartIfRetired() || !paint) return;
       if (admission && !admission.isCurrent()) {
         retireConvertedArtworkAction(item, artworkAction);
-        await showUnavailable([]);
+        await paintWithoutSelectedArtwork();
         return;
       }
       const draw = paint(canvas);
       if (!current() || item.canvas !== canvas || restartIfRetired()) return;
-      // The C04 result of every source drawn (js/renderer.js names them `results`)
-      const sources = paint.results ?? [];
-      const degraded = sources.some((s) => s.failures.length > 0);
-      // A tile drawn with a Lo-Fi stand-in is never taken for the Hi-Fi card
-      item.painted = degraded ? `${key}#degraded` : key;
-      item.paintedMode = assetMode;
-      fitChecked = publishModel(draw, paintCurrent, admission);
-      if (admission) {
-        retireConvertedArtworkAction(item, artworkAction);
-      }
-      syncTileQuality(item, sources, false);
-      // The count says which artwork the tile shows now
-      syncArtLabel(item, model.artIndex ?? item.artIndex);
+      const missingArtwork = admission && draw.branch === 'missing' ? binding : null;
+      fitChecked = publishViewPaint(paint, draw, missingArtwork);
+      if (admission) retireConvertedArtworkAction(item, artworkAction);
     } finally {
       if (admission) retireConvertedArtworkAction(item, artworkAction);
       if (retainedRead && retainedRead.state.read === retainedRead) abortSelectedArtworkRead(retainedRead.state);
@@ -2813,10 +2852,17 @@ function rerenderAllCards() {
   return pendingRerender;
 }
 
-async function renderDeckItems(items, artworkActions) {
+async function renderDeckItems(items, artworkActions, { qualityOnly = false } = {}) {
+  if (qualityOnly && artworkActions?.size && items.some(tileNeedsHistoryProjection)) {
+    // Give the shared projection the artwork action before it starts any tile draws.
+    for (const action of artworkActions.values()) {
+      if (action.isCurrent()) action.waitingForHistory = true;
+    }
+    return requestHistoryProjection();
+  }
   // Every sibling settles before the requested deck presentation finishes.
   const results = await Promise.allSettled(items.map((item) =>
-    renderDeckItem(item, { artworkAction: artworkActions?.get(item) })));
+    renderDeckItem(item, { qualityOnly, artworkAction: artworkActions?.get(item) })));
   const failure = results.find((result) => result.status === 'rejected');
   if (failure) throw failure.reason;
   return results.map((result) => result.value);
@@ -2887,8 +2933,8 @@ function setAssetMode(mode) {
 
 // ---------------------------------------------------------------------------------------------
 // Card image quality on each tile (C04 v1): a Hi-Fi file that fails is replaced by its own Lo-Fi
-// file on the cards that use it, with a warning and Retry beside the card; a source with no usable
-// file leaves the card unavailable, never drawn without it.
+// file on the cards that use it, with a warning and Retry beside the card. A required release
+// file with no usable version leaves the card unavailable.
 
 // The tile part each source role names in a warning
 const QUALITY_PART_KEYS = {
@@ -2938,24 +2984,37 @@ function showCheckedFrontFailure() {
  * prepareCard), or from item.quality when sources is left out (a language change). A tile with no
  * failed source shows neither; focus on a Retry that goes away moves to the tile's Edit button.
  */
-function syncTileQuality(item, sources = item.quality?.sources ?? [], unavailable = item.quality?.unavailable) {
-  item.quality = { sources, unavailable: !!unavailable };
+function syncTileQuality(item, sources, unavailable, missingArtwork = null) {
+  if (sources === undefined) {
+    ({ sources = [], unavailable, missingArtwork = null } = item.quality ?? {});
+  }
+  item.quality = { sources, unavailable: !!unavailable, missingArtwork };
   if (!item.qualityWarning) return;
   const checkedFailure = checkedArtFailure(item);
   const failed = sources.filter((s) => s.failures.length > 0);
   const unusable = failed.filter((s) => s.drawn === null);
-  const show = failed.length > 0 || !!unavailable || Boolean(checkedFailure);
+  const show = failed.length > 0 || !!unavailable || Boolean(checkedFailure || missingArtwork);
   if (show) {
-    const key = unavailable ? 'qualityTileUnavailable' : 'qualityTileFallback';
-    item.qualityText.textContent = checkedFailure
-      ? t(state.lang, 'projectReason', { reason: 'binding-unavailable', slot: 'images' })
-      : t(state.lang, key, { parts: qualityParts(unavailable ? unusable : failed) });
+    const name = item.model?.name ?? item.cardJson?.name ?? '';
+    const messages = [];
+    if (checkedFailure) {
+      messages.push(t(state.lang, 'projectReason', { reason: 'binding-unavailable', slot: 'images' }));
+    } else {
+      if (missingArtwork) {
+        messages.push(t(state.lang, 'errorPinnedArtUnavailable', { cards: `${name} (${missingArtwork.artworkId})` }));
+      }
+      if (unavailable || failed.length > 0) {
+        const key = unavailable ? 'qualityTileUnavailable' : 'qualityTileFallback';
+        messages.push(t(state.lang, key, { parts: qualityParts(unavailable ? unusable : failed) }));
+      }
+    }
+    item.qualityText.textContent = messages.join(' ');
     const tiles = state.deck.filter((d) => d.section === item.section);
     item.qualityRetry.textContent = t(state.lang, 'qualityRetry');
     item.qualityRetry.setAttribute(
       'aria-label',
       t(state.lang, 'qualityRetryName', {
-        name: item.model?.name ?? item.cardJson?.name ?? '',
+        name,
         section: sectionName(item.section),
         position: tiles.indexOf(item) + 1,
       })
@@ -2984,18 +3043,23 @@ function showTileUnavailable(item, results) {
   refreshPrintPreview();
 }
 
-/** Whether a tile cannot be drawn at all (see showTileUnavailable): the print preview says so. */
+/** The print preview requires all of the tile's selected sources. */
 function tileBlocked(item) {
-  return !!item.quality?.unavailable || Boolean(checkedArtFailure(item));
+  return !!(item.quality?.unavailable || item.quality?.missingArtwork || checkedArtFailure(item));
 }
 
 /**
- * Retry on a tile: its failed sources are read again from the network (see retryAssetSources),
- * then every card still using one of them is drawn again, once, with the editor and print preview.
- * Warnings clear only when those fresh draws succeed.
+ * Retry on a tile: shared release-file failures refresh their subscribers and the editor.
+ * Only the clicked tile can also retry its missing selected original through the catalog admission.
  */
 function retryTileSources(item) {
   if (!state.deck.includes(item)) return;
+  const pendingArtwork = convertedArtworkActions.get(item);
+  if (pendingArtwork?.directRetry && pendingArtwork.isCurrent()) return;
+  const missingArtwork = item.quality?.missingArtwork;
+  const retryArtwork = missingArtwork && selectedArtworkFence(item) === 'attempted' &&
+    compositionBindingIsCurrent(item, missingArtwork);
+  if (retryArtwork && pendingArtwork?.isCurrent()) return;
   const ids = [...new Set((item.quality?.sources ?? []).filter((s) => s.failures.length > 0).map((s) => s.assetId))];
   const failure = checkedArtFailure(item);
   if (failure || ids.length) invalidateMarkedLiveFrontCohort();
@@ -3013,23 +3077,29 @@ function retryTileSources(item) {
     scheduleImagePublication();
     return;
   }
-  if (ids.length === 0) return;
-  retryAssetSources(ids);
-  refreshQualitySubscribers(ids);
-  refreshCardEditAssets();
+  if (!retryArtwork && ids.length === 0) return;
+  if (ids.length) retryAssetSources(ids);
+  refreshQualitySubscribers(ids, retryArtwork ? item : null);
+  if (ids.length) refreshCardEditAssets();
 }
 
-/** Redraws the current tile and sheet subscribers of sources already invalidated by Retry. */
-function refreshQualitySubscribers(assetIds) {
+/** Redraws the clicked artwork owner and the tiles using any invalidated release sources. */
+function refreshQualitySubscribers(assetIds, artworkOwner) {
   const ids = new Set(assetIds);
-  if (ids.size === 0) return;
-  const users = state.deck.filter((item) => {
+  const qualityOnly = ids.size > 0;
+  const users = qualityOnly ? state.deck.filter((item) => {
+    if (item === artworkOwner) return true;
     const sources = item.quality?.sources ?? [];
     return sources.some((source) => ids.has(source.assetId)) ||
       (item.model && compositionSources(item.model, state.watermark).some((id) => ids.has(id)));
-  });
-  Promise.all(users.map((item) => renderDeckItem(item, { qualityOnly: true }))).catch((err) => console.error(err));
-  refreshPrintPreview();
+  }) : [artworkOwner];
+  const redraw = artworkOwner
+    ? renderSelectedCatalogArtwork([artworkOwner], users, getReferenceState(), {
+        directRetry: Object.freeze({}), qualityOnly,
+      })
+    : renderDeckItems(users, undefined, { qualityOnly });
+  redraw.catch((error) => console.warn('[Images] Tile retry failed:', error));
+  if (qualityOnly) refreshPrintPreview();
 }
 
 /** A view (editor or print preview) reports a source problem it handles itself: logged only. */
@@ -6411,7 +6481,8 @@ function liveCheckedSourceOwner(tile, referenceContext, watermark, assetMode) {
   const key = paintKey(model, watermark, assetMode);
   const preliminaryKey = item.painted;
   const usableFallback = assetMode === ASSET_MODE_LOSSLESS && preliminaryKey === `${key}#degraded` &&
-    !item.quality?.unavailable && item.quality?.sources.some(({ failures }) => failures.length > 0);
+    !item.quality?.unavailable && !item.quality?.missingArtwork &&
+    item.quality?.sources.some(({ failures }) => failures.length > 0);
   const targetReady = Boolean(model && canvas?.isConnected && !item.drawFailure && !item.historyDrawFailed &&
     canvas.width === CARD_WIDTH && canvas.height === CARD_HEIGHT &&
     (preliminaryKey === key || usableFallback) && item.paintedMode === assetMode);
