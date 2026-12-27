@@ -58,13 +58,25 @@ test('U1: the Hi-Fi help names each language\'s Original YGO back, and no text k
 
 // The card in the deck: one tile, two artworks, a red and a blue one
 const ART = { 88990011: [200, 30, 30], 88990012: [30, 30, 200] };
+const artworkRows = (ids) => ids.map((id) => ({
+  id: Number(id), image_url: `https://images.ygoprodeck.com/images/cards/${id}.jpg`, image_url_small: '',
+  image_url_cropped: `https://images.ygoprodeck.com/images/cards_cropped/${id}.jpg`,
+}));
 const CARD = {
   id: 88990011, name: 'Fixture', type: 'Effect Monster', frameType: 'effect', attribute: 'DARK', race: 'Dragon',
   desc: 'Test', level: 4, atk: 100, def: 200,
-  card_images: Object.keys(ART).map((id) => ({
-    id: Number(id), image_url: `https://images.ygoprodeck.com/images/cards/${id}.jpg`, image_url_small: '',
-    image_url_cropped: `https://images.ygoprodeck.com/images/cards_cropped/${id}.jpg`,
-  })),
+  card_images: artworkRows(Object.keys(ART)),
+};
+// Duplicate checks C02 for both the selected and alternate IDs. Use the installed Reborn
+// pair with locally served 64 × 64 RGB PNGs so the two paints remain distinguishable.
+const DUPLICATE_CARD = {
+  id: 83764719, name: 'Wiedergeburt', type: 'Spell Card', frameType: 'spell', race: 'Normal',
+  desc: 'Test', card_images: artworkRows([83764719, 83764718]),
+};
+const DUPLICATE_RED = [200, 30, 30];
+const duplicateArtwork = {
+  83764719: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsEty/aMYywi+hcEKLNO+FgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywLKp0DxvxLbjwAAAABJRU5ErkJggg==', 'base64'),
+  83764718: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsEty/aMYywi+hcEKLO28FgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywKJbEDxSPiIxAAAAABJRU5ErkJggg==', 'base64'),
 };
 const MASTERS = losslessAssetPaths().map((p) => `assets/${p}`);
 const EFFECT_MASTER = 'assets/lossless frames/Card-effect.webp';
@@ -100,12 +112,16 @@ async function onRequest({ requestId, request }) {
   if (url.origin === new URL(srv.base).origin) return page.send('Fetch.continueRequest', { requestId });
   if (url.hostname === 'db.ygoprodeck.com') {
     const q = url.searchParams;
-    const asked = q.get('id')?.split(',').includes(String(CARD.id)) || q.get('name')?.split('|').includes(CARD.name);
-    return fulfil(requestId, asked ? 200 : 400, 'application/json', JSON.stringify(asked ? { data: [CARD] } : { error: 'No card' }));
+    const cards = [CARD, DUPLICATE_CARD].filter((card) =>
+      q.get('id')?.split(',').includes(String(card.id)) || q.get('name')?.split('|').includes(card.name));
+    return fulfil(requestId, cards.length ? 200 : 400, 'application/json',
+      JSON.stringify(cards.length ? { data: cards } : { error: 'No card' }));
   }
   // Artwork comes through the image proxy, with the card service's address as its url
   const image = url.hostname === 'wsrv.nl' ? url.searchParams.get('url') : url.hostname === 'images.ygoprodeck.com' ? url.pathname : '';
   const artworkId = /(\d+)\.jpg$/.exec(image ?? '')?.[1];
+  const bytes = duplicateArtwork[artworkId];
+  if (bytes) return fulfil(requestId, 200, 'image/png', bytes);
   const color = ART[artworkId];
   if (color) {
     if (artworkFault?.id === artworkId) {
@@ -249,7 +265,8 @@ async function setLanguage(lang) {
  * A fresh page (no storage) at this size, in this language, with the pack as given, and the
  * fixture card loaded with its first artwork. The missing-artwork case checks its own outcome.
  */
-async function openDeck({ width = 1280, height = 800, lang = 'en', pack = 'full', expectArtwork = true } = {}) {
+async function openDeck({ width = 1280, height = 800, lang = 'en', pack = 'full', card = CARD,
+  expectArtwork = true } = {}) {
   srv.rules.clear();
   for (const rel of PACKS[pack]) srv.rules.set(rel, { hide: true });
   await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -267,14 +284,17 @@ async function openDeck({ width = 1280, height = 800, lang = 'en', pack = 'full'
     document.querySelector('input[name="art-pref"][value="standard"]').click();
     document.getElementById('deck-input').value = id;
     document.getElementById('load-deck-btn').click();
-  }, String(CARD.id));
+  }, String(card.id));
   await page.waitFor(`document.querySelectorAll('#preview-grid .proxy-card-item').length === 1 && !document.getElementById('load-deck-btn').disabled`,
     15000, 'the card loaded');
   if (pack === 'full') await page.waitFor('!__h.group().hidden', 20000, 'the switch to show');
   await availabilitySettled();
   await page.eval('document.fonts.ready.then(() => true)');
   await settle(page);
-  if (expectArtwork) assert.deepEqual(await artworkColor(), ART[CARD.id], 'the tile shows the fixture\'s first artwork');
+  if (expectArtwork) {
+    const color = card === DUPLICATE_CARD ? DUPLICATE_RED : ART[card.id];
+    assert.deepEqual(await artworkColor(), color, 'the tile shows the fixture’s first artwork');
+  }
 }
 
 // The colour in the middle of the tile's artwork window
@@ -484,7 +504,26 @@ async function assertDialog(t, context, dialog, title, hint = null) {
   log(t, { ...context, control: dialog, expected: [title, hint], actual: got });
   assert.equal(got.role, 'dialog');
   assert.equal(got.name, words('de', title), `the dialog is named ${title}`);
-  if (hint) assert.equal(got.description, words('de', hint), `and described by ${hint}`);
+  if (!hint) return;
+  const expectedHint = words('de', hint);
+  if (hint !== 'editModalHint') {
+    assert.equal(got.description, expectedHint, `and described by ${hint}`);
+    return;
+  }
+  const description = await evaluate((selector) => {
+    const ids = document.querySelector(selector).getAttribute('aria-describedby').trim().split(/\s+/);
+    return ids.map((id) => ({ id, text: document.getElementById(id).textContent.trim() }));
+  }, dialog);
+  const history = [
+    words('de', 'historySourceCurrent'),
+    translate('de', 'historyLocale', { actual: 'DE' }),
+    words('de', 'historyReasonIdentityUnresolved'),
+  ].join(' · ');
+  assert.deepEqual(description, [
+    { id: 'card-edit-intro', text: expectedHint },
+    { id: 'card-edit-history', text: history },
+  ], 'the edit hint and accepted History provenance describe the dialog');
+  assert.equal(got.description, `${expectedHint} ${history}`, 'both parts are exposed to assistive technology');
 }
 
 /**
@@ -557,6 +596,8 @@ async function typeName(name) {
 }
 
 async function save() {
+  await page.waitFor(`document.querySelector('${EDIT}').open && !document.getElementById('card-edit-save-btn').disabled`,
+    10000, 'the editor draft is ready to save');
   await focus('#card-edit-save-btn');
   await press('Enter');
   await page.waitFor(`!document.querySelector('${EDIT}').open`, 5000, 'saved and closed');
@@ -628,9 +669,17 @@ for (const [width, height] of [[320, 700], [720, 800], [721, 800]]) {
   });
 
   test(`${name}, Duplicate: two equal actions, Escape adds nothing, the custom copy has its hint and opens again`, { skip: SKIP }, async (t) => {
-    await open();
-    const { duplicate } = await tileButtons(1);
+    await openDeck({ width, height, lang: 'de', card: DUPLICATE_CARD });
+    const { edit: sourceEdit, duplicate } = await tileButtons(1);
     await openWith(duplicate, DUPLICATE);
+    assert.equal(await page.eval("document.getElementById('duplicate-name').textContent"), DUPLICATE_CARD.name);
+    const alternate = DUPLICATE_CARD.card_images[1].image_url_cropped;
+    const selectedArt = '#duplicate-art-picker input:checked + img';
+    await page.waitFor(`document.querySelector(${JSON.stringify(selectedArt)})?.naturalWidth === 64`, 10000,
+      'the selected alternate artwork thumbnail');
+    const thumbnail = await evaluate((selector) => document.querySelector(selector).src, selectedArt);
+    assert.equal(new URL(thumbnail).searchParams.get('url'), alternate.replace('https://', ''),
+      'Add offers the same owner’s alternate artwork');
     await assertDialog(t, context, DUPLICATE, 'duplicateTitle');
     await assertKeyboardRound(t, context, DUPLICATE);
     const actions = await page.eval(`[...document.querySelectorAll('${DUPLICATE} .btn-row .btn')]
@@ -660,7 +709,8 @@ for (const [width, height] of [[320, 700], [720, 800], [721, 800]]) {
     await focus('#duplicate-custom-btn');
     await press('Enter');
     await page.waitFor(`document.querySelector('${EDIT}').open`, 5000, 'the card creator again');
-    assert.equal(await fieldValue('#card-edit-name'), CARD.name, 'a new copy of the card');
+    assert.equal(await fieldValue('#card-edit-card-type'), 'spell', 'the copy retains the source card type');
+    assert.equal(await fieldValue('#card-edit-name'), DUPLICATE_CARD.name, 'a new copy of the source card');
     await typeName('Kopie');
     await save();
     assert.equal(await tiles(), 2);
@@ -669,6 +719,10 @@ for (const [width, height] of [[320, 700], [720, 800], [721, 800]]) {
     await assertDialog(t, context, EDIT, 'customCardTitle', 'customCardHintReopen');
     assert.equal(await fieldValue('#card-edit-name'), 'Kopie');
     await cancel(EDIT, edit, 2);
+    await openWith(sourceEdit, EDIT);
+    assert.equal(await fieldValue('#card-edit-name'), DUPLICATE_CARD.name, 'editing the custom copy leaves the source unchanged');
+    await cancel(EDIT, sourceEdit, 2);
+    assert.deepEqual(await artworkColor(), DUPLICATE_RED, 'the catalog source retains its selected artwork');
     assert.deepEqual(page.errors, []);
   });
 }

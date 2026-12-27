@@ -13,7 +13,10 @@ import { buildCorsSafeImageUrls } from './api.js';
 import { assignSetCodeWithReceipt, formatSetCode } from './catalog.js';
 import { isOpacity } from './art_placement.js';
 import { baseTextOf, effectiveTextOf, literalTextOf } from './history_controls.js';
-import { OrdinaryTextUnavailable, ordinaryFacePolicy, parseEffectText, planOrdinaryRoles, resolveEdition } from './typography.js';
+import {
+  OrdinaryTextUnavailable, ordinaryFacePolicy, parseEffectText, planOrdinaryRoles, resolveEdition,
+  ordinarySmallCapsAccentPaint, smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE,
+} from './typography.js';
 import { getEdisonErrataOverride } from './errata.js';
 import { withTokenStats } from './tokens.js';
 
@@ -2274,10 +2277,16 @@ export function planOrdinaryProjection(roles, policy, planOrdinaryRoles) {
 export function ordinaryPaintStrokeRadius(cluster, role, policy) {
   if (cluster.fontId !== cluster.primaryId) return null;
   if (cluster.styleId === 'intrinsic' && !cluster.bold && cluster.paintText === cluster.text) return 0;
-  if (policy !== ordinaryFacePolicy || policy.revision !== 'p06-ordinary-face-policy-v4' ||
-      cluster.role !== role || !['desc', 'pendDesc'].includes(role) ||
+  if (policy !== ordinaryFacePolicy || policy.revision !== 'p06-ordinary-face-policy-v5' ||
+      cluster.role !== role ||
       !Number.isSafeInteger(cluster.start) || !Number.isSafeInteger(cluster.end) ||
       cluster.start < 0) return null;
+  if (cluster.styleId === SMALL_CAPS_ACCENT_STYLE) {
+    const paint = ordinarySmallCapsAccentPaint(role, cluster.text);
+    return paint !== null && cluster.paintText === paint && cluster.end - cluster.start === 1 &&
+      cluster.bold === false && cluster.italic === false ? 0 : null;
+  }
+  if (!['desc', 'pendDesc'].includes(role)) return null;
   if (cluster.styleId === 'intrinsic' && cluster.bold === false && cluster.italic === false &&
       cluster.fontId === 'font:effect' && cluster.text === 'e\u0301' && cluster.paintText === 'é' &&
       cluster.end - cluster.start === 2) return 0;
@@ -2291,12 +2300,11 @@ export function ordinaryPaintStrokeRadius(cluster, role, policy) {
 function planCheckedOrdinaryRoles(roles, policy) {
   const ordinary = planOrdinaryProjection(roles, policy, planOrdinaryRoles);
   for (const [roleIndex, row] of roles.entries()) {
-    // Native small-caps fonts preserve the printable ASCII input in both renderers.
-    // The browser's accented-letter scaling has no established paired paint style yet.
     const smallCaps = row.geometry.smallCapsRatio != null;
     for (const cluster of ordinary.plan.roles[roleIndex].clusters) {
       if (ordinaryPaintStrokeRadius(cluster, row.input.role, policy) === null ||
-          (smallCaps && !/^[\x20-\x7e]+$/u.test(cluster.text))) {
+          (smallCaps && !/^[\x20-\x7e]+$/u.test(cluster.text) &&
+            !(policy === ordinaryFacePolicy && smallCapsAccentCapital(cluster.text) !== null))) {
         throw new OrdinaryTextUnavailable(row.input.role, 'unsupported-paint-style', {
           start: cluster.start, end: cluster.end, fontId: cluster.fontId, roleIndex,
         });

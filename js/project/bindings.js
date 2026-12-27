@@ -48,6 +48,7 @@ export const UNRESOLVED_SETTINGS_REVISION = 3;
 export const CONVERTED_CATALOG_PROVENANCE = 'catalog-converted-jpeg';
 
 const CONVERTED_IMAGES_REVISION = 2;
+const SAVED_PROVIDER_TEXT_REVISION = 2;
 const PROJECT_REVISIONS = Object.freeze([
   null,
   Object.freeze({ imagesRevision: SLOT_VERSION, settingsRevision: SLOT_VERSION }),
@@ -207,7 +208,9 @@ export function validateManifest(tree, { forSave = false, allowConvertedOpen = f
     if (!own(records, slot)) throw new ProjectError('envelope', { field: `records.${slot}`, reason: 'missing-record' });
     const record = records[slot];
     if (!isRecord(record)) throw new ProjectError('envelope', { field: `records.${slot}`, reason: 'object' });
-    if (!own(record, 'v') || record.v !== slotVersion(revisions, slot)) {
+    const savedProviderText = slot === 'text' && version !== LEGACY_PROJECT_VERSION &&
+      record.v === SAVED_PROVIDER_TEXT_REVISION;
+    if (!own(record, 'v') || (!savedProviderText && record.v !== slotVersion(revisions, slot))) {
       throw new ProjectError('slot-version', { slot, found: Number.isSafeInteger(record.v) ? record.v : null });
     }
     for (const key of Object.keys(record)) {
@@ -217,6 +220,11 @@ export function validateManifest(tree, { forSave = false, allowConvertedOpen = f
     }
     if (!own(record, 'data') || !isRecord(record.data)) {
       throw new ProjectError('envelope', { field: `records.${slot}.data`, reason: 'object' });
+    }
+    if (slot === 'text' && savedProviderText !== own(record.data, 'savedProviderText')) {
+      throw new ProjectError('slot', {
+        slot, path: 'data.savedProviderText', reason: savedProviderText ? 'missing-field' : 'unknown-field',
+      });
     }
     data[slot] = record.data;
   }
@@ -277,7 +285,12 @@ export function buildManifest({ version = PROJECT_VERSION, settingsRevision, rec
   if (version === LEGACY_PROJECT_VERSION) throw new ProjectError('version', { found: version });
   const revisions = checkedRevisions(version, settingsRevision);
   const out = { format: PROJECT_FORMAT, version, records: {}, attachments, requires };
-  for (const slot of SLOTS) out.records[slot] = { v: slotVersion(revisions, slot), data: records[slot] };
+  for (const slot of SLOTS) {
+    const data = records[slot];
+    const v = slot === 'text' && isRecord(data) && own(data, 'savedProviderText')
+      ? SAVED_PROVIDER_TEXT_REVISION : slotVersion(revisions, slot);
+    out.records[slot] = { v, data };
+  }
   return out;
 }
 
@@ -1029,6 +1042,9 @@ function collectCapturedConversions(records, attachments, { instance, revision, 
 
 /** Final record decision shared by controller Save and App checked-front capture. */
 export function captureProjectRecordsForSave(records, attachments, snapshot) {
+  if (snapshot.savedProviderText?.length) {
+    records = { ...records, text: { ...records.text, savedProviderText: snapshot.savedProviderText } };
+  }
   const issues = new Issues('save');
   let unresolvedSettings = null;
   try {
@@ -2097,13 +2113,23 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   checkSelection(issues, records.selection, owners, local);
   checkQuality(issues, records.quality);
   checkByEditRecord(issues, 'composition', records.composition, owners, local, {});
+  const textGlobals = { globalMode: (check, v, path) => check.field(TEXT_MODES.includes(v), path) };
+  if (isRecord(records.text) && own(records.text, 'savedProviderText')) {
+    textGlobals.savedProviderText = (check, ids, path) => {
+      if (!check.field(Array.isArray(ids) && ids.length > 0, path, 'array')) return;
+      const selected = new Set(ids);
+      const ordered = owners.groupOrder.filter((id) => selected.has(id) &&
+        CATALOG_KINDS.includes(owners.groups.get(id).kind) && owners.groups.get(id).canonicalId !== null);
+      check.field(ids.length === ordered.length && ids.every((id, i) => id === ordered[i]), path, 'owner-order');
+    };
+  }
   checkByEditRecord(
     issues,
     'text',
     records.text,
     owners,
     local,
-    { globalMode: (check, v, path) => check.field(TEXT_MODES.includes(v), path) },
+    textGlobals,
     { deferProducer: true },
   );
   const converted = checkImages(issues, records.images, owners, local, imagesRevision, parts.attachments);
@@ -2204,6 +2230,14 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
     datasets.set(r.id, { version: r.version, files: verified.get(key), digests });
   }
   const after = new Issues(mode);
+  const savedProviderText = new Set(records.text.savedProviderText);
+  for (const tileId of unverified) {
+    const tile = owners.tiles.get(tileId);
+    if (savedProviderText.has(tile.editGroupId)) {
+      after.add('identity', { slot: 'text', path: 'data.savedProviderText', reason: 'unverified-owner',
+        tileId, editGroupId: tile.editGroupId, copyIds: tile.copies.map(({ copyId }) => copyId) });
+    }
+  }
   // C06 text: P12 validates rows, sources and recorded history against the verified packs
   // (any shape problem has already been reported: issues.finish() above throws before this point)
   runProducer(after, 'text', records.text, owners, { ...local, reference, datasets });

@@ -827,9 +827,10 @@ VERSION_OVERRIDES[("data", "pf-token-catalog-source")] = (
 
 APP_TOP_FILES = ("index.html", "catalog.json", "token_stats.json", "edison_errata.json", "goat_errata.json", "LICENSE")
 APP_TOP_DIRS = ("css", "js", "assets")
+CREDITS_PATH = "assets/CREDITS.txt"
 REQUIRED_APP_FILES = ("index.html", "catalog.json", "token_stats.json", "edison_errata.json", "LICENSE",
                       "js/app.js", "js/reference_tokens.js", "js/offline_catalog_model.js",
-                      "css/style.css", DECLARATION_PATH, HISTORY_EXPECTATION_PATH)
+                      "css/style.css", DECLARATION_PATH, HISTORY_EXPECTATION_PATH, CREDITS_PATH)
 PORTABLE_EXTRA_FILES = ("requirements.txt", "run_local.py", "start-local.sh", "Start-Local-Windows.bat",
                         "README.md", "README.it.md", "README.fr.md", "README.de.md", "README.pt.md")
 PORTABLE_EXECUTABLES = ("start-local.sh",)
@@ -1479,7 +1480,7 @@ def classify(path: str, by_path: dict[str, tuple[Resource, str]]) -> str | None:
         return "hifi-master" if which == "master" else res.role
     if path == "index.html":
         return "app-page"
-    if path == "LICENSE":
+    if path in ("LICENSE", CREDITS_PATH):
         return "notice"
     if path in ("catalog.json", "token_stats.json"):
         return "app-data"
@@ -1939,7 +1940,8 @@ def verify_entries(manifest: dict, entries: list[Entry]) -> tuple[list[dict], li
             problems.append(f"index.html must be at {wanted}, found {indexes[0]}")
     prefix = (root + "/") if root else ""
     app_tops = {path.split("/", 1)[0] for path in expected}
-    big_app_digests = {f["sha256"] for f in manifest["files"] if f["bytes"] > 256}
+    # Registered resources can be as small as a glyph. Keep the size floor only for unregistered app files.
+    app_digests = {row["sha256"] for row in expected.values() if row["bytes"] > 256 or row.get("resource") is not None}
     found: dict[str, Entry] = {}
     other: list[dict] = []
     for e in entries:
@@ -1955,11 +1957,12 @@ def verify_entries(manifest: dict, entries: list[Entry]) -> tuple[list[dict], li
         problems += forbidden_problems(e.path, native_runtime=True)
         if any(seg.startswith("lossless ") for seg in e.path.split("/")):
             problems.append(f"{e.path}: Hi-Fi master outside the app folder")
-        if e.data is not None and sha256_bytes(e.data) in big_app_digests:
+        digest = sha256_bytes(e.data) if e.data is not None else ""
+        if digest in app_digests:
             problems.append(f"{e.path}: copy of an app file outside the app folder")
         other.append({"path": e.path, "role": "link" if e.kind == "link" else "native-runtime",
                       "bytes": len(e.data) if e.data is not None else 0,
-                      "sha256": sha256_bytes(e.data) if e.data is not None else "", "link": e.link or ""})
+                      "sha256": digest, "link": e.link or ""})
     # A folder entry must be the parent of something shipped (an added empty folder is not part of the package);
     # native bundles are held to this inside the app folders, their runtime by the pre-archive tree.
     parents = set()
@@ -1998,11 +2001,11 @@ def verify_entries(manifest: dict, entries: list[Entry]) -> tuple[list[dict], li
                 problems.append(f"{e.path}: Hi-Fi master in an opt-out package")
     # Excluded bytes (opt-out masters, source-only files) may not appear under any name, anywhere in the package,
     # and a source-only file name may not appear at all.
-    excluded = {x["sha256"]: x for x in manifest.get("excluded", []) if x.get("bytes", 0) > 256}
+    excluded = {x["sha256"]: x for x in manifest.get("excluded", [])}
     source_only = {posixpath.basename(x["path"]).casefold() for x in manifest.get("excluded", [])
                    if x.get("reason") == "source-only"}
     for e in entries:
-        if e.kind == "file" and e.data is not None and len(e.data) > 256:
+        if e.kind == "file" and e.data is not None:
             x = excluded.get(sha256_bytes(e.data))
             rel = e.path[len(prefix):] if e.path.startswith(prefix) else None
             if x is not None and not (rel in expected and expected[rel]["sha256"] == x["sha256"]):
@@ -2291,7 +2294,7 @@ def cmd_masters(args: argparse.Namespace) -> int:
 
 # ---- Release switches and publication plan ---------------------------------------------------------------
 
-TAG_PATTERN = re.compile(r"^v[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$")
+TAG_PATTERN = re.compile(r"v[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?")
 
 
 def parse_flag(name: str, raw: str | None) -> bool:
@@ -2320,7 +2323,7 @@ def resolve_switches(event: str, ref: str, input_tag: str, omit_raw: str | None,
         include_masters = parse_flag("include_masters", masters_raw)
     else:
         raise PackagingError(f"unsupported event: {event}")
-    if not TAG_PATTERN.match(tag or ""):
+    if not TAG_PATTERN.fullmatch(tag or ""):
         raise PackagingError(f"not a version tag: {tag!r}")
     zips = [archive_name(t, omit_hifi) for t in ARCHIVE_TARGETS]
     return {"tag": tag, "omit_hifi": omit_hifi, "include_masters": include_masters,
@@ -2484,7 +2487,7 @@ def release_notes(body: str, available: list[str]) -> str:
 def cmd_check_tag(args: argparse.Namespace) -> int:
     """Reads the tag from the remote (never a branch) and requires it to name the selected commit, so a missing,
     moved or deleted tag stops the run. Used before the builds and again just before attaching."""
-    if not TAG_PATTERN.match(args.tag or ""):
+    if not TAG_PATTERN.fullmatch(args.tag or ""):
         raise PackagingError(f"not a version tag: {args.tag!r}")
     # A shallow CI checkout stays shallow; a full clone is never made shallow by this check.
     shallow = run_git("rev-parse", "--is-shallow-repository").decode().strip() == "true"

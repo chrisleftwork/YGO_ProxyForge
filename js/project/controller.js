@@ -143,6 +143,7 @@ export const MESSAGE_KEYS = Object.freeze([
   'projectChanged',
   'projectUnsupportedTitle',
   'projectUnsupportedIntro',
+  'projectSaveArtworkUnavailable',
   'projectRepairBtn',
   'projectOpenTitle',
   'projectOpenFile',
@@ -486,7 +487,7 @@ export function createProjectController(host, {
   }
 
   /** Turns a refusal into localized lines and an affected-item list. */
-  function explain(error, labelOwner = null) {
+  function explain(error, labelOwner = null, { forSave = false } = {}) {
     const t = host.t;
     const items = [];
     const list =
@@ -501,10 +502,14 @@ export function createProjectController(host, {
         ? labelOwner?.(d) || (d.role === 'project-budget'
           ? d.member || t('projectSaveBtn') : d.tileId || d.editGroupId || d.copyId || d.role)
         : null;
+      const missingArtwork = forSave && issue.code === 'slot' && d.slot === 'images' &&
+        d.reason === 'converted-base-custody' && typeof d.tileId === 'string' && d.tileId !== '' &&
+        /^data\.byTile\[\d+\]\.base$/.test(d.path ?? '');
+      if (missingArtwork) diagnostic('Save artwork validation', d);
       items.push({
         owner,
         where,
-        text: t('projectReason', {
+        text: missingArtwork ? t('projectSaveArtworkUnavailable') : t('projectReason', {
           reason: reasonOf({ code: issue.code }),
           slot: d.slot || '',
           path: d.path || d.field || d.member || '',
@@ -835,7 +840,7 @@ export function createProjectController(host, {
           // Repair or Cancel only: no output. The child returns to its parent's Replace dialog.
           let items;
           const choice = await ask(op, () => {
-            items = explain(refused, labelOwner);
+            items = explain(refused, labelOwner, { forSave: true });
             return {
               title: host.t('projectUnsupportedTitle'),
               lines: [host.t('projectUnsupportedIntro')],
@@ -1227,6 +1232,11 @@ function createDialogUI(host) {
     return el;
   }
 
+  function retireDialog(el) {
+    if (dialogEl === el) dialogEl = null;
+    try { el.remove(); } catch { /* a later dialog builds its own element */ }
+  }
+
   /** A labelled modal; resolves with the chosen button value, or 'cancel' on Escape. */
   function dialog({ title, lines, items, buttons }) {
     const el = ensureDialog();
@@ -1245,6 +1255,7 @@ function createDialogUI(host) {
     list.hidden = items.length === 0;
     const row = el.querySelector('.btn-row');
     let focusBtn = null;
+    let replaceBtn = null;
     row.replaceChildren(
       ...buttons.map((b) => {
         const btn = document.createElement('button');
@@ -1253,6 +1264,7 @@ function createDialogUI(host) {
         btn.className = b.primary ? 'btn btn-primary' : 'btn btn-secondary';
         btn.textContent = b.label;
         if (b.focus) focusBtn = btn;
+        if (b.value === 'replace') replaceBtn = btn;
         return btn;
       }),
     );
@@ -1262,7 +1274,10 @@ function createDialogUI(host) {
         reject(new Error('Project dialog already open'));
         return;
       }
-      const closed = () => resolve(el.returnValue || 'cancel');
+      let closingReplace = false;
+      const closed = () => {
+        if (!closingReplace) resolve(el.returnValue || 'cancel');
+      };
       el.addEventListener('close', closed, { once: true });
       try {
         el.showModal();
@@ -1273,10 +1288,28 @@ function createDialogUI(host) {
         if (el.open) {
           try { el.close('cancel'); } catch { /* native modal cleanup */ }
         }
-        try { el.remove(); } catch { /* a later dialog builds its own element */ }
+        retireDialog(el);
         reject(error);
         return;
       }
+      replaceBtn?.addEventListener('click', (event) => {
+        if (!event.isTrusted || event.defaultPrevented || closingReplace || !el.open) return;
+        event.preventDefault();
+        closingReplace = true;
+        let closeError;
+        try { el.close('replace'); } catch (error) { closeError = error; }
+        if (el.open) {
+          closingReplace = false;
+          return;
+        }
+        // Some browsers defer the close event past the actual modal closure.
+        // Retire this element before completing Replace so its old event
+        // cannot resolve a later confirmation. Open still rechecks its owner.
+        el.removeEventListener('close', closed);
+        retireDialog(el);
+        if (closeError || el.returnValue !== 'replace') reject(closeError ?? new Error('Project Replace did not close'));
+        else resolve('replace');
+      });
       try {
         focusBtn?.focus();
       } catch {

@@ -25,6 +25,7 @@ import { ProjectError } from './project/archive.js';
 import { formatSetCode } from './catalog.js';
 
 const LANGUAGES = ['en', 'it', 'fr', 'de', 'pt'];
+export const SAVED_PROVIDER_TEXT = 'saved-provider-text';
 const GOD_FRAMES = Object.freeze({
   10000000: 'obelisk', 10000010: 'ra', 10000020: 'slifer',
 });
@@ -258,6 +259,31 @@ function requireCheckedCatalogBase(row, composition, baseModel, checkedBase) {
   }
 }
 
+// The companion still owns the card, its generator and the selected art.
+// Only the three raw strings can come from the project's recorded source.
+function restoreProviderText(source, input, policy) {
+  let result;
+  try {
+    result = source.lookupRestored(input);
+  } catch (error) {
+    if ((policy !== 'online' && policy !== 'recorded') || !(error instanceof CatalogSourceError) ||
+        error.reason !== 'current-text-mismatch') throw error;
+    const { canonicalId, artworkId, current, literalBase, requestedLocale } = input;
+    const checked = source.lookup({ canonicalId, artworkId });
+    const pendulum = checked.cardJson.frameType.endsWith('_pendulum');
+    if (typeof literalBase.name !== 'string' || !literalBase.name || typeof current.desc !== 'string' ||
+        typeof current.pendDesc !== 'string' || (!pendulum && current.pendDesc !== '')) throw error;
+    const cardJson = Object.freeze({ ...checked.cardJson, name: literalBase.name,
+      ...(pendulum ? { monster_desc: current.desc, pend_desc: current.pendDesc } : { desc: current.desc }) });
+    return Object.freeze({ ...checked, cardJson,
+      textLocale: Object.freeze({ cardId: canonicalId, requestedLocale, locale: current.locale, status: current.status }),
+      localeProvenance: SAVED_PROVIDER_TEXT });
+  }
+  // A recorded snapshot keeps its original provenance on resave, even when
+  // a later installed companion happens to contain the same strings.
+  return policy === 'recorded' ? Object.freeze({ ...result, localeProvenance: SAVED_PROVIDER_TEXT }) : result;
+}
+
 function unresolvedSelectedCatalog(row) {
   return row?.kind === 'catalog' && row.canonicalId === null && positiveId(row.artworkId);
 }
@@ -360,6 +386,7 @@ export async function openCheckedOfflineCatalogSource({ kind, reference, bytes }
  */
 export function checkedOfflineCatalogBase({
   source, reference, row, checkedBase, settings, language, projectVersion, unresolvedReceipt, assertCurrent,
+  providerTextPolicy,
 } = {}) {
   const unresolved = projectVersion === 3 && unresolvedSelectedCatalog(row);
   const binding = checkedReaders.get(source);
@@ -472,10 +499,10 @@ export function checkedOfflineCatalogBase({
   }
   let result;
   try {
-    result = source.lookupRestored({
+    result = restoreProviderText(source, {
       canonicalId: row.canonicalId, artworkId: row.artworkId,
       current: text.current, literalBase: text.literal.base, requestedLocale: language,
-    });
+    }, providerTextPolicy);
   } catch (error) {
     assertSourceCurrent();
     if (error instanceof CatalogSourceError) refuse(error.reason, row, 'deck');
@@ -489,7 +516,8 @@ export function checkedOfflineCatalogBase({
       card.card_images[result.artIndex] !== result.selected || String(result.selected.id) !== row.artworkId ||
       reference.tokenStatus(row.canonicalId) !== (row.kind === 'catalogToken' ? 'token' : 'nonToken') ||
       (row.kind === 'catalogToken' && (!result.tokenStats || !result.tokenStatsEvidence?.length)) ||
-      result.localeProvenance !== 'checked-current-text-match' ||
+      (result.localeProvenance !== 'checked-current-text-match' &&
+        !(providerTextPolicy && result.localeProvenance === SAVED_PROVIDER_TEXT)) ||
       result.textLocale.cardId !== row.canonicalId || result.textLocale.requestedLocale !== language ||
       result.textLocale.locale !== text.current.locale || result.textLocale.status !== text.current.status) {
     refuse('restore-catalog-source-identity', row);
@@ -541,6 +569,7 @@ export async function openOfflineCatalogModelSource({
   assertCurrent();
   const projectVersion = frame.rows.projectVersion;
   const settingsVersion = frame.rows.settingsRevision ?? projectVersion;
+  const providerTextGroups = new Set(frame.rows.records.text.savedProviderText);
   const isArchived = (row) => settingsVersion === 3 && unresolvedSelectedCatalog(row);
   const kinds = new Set(frame.rows.tiles.filter((row) => !isArchived(row)).map(({ kind }) => kind));
   const sources = new Map();
@@ -616,7 +645,8 @@ export async function openOfflineCatalogModelSource({
       recovered = archived
         ? archivedUnresolvedModel(row, front.base, settings, locale, settingsVersion)
         : checkedOfflineCatalogBase({ source, reference, row, checkedBase: front.base,
-          settings, language: locale, projectVersion: settingsVersion });
+          settings, language: locale, projectVersion: settingsVersion,
+          providerTextPolicy: providerTextGroups.has(row.editGroupId) ? 'recorded' : undefined });
     } catch (error) {
       assertCurrent();
       throw error;

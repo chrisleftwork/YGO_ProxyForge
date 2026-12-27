@@ -56,7 +56,7 @@ Several features come from another proxy app I like and use: [**yugioh-proxy**](
 - **🔤 Exact casing:** names, type lines and Spell/Trap headers print as written, capitals at full height and every other letter in small caps.
 - **✂️ Siser Print & Cut (experimental):** registration marks in the PDF and an SVG cut file, for cutting printed sheets on a Siser cutter. See **Siser Print & Cut** below.
 - **💾 Saved settings:** **Save settings** keeps the sidebar's settings in your browser for next time, with **Reset to saved** and **Reset to defaults**.
-- **📦 Release builds:** Windows, macOS and Portable downloads built from pinned packages in a fresh environment, with every font included, plus the optional Hi-Fi pack. See [How the downloads are built](#-how-the-downloads-are-built).
+- **📦 Release builds** include the Hi-Fi masters by default. A manual workflow run can create the smaller `-NoHiFi` ZIPs and add the optional Masters ZIP. The local package tool uses the same variants. See [How the downloads are built](#-how-the-downloads-are-built).
 - **🌍 All of it in five languages:** every new control, dialog and help text is translated into English, Italian, French, German and Portuguese.
 
 ---
@@ -81,9 +81,9 @@ Both draw onto the same 813 × 1185 px card, so card size, text layout, bleed, c
 
 **Getting the Hi-Fi files**
 
-- **Using the [web app](https://chrisleftwork.github.io/YGO_ProxyForge/)?** Nothing to do. The Hi-Fi files are already on the site.
-- **Cloned the repository?** You already have them, in the four `assets/lossless …` folders.
-- **Using a release download?** The files aren't in the Windows, macOS or Portable ZIPs. Download `YGO-ProxyForge-Masters.zip` from a [release](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest) that lists it (not every release does), then:
+- **Using a default ZIP or default static build?** The Hi-Fi files are included.
+- **Cloned the repository?** The four `assets/lossless …` folders contain the Hi-Fi files.
+- **Adding Hi-Fi to a `-NoHiFi` package?** Use a matching `YGO-ProxyForge-Masters.zip` from a [release](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest) that offers it, or build it locally with `tools/package_runtime.py masters`.
   1. Unzip it into a new, empty folder.
   2. Copy the four folders inside its `assets` folder (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) into the app's existing `assets` folder. Don't replace the `assets` folder itself.
      - Portable or source: `assets` is next to `index.html`.
@@ -98,12 +98,10 @@ The app never downloads the pack for you.
 
 Releases are built by GitHub Actions from [`.github/workflows/release.yml`](./.github/workflows/release.yml).
 
-- **Pushing a version tag** (`v1.2.3`) builds three downloads from the tagged commit and publishes them as a GitHub Release:
-  - `YGO-ProxyForge-Windows.zip` and `YGO-ProxyForge-macOS.zip`: one-click bundles made with PyInstaller on Python 3.12, so no Python install is needed.
-  - `YGO-ProxyForge-Portable.zip`: the source app with its launchers, for Python 3.10+ on any system.
-- **Running the workflow by hand** (Actions → *Build & Publish Local Release* → *Run workflow*) with an existing tag and **include_masters** ticked also builds `YGO-ProxyForge-Masters.zip`, the Hi-Fi pack. Tag pushes never build it, so the pack is not part of ordinary releases.
-- Each build installs only pinned packages, from prebuilt wheels, into a fresh virtual environment, and fails if anything unpinned slips in.
-- Each build checks that its download holds exactly the app's tracked assets, byte for byte, and that no Hi-Fi file ended up inside it.
+- A **version-tag push** such as `v1.2.3` selects the default set from that commit. `YGO-ProxyForge-Windows.zip` and `YGO-ProxyForge-macOS.zip` are native bundles. `YGO-ProxyForge-Portable.zip` includes the app source and its launchers for Python 3.10+. All three include the Hi-Fi masters.
+- A **manual workflow run** (Actions → *Build & Publish Local Release*) uses an existing version tag on the selected commit. Turn on `omit_hifi` for `YGO-ProxyForge-Windows-NoHiFi.zip`, `YGO-ProxyForge-macOS-NoHiFi.zip`, and `YGO-ProxyForge-Portable-NoHiFi.zip`. Turn on `include_masters` to also build `YGO-ProxyForge-Masters.zip` with either variant.
+- For **local builds**, `tools/package_runtime.py build` reads a committed source. Use `--omit-hifi` to omit the masters. The `static` target stages a tree, and the `masters` command builds the separate optional ZIP.
+- Native workflow builds use pinned wheels in fresh Python 3.12 environments. The package tool checks the delivered files against the manifest for the selected variant.
 - **Check an existing release tag:** For a local-only check, resolve an existing tag with `git rev-parse --verify 'refs/tags/<tag>^{commit}'` and compare its full SHA with the reviewed commit. To check the remote tag, run `python3 -B tools/package_runtime.py check-tag --tag '<existing-version-tag>' --sha '<reviewed-commit>'`; it requires network access and updates local `FETCH_HEAD`, while leaving local tags and the remote unchanged. It stops if the tag is missing or names another commit. Neither check creates or pushes a tag or publishes a release. The workflow checks the remote tag before packaging and again before attaching files.
 
 **Regenerating assets** (only needed to change the artwork, not to run the app): `tools/gen_link_frames.py` builds the 255 Link frames from the designer's SVG, with `--lossless` for the Hi-Fi set; `tools/gen_back_thumbs.py` makes the back picker thumbnails; `tools/gen_token_stats.py` rebuilds `token_stats.json`. Each script explains its setup at the top of the file.
@@ -193,6 +191,7 @@ Found a problem with something this fork added (anything in [What this fork adds
 
 - **[Gregorio Cavulla](https://github.com/GregorioCavulla)** — creator of [YGO Edison Proxy Forge](https://github.com/GregorioCavulla/YGO_ProxyForge), the app this fork is built on ([original web app](https://gregoriocavulla.github.io/YGO_ProxyForge/)).
 - **[lucasfrag](https://github.com/lucasfrag)** — creator of [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy), the inspiration for the import options, artwork choice, print settings, card backs, print preview and themes in this fork, and the source of the Master Duel, hieroglyph and anime backs and the theme palettes.
+- Selected card frames and borders, Link graphics, and Attribute icons draw on material from **ygocarder**. Its README credits Grezar, 9558able, SlackerMagician, and icycatelf for providing its templates. [Asset credits](./assets/CREDITS.txt)
 - **[bigntazt](https://github.com/bigntazt)** — for measuring Leonardo Design Studio's page marks in [MTGProxyPrinter-Siser](https://github.com/bigntazt/MTGProxyPrinter-Siser).
 - **[Yugipedia](https://yugipedia.com)** — the official TCG, OCG and Korean card back images.
 - **[YGOPRODeck](https://ygoprodeck.com/api-guide/)** — card data and artwork.

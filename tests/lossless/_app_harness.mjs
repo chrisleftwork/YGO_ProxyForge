@@ -534,16 +534,30 @@ const PAGE_HELPERS = String.raw`
     ctx.fillStyle = g; ctx.fillRect(0, 0, 320, 320);
     c.toBlob((b) => resolve(new File([b], 'photo.png', { type: 'image/png' })), 'image/png');
   });
-  // Adds a custom card through the card creator: its type, then setup(dialog) for its fields, then Save
+  // A prospective type change prepares the source asynchronously and disables Add.
+  // Wait for the requested form before applying its fields, then submit it once.
   H.addCustom = async (type, setup) => {
     const before = H.tiles().length;
-    document.getElementById('add-custom-card-btn').click();
-    for (let i = 0; i < 100 && !document.getElementById('card-edit-modal').open; i++) await new Promise((r) => setTimeout(r, 50));
+    const dialog = document.getElementById('card-edit-modal');
     const select = document.getElementById('card-edit-card-type');
+    const add = document.getElementById('card-edit-save-btn');
+    const wait = async (ready, what) => {
+      for (let i = 0; i < 200; i++) {
+        if (ready()) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error('Custom ' + type + ': ' + what + ' (type: ' + select.value +
+        ', editor open: ' + dialog.open + ', Add disabled: ' + add.disabled + ')');
+    };
+    document.getElementById('add-custom-card-btn').click();
+    await wait(() => dialog.open && !select.disabled && !add.disabled, 'editor did not become ready');
     if (select.value !== type) H.setValue(select, type, ['change']);
+    const ready = () => dialog.open && select.value === type && !select.disabled && !add.disabled;
+    await wait(ready, 'requested type did not become ready');
     if (setup) await setup();
-    document.getElementById('card-edit-save-btn').click();
-    for (let i = 0; i < 200 && H.tiles().length === before; i++) await new Promise((r) => setTimeout(r, 50));
+    await wait(ready, 'draft did not become ready to add');
+    add.click();
+    await wait(() => !dialog.open && H.tiles().length === before + 1, 'Add did not publish one tile');
     return H.tiles().length;
   };
   H.pickChip = (pickerId, value) => {
@@ -552,8 +566,9 @@ const PAGE_HELPERS = String.raw`
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
   };
-  H.setPhoto = async (inputId) => {
-    const input = document.getElementById(inputId);
+  H.setEditorPhoto = async () => {
+    const input = document.querySelector('#card-edit-modal .art-ed-source input[type="file"]');
+    if (!input) throw new Error('The checked Artwork file input is missing');
     const dt = new DataTransfer();
     dt.items.add(await H.photo());
     input.files = dt.files;
@@ -566,7 +581,7 @@ const PAGE_HELPERS = String.raw`
     await H.addCustom('pendulum-effect');
     await H.addCustom('spell', async () => H.pickChip('card-edit-icon', 'quick-play'));
     await H.addCustom('link', async () => H.setValue(document.getElementById('card-edit-link-rating'), '3'));
-    await H.addCustom('normal', async () => H.setPhoto('card-edit-art-input'));
+    await H.addCustom('normal', async () => H.setEditorPhoto());
     return H.tiles().length;
   };
   H.setRadio = (name, value) => {

@@ -14,6 +14,9 @@ import { fakeListen, findChrome, startApp, startStatic, settle, assetRequests, s
 const SKIP = findChrome() ? false : 'Chrome or Chromium not found (set CHROME)';
 const MASTERS = losslessAssetPaths().map((p) => `assets/${p}`);
 const L = (p) => `assets/lossless ${p}`;
+// C01 displays the four-card fixture's Main tiles before its Extra Deck Link.
+const DECK_PHOTO = 2;
+const DECK_LINK = 3;
 
 let app;
 let srv;
@@ -252,7 +255,7 @@ test('DRAW-1: Lo-Fi → Hi-Fi → Lo-Fi → Hi-Fi on a loaded deck', { skip: SKI
   const changed = await page.eval('__h.cmp("lofi", "hifi")');
   assert.ok(changed.every((d) => d > 1), `every tile changes: ${changed}`);
   // The artwork window is clear in the masters: the photo shows through as in Lo-Fi
-  const art = await page.eval('__h.cmp("lofi", "hifi", [250, 330, 560, 640])[3]');
+  const art = await page.eval(`__h.cmp("lofi", "hifi", [250, 330, 560, 640])[${DECK_PHOTO}]`);
   assert.ok(art < 3, `artwork window of the photo card differs by ${art}`);
 
   assert.equal(await toggle(), false);
@@ -385,13 +388,13 @@ async function delayedSheets(order, extra = {}) {
   await toggle();
   // Seen, not assumed: both masters wait at their gates, and the other three fronts are drawn
   await until(() => srv.held(LINK) === 1 && srv.held(BACK) === 1, 'the Link and back masters at their gates');
-  await page.waitFor(`[0, 1, 3].every((i) => __h.paints()[i] > ${JSON.stringify(paints0)}[i])`, 20000, 'the other fronts drawn in Hi-Fi');
+  await page.waitFor(`[0, 1, ${DECK_PHOTO}].every((i) => __h.paints()[i] > ${JSON.stringify(paints0)}[i])`, 20000, 'the other fronts drawn in Hi-Fi');
   await settle(page, { which: 'sheets' });
   assert.deepEqual(await page.eval('__h.hashes("sheets")'), sheets0, 'the last whole sheets stay');
 
   const [first, second] = order === 'front first' ? [LINK, BACK] : [BACK, LINK];
   srv.release(first);
-  if (first === LINK) await page.waitFor(`__h.paints()[2] > ${paints0[2]}`, 20000, 'the Link drawn in Hi-Fi');
+  if (first === LINK) await page.waitFor(`__h.paints()[${DECK_LINK}] > ${paints0[DECK_LINK]}`, 20000, 'the Link drawn in Hi-Fi');
   else await until(() => srv.log.some((e) => e.method === 'GET' && e.rel === BACK && e.status === 200), 'the back master sent');
   await settle(page, { which: 'sheets' });
   assert.deepEqual(await page.eval('__h.hashes("sheets")'), sheets0,
@@ -574,7 +577,7 @@ test('A master that fails while viewing: the switch stays on; only the card usin
   const paints0 = before.paints;
   await toggle();
   await settle(page);
-  // buildDeck: pendulum-effect, spell, link, normal; only the Spell uses the failing frame
+  // Only the Spell uses the failing frame
   const [w] = await warnedCards(before, [1], 'the Spell master fails');
   assert.equal(w.text, await frameWarning(), 'the warning names the frame');
   assert.match(w.retry, /2$/, 'Retry names the card by its position');
@@ -795,7 +798,10 @@ test('T04-2 (GH-03/A2): a Hi-Fi Effect frame cut to 300 bytes is refused before 
 test('PDF-1 (legacy FakePDF recording): every page uses the click-time images', { skip: SKIP }, async () => {
   await open({ [L('backs/Back_card_yugioh_OG.webp')]: { delayGet: 2500 } });
   await page.eval('__h.buildDeck()');
-  // A fifth card whose text does not fit, so Export PDF stops to ask about it
+  // A fifth card whose text does not fit, so Export PDF stops to ask about it.
+  // Its Main Deck slot precedes the Extra Deck Link.
+  const effect = DECK_LINK;
+  const originalFronts = (rows) => rows.filter((_, i) => i !== effect);
   await page.eval(`__h.addCustom('effect', async () =>
     __h.setValue(document.getElementById('card-edit-desc'), 'This effect text is far too long to fit. '.repeat(40), ['input']))`);
   await settle(page);
@@ -828,7 +834,7 @@ test('PDF-1 (legacy FakePDF recording): every page uses the click-time images', 
   assert.ok(lofi.pages.length > 0 && lofi.pages[0].length > 0, 'the Lo-Fi PDF pages were recorded');
   assert.ok(assetRequests(page).includes('assets/backs/Back_card_yugioh_OG.webp'));
   assert.ok(!assetRequests(page).some((p) => p.startsWith('assets/lossless ')));
-  assert.deepEqual(lofi.pages[0].slice(0, 4).map((im) => im.hash), lofiTiles.slice(0, 4), 'fronts are the Lo-Fi tiles');
+  assert.deepEqual(originalFronts(lofi.pages[0]).map((im) => im.hash), originalFronts(lofiTiles), 'fronts are the Lo-Fi tiles');
   // The approval was kept with the card: no question next time
   await settle(page);
   await page.eval('__h.snap("lofi")');
@@ -844,7 +850,7 @@ test('PDF-1 (legacy FakePDF recording): every page uses the click-time images', 
   const hifiTiles = await page.eval('Promise.all(__h.snaps.hifi.map(__h.hash))');
   // Ask again about the fifth card: its approval is dropped by editing its text a little
   await page.eval(`(async () => {
-    document.querySelectorAll('#preview-grid .btn-edit-text')[4].click();
+    document.querySelectorAll('#preview-grid .btn-edit-text')[${effect}].click();
     for (let i = 0; i < 100 && !document.getElementById('card-edit-modal').open; i++) await new Promise((r) => setTimeout(r, 50));
     const desc = document.getElementById('card-edit-desc');
     __h.setValue(desc, desc.value + ' More.', ['input']);
@@ -853,7 +859,7 @@ test('PDF-1 (legacy FakePDF recording): every page uses the click-time images', 
   await settle(page);
   await page.eval('__h.snap("hifi")');
   const hifiTiles2 = await page.eval('Promise.all(__h.snaps.hifi.map(__h.hash))');
-  assert.deepEqual(hifiTiles2.slice(0, 4), hifiTiles.slice(0, 4));
+  assert.deepEqual(originalFronts(hifiTiles2), originalFronts(hifiTiles));
   page.requests.length = 0;
   const offscreen0 = await page.eval('window.__offscreenPaints || 0');
   anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
@@ -868,12 +874,12 @@ test('PDF-1 (legacy FakePDF recording): every page uses the click-time images', 
   })()`);
   assert.equal(st.cls, 'status-message status-success', st.text);
   assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0 + 1, 'the click-time Hi-Fi PDF is published once');
-  assert.deepEqual((await page.eval('window.__tilesDuring')).slice(0, 4), lofiTiles2.slice(0, 4), 'the tiles showed Lo-Fi meanwhile');
+  assert.deepEqual(originalFronts(await page.eval('window.__tilesDuring')), originalFronts(lofiTiles2), 'the tiles showed Lo-Fi meanwhile');
   const hifi = await page.eval('__h.pdfRecord()');
-  assert.deepEqual(hifi.pages[0].slice(0, 4).map((im) => im.hash), hifiTiles2.slice(0, 4), 'fronts are Hi-Fi');
+  assert.deepEqual(originalFronts(hifi.pages[0]).map((im) => im.hash), originalFronts(hifiTiles2), 'fronts are Hi-Fi');
   const fifth = await page.eval(`(async () => {
-    const px = await __h.pdfImage(0, 4);
-    return { hifi: __h.diff(px, __h.snaps.hifi[4]), lofi: __h.diff(px, __h.snaps.lofi[4]) };
+    const px = await __h.pdfImage(0, ${effect});
+    return { hifi: __h.diff(px, __h.snaps.hifi[${effect}]), lofi: __h.diff(px, __h.snaps.lofi[${effect}]) };
   })()`);
   assert.ok(fifth.hifi < fifth.lofi, `the fifth card is Hi-Fi too (${JSON.stringify(fifth)})`);
   // The PDF's own drawings: each card, plus one for the back (an image is copied to a card-sized canvas)
@@ -2269,7 +2275,7 @@ test('LL1-F-001: a Hi-Fi PDF whose master fails after the view went back to Lo-F
   assert.deepEqual(page.errors.filter((e) => !e.startsWith('LosslessAssetError')), []);
 });
 
-// Imports read cards seeded into the page's own card cache: the card service is never asked
+// The numeric lookup reads the seeded cards. An optional name-based artwork lookup can still fail independently.
 const card = (id, frameType, type, extra = {}) => ({ id, name: `Imported ${id}`, type, frameType, attribute: 'DARK', race: 'Warrior',
   desc: 'Plain', level: 4, atk: 100, def: 100, card_images: [{ id, image_url: '', image_url_small: '', image_url_cropped: '' }], ...extra });
 const seed = (...cards) => page.eval(`(${JSON.stringify(cards)}).forEach((c) => localStorage.setItem('ygopro_en_' + c.id, JSON.stringify(c))), true`);
@@ -2763,7 +2769,7 @@ test('LL1-F-007 control: an import whose own Hi-Fi master is held, with no switc
 test('LL1-F-007: a PDF clicked in Hi-Fi waits for the master an import left behind and is made with it; a photo shown is not let go of', { skip: SKIP }, async () => {
   await importScene(gated(NORMAL_M, M('Card-fusion.webp')));
   // A Fusion with a photo, its Hi-Fi drawing held, then left behind
-  await page.eval(`__h.addCustom('fusion', async () => __h.setPhoto('card-edit-art-input'))`);
+  await page.eval(`__h.addCustom('fusion', async () => __h.setEditorPhoto())`);
   await settle(page);
   await page.eval('__h.snap("lofi")');
   assert.equal(await toggle(), true);

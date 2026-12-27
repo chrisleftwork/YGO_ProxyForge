@@ -24,8 +24,9 @@ from .art_placement import (
     anchor_for, draw_layer, is_image_source, is_layer_values, is_opacity,
 )
 from .typography import (
-    OrdinaryTextUnavailable, layout_planned_effect_box, ordinary_face_policy,
-    parse_effect_text, plan_ordinary_roles, resolve_edition,
+    OrdinaryTextUnavailable, SMALL_CAPS_ACCENT_STYLE, layout_planned_effect_box, ordinary_face_policy,
+    ordinary_small_caps_accent_paint, parse_effect_text, plan_ordinary_roles, resolve_edition,
+    small_caps_accent_capital,
 )
 from .config import (
     ARTWORK_CACHE_DIR,
@@ -1729,11 +1730,19 @@ def _ordinary_paint_stroke_radius(cluster, role, policy):
     if cluster["styleId"] == "intrinsic" and not cluster["bold"] and cluster["paintText"] == cluster["text"]:
         return 0
     if (
-        policy is not ordinary_face_policy or policy.revision != "p06-ordinary-face-policy-v4"
-        or cluster["role"] != role or role not in ("desc", "pendDesc")
+        policy is not ordinary_face_policy or policy.revision != "p06-ordinary-face-policy-v5"
+        or cluster["role"] != role
         or type(cluster["start"]) is not int or type(cluster["end"]) is not int
         or not 0 <= cluster["start"] < cluster["end"] <= 2**53 - 1
     ):
+        return None
+    if cluster["styleId"] == SMALL_CAPS_ACCENT_STYLE:
+        paint = ordinary_small_caps_accent_paint(role, cluster["text"])
+        if (paint is not None and cluster["paintText"] == paint and cluster["end"] - cluster["start"] == 1
+                and cluster["bold"] is False and cluster["italic"] is False):
+            return 0
+        return None
+    if role not in ("desc", "pendDesc"):
         return None
     if (
         cluster["styleId"] == "intrinsic" and cluster["bold"] is False and cluster["italic"] is False
@@ -1772,7 +1781,9 @@ def plan_checked_ordinary_front(model: dict, watermark: dict, edition_plan: dict
         small_caps = row["geometry"].get("smallCapsRatio") is not None
         for cluster in ordinary["plan"]["roles"][role_index]["clusters"]:
             if (_ordinary_paint_stroke_radius(cluster, row["input"]["role"], policy) is None
-                    or (small_caps and not all(" " <= ch <= "~" for ch in cluster["text"]))):
+                    or (small_caps and not all(" " <= ch <= "~" for ch in cluster["text"])
+                        and not (policy is ordinary_face_policy
+                                 and small_caps_accent_capital(cluster["text"]) is not None))):
                 raise OrdinaryTextUnavailable(row["input"]["role"], "unsupported-paint-style",
                                               start=cluster["start"], end=cluster["end"],
                                               font_id=cluster["fontId"], role_index=role_index)
@@ -2102,7 +2113,9 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
                     raise role_failure(row, "unsupported-paint-style")
                 text = "".join(cluster["paintText"] for cluster in span)
                 stroke_radius = style_radius if any(ch not in _ORDINARY_EFFECT_SPACE for ch in text) else 0
-                font = face_for(first["fontId"], size)
+                run_size = (math.floor(size * g["smallCapsRatio"] + 0.5)
+                            if first["styleId"] == SMALL_CAPS_ACCENT_STYLE else size)
+                font = face_for(first["fontId"], run_size)
                 try:
                     length = font.getlength(text)
                     run_left, top, run_right, bottom = font.getbbox(text, anchor="ls", stroke_width=stroke_radius)
@@ -2115,7 +2128,7 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
                         or length < 0 or run_left > run_right or top > bottom):
                     raise role_failure(row, "unmeasurable", font_id=first["fontId"])
                 runs.append({"start": first["start"], "end": span[-1]["end"], "fontId": first["fontId"],
-                             "paintText": text, "font": font, "size": size, "offsetX": advance,
+                             "paintText": text, "font": font, "size": run_size, "offsetX": advance,
                              "advance": length, "left": run_left, "right": run_right, "top": top, "bottom": bottom,
                              "strokeRadius": stroke_radius})
                 left = min(left, advance + run_left)

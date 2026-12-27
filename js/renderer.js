@@ -22,7 +22,10 @@ import * as assetSources from './assets.js';
 import { artRect, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
 import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isLayerValues, isOpacity,
   checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError } from './art_placement.js';
-import { defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy } from './typography.js';
+import {
+  defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy,
+  smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE,
+} from './typography.js';
 
 export const CARD_WIDTH = 813;
 export const CARD_HEIGHT = 1185;
@@ -598,13 +601,11 @@ function resolveSmallCapsRuns(segments, nativeSmallCaps) {
       pushRun(seg.text.toUpperCase(), false);
     } else {
       for (const ch of seg.text) {
-        const lower = ch.toLowerCase();
-        // In these Small Caps TTFs, accented letters share the full-height À-Ù glyph,
-        // so scale them with smallFont when inside a small-caps run.
-        if (ACCENT_MAP[lower] || ACCENT_MAP[ch]) {
-          pushRun(ch.toUpperCase(), true);
+        const capital = smallCapsAccentCapital(ch);
+        if (capital !== null) {
+          pushRun(capital, true);
         } else {
-          pushRun(lower, false);
+          pushRun(ch.toLowerCase(), false);
         }
       }
     }
@@ -3578,7 +3579,10 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
     }
     return { ready, font: ctx.font };
   };
-  const measureSelectedRuns = (clusters, size, metricFontIds, trackedHeader, effect, role) => {
+  const measureSelectedRuns = (clusters, size, metricFontIds, row) => {
+    const { geometry, input: { role } } = row;
+    const trackedHeader = geometry.kind === 'header' && geometry.partKind === 'word';
+    const effect = geometry.kind === 'effect';
     const paintRuns = [];
     let advance = 0, left = 0, right = 0;
     let at = 0;
@@ -3599,7 +3603,10 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
       }
       const paintText = span.map((cluster) => cluster.paintText).join('');
       const strokeRadius = ordinarySpace(paintText) ? 0 : styleRadius;
-      const { ready, font } = selectFont(first.fontId, size);
+      // The paired Pillow face lease takes integer pixels. Both checked
+      // engines round this existing small-cap ratio in the same direction.
+      const runSize = first.styleId === SMALL_CAPS_ACCENT_STYLE ? Math.round(size * geometry.smallCapsRatio) : size;
+      const { ready, font } = selectFont(first.fontId, runSize);
       const m = ctx.measureText(paintText);
       const runLeft = -m.actualBoundingBoxLeft - strokeRadius;
       const runRight = m.actualBoundingBoxRight + strokeRadius;
@@ -3637,10 +3644,8 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
   };
   const measuredRoles = projection.roles.map((row, ordinal) => {
     try {
-      const trackedHeader = row.geometry.kind === 'header' && row.geometry.partKind === 'word';
       return measureProjectedOrdinaryRole(projection, ordinal, layoutPlannedEffectBox,
-        (clusters, size, metricFontIds) => measureSelectedRuns(clusters, size, metricFontIds,
-          trackedHeader, row.geometry.kind === 'effect', row.input.role));
+        (clusters, size, metricFontIds) => measureSelectedRuns(clusters, size, metricFontIds, row));
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
       // Owner currentness and face failures retain their own typed errors.

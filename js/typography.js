@@ -509,6 +509,23 @@ const ORDINARY_LITERAL_FONTS = Object.freeze({
 });
 const ORDINARY_EFFECT_FONTS = Object.freeze(['font:effect', 'font:lore_italic']);
 const ORDINARY_LINK_SYMBOLS = new Set(['●', 'Я', 'Ø', '™', '©', '★', '∞', '☆']);
+const ORDINARY_SMALL_CAPS_ROLES = new Set(['legacyTitle', 'typeLine', 'spellTrapHeader']);
+export const SMALL_CAPS_ACCENT_STYLE = 'small-caps-scaled-accent';
+
+// The native small-cap faces paint these accents at cap height. The ordinary
+// treatment scales a lowercase accent's capital to the small-cap size.
+const SMALL_CAPS_ACCENTS = 'àèìòùáéíóúýâêîôûäëïöüÿãõñç';
+
+export function smallCapsAccentCapital(text) {
+  if (typeof text !== 'string' || text.length !== 1) return null;
+  const lower = text.toLowerCase();
+  return SMALL_CAPS_ACCENTS.includes(lower) ? lower.toUpperCase() : null;
+}
+
+export function ordinarySmallCapsAccentPaint(role, text) {
+  const capital = ORDINARY_SMALL_CAPS_ROLES.has(role) ? smallCapsAccentCapital(text) : null;
+  return capital === text ? null : capital;
+}
 
 export class OrdinaryTextUnavailable extends Error {
   constructor(role, reason, { start = null, end = null, fontId = null, roleIndex = null } = {}) {
@@ -620,8 +637,11 @@ export function planOrdinaryRole(input, policy) {
         if (exact(evidence, ['state']) && evidence.state === 'missing') continue;
         // A positive repertoire miss is the only reason to consider the next
         // source. Unknown coverage, style or actual source failure is distinct.
+        const accentPaint = ordinarySmallCapsAccentPaint(role, cluster.text);
         const equivalent = evidence?.paintText === cluster.text
-          || (cluster.text === 'e\u0301' && evidence?.paintText === 'é');
+          || (cluster.text === 'e\u0301' && evidence?.paintText === 'é')
+          || (policy === ordinaryFacePolicy && accentPaint !== null
+            && evidence?.styleId === SMALL_CAPS_ACCENT_STYLE && evidence.paintText === accentPaint);
         if (!exact(evidence, ['state', 'paintText', 'styleId']) || evidence.state !== 'covered'
           || !equivalent || !scalarString(evidence.styleId) || !evidence.styleId) {
           throw new OrdinaryTextUnavailable(role, 'unknown-coverage-or-style', {
@@ -952,11 +972,13 @@ const ORDINARY_FACE_FACTS = Object.freeze([
  * Select independently mapped single-scalar paint input. The exact regular
  * effect e + U+0301 cluster may use the verified composed é glyph while its
  * original two-scalar source span stays intact.
+ * Precomposed small-cap accents keep their raw span. Lowercase ones use
+ * the same intrinsic capital glyph at the small-cap size in both engines.
  * A covered decision here establishes a source/style choice, not engine
  * readiness, measured ink, shaping of a longer sequence or a successful fit.
  */
 export const ordinaryFacePolicy = Object.freeze({
-  revision: 'p06-ordinary-face-policy-v4',
+  revision: 'p06-ordinary-face-policy-v5',
   identity(fontId) {
     return ORDINARY_FACE_FACTS.find(({ identity }) => identity.fontId === fontId)?.identity ?? null;
   },
@@ -1000,9 +1022,18 @@ export const ordinaryFacePolicy = Object.freeze({
     const primaryId = effect ? ORDINARY_EFFECT_FONTS[cluster.italic ? 1 : 0]
       : !cluster.italic && Object.hasOwn(ORDINARY_LITERAL_FONTS, cluster.role)
         ? ORDINARY_LITERAL_FONTS[cluster.role] : null;
-    const smallCaps = ['legacyTitle', 'typeLine', 'spellTrapHeader'].includes(cluster.role);
-    if (face.fontId !== primaryId || (smallCaps && (codePoint < 0x20 || codePoint > 0x7e))) {
-      return { state: 'unknown' };
+    if (face.fontId !== primaryId) return { state: 'unknown' };
+    if (ORDINARY_SMALL_CAPS_ROLES.has(cluster.role) && (codePoint < 0x20 || codePoint > 0x7e)) {
+      const capital = smallCapsAccentCapital(text);
+      if (capital === null) return { state: 'unknown' };
+      if (capital !== text) {
+        const scalar = capital.codePointAt(0);
+        if (fact.missingScalars.includes(capital) ||
+            !fact.sharedRanges.some(([first, last]) => first <= scalar && scalar <= last)) {
+          return { state: 'unknown' };
+        }
+        return { state: 'covered', paintText: capital, styleId: SMALL_CAPS_ACCENT_STYLE };
+      }
     }
     return { state: 'covered', paintText,
       styleId: cluster.bold ? 'effect-bold-stroke-1px' : 'intrinsic' };

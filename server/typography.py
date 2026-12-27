@@ -338,6 +338,22 @@ _ORDINARY_LITERAL_FONTS = {
 }
 _ORDINARY_EFFECT_FONTS = ("font:effect", "font:lore_italic")
 _ORDINARY_LINK_SYMBOLS = frozenset("●ЯØ™©★∞☆")
+_ORDINARY_SMALL_CAPS_ROLES = frozenset(("legacyTitle", "typeLine", "spellTrapHeader"))
+SMALL_CAPS_ACCENT_STYLE = "small-caps-scaled-accent"
+_SMALL_CAPS_ACCENTS = frozenset("àèìòùáéíóúýâêîôûäëïöüÿãõñç")
+
+
+def small_caps_accent_capital(text):
+    """Native small-cap faces draw these accents at cap height."""
+    if not isinstance(text, str) or len(text) != 1:
+        return None
+    lower = text.lower()
+    return lower.upper() if lower in _SMALL_CAPS_ACCENTS else None
+
+
+def ordinary_small_caps_accent_paint(role, text):
+    capital = small_caps_accent_capital(text) if role in _ORDINARY_SMALL_CAPS_ROLES else None
+    return None if capital == text else capital
 
 
 class OrdinaryTextUnavailable(ValueError):
@@ -479,8 +495,12 @@ def plan_ordinary_role(role_input, policy):
                 if _ordinary_exact(evidence, ("state",)) and evidence["state"] == "missing":
                     continue
                 paint_text = evidence.get("paintText") if isinstance(evidence, dict) else None
-                equivalent = paint_text == cluster["text"] or (
-                    cluster["text"] == "e\u0301" and paint_text == "é"
+                accent_paint = ordinary_small_caps_accent_paint(role, cluster["text"])
+                equivalent = (
+                    paint_text == cluster["text"]
+                    or (cluster["text"] == "e\u0301" and paint_text == "é")
+                    or (policy is ordinary_face_policy and accent_paint is not None
+                        and evidence.get("styleId") == SMALL_CAPS_ACCENT_STYLE and paint_text == accent_paint)
                 )
                 if (
                     not _ordinary_exact(evidence, ("state", "paintText", "styleId"))
@@ -812,7 +832,7 @@ class _OrdinaryFacePolicy:
     """Immutable paired source policy with fresh identity records."""
 
     __slots__ = ()
-    revision = "p06-ordinary-face-policy-v4"
+    revision = "p06-ordinary-face-policy-v5"
 
     def identity(self, font_id):
         for expected_id, version, path, digest, _, _, _ in _ORDINARY_FACE_FACTS:
@@ -872,9 +892,18 @@ class _OrdinaryFacePolicy:
                 primary_id = _ORDINARY_EFFECT_FONTS[int(cluster["italic"])]
             else:
                 primary_id = _ORDINARY_LITERAL_FONTS.get(role) if not cluster["italic"] else None
-            small_caps = role in ("legacyTitle", "typeLine", "spellTrapHeader")
-            if font_id != primary_id or (small_caps and not 0x20 <= code_point <= 0x7e):
+            if font_id != primary_id:
                 return {"state": "unknown"}
+            if role in _ORDINARY_SMALL_CAPS_ROLES and not 0x20 <= code_point <= 0x7e:
+                capital = small_caps_accent_capital(text)
+                if capital is None:
+                    return {"state": "unknown"}
+                if capital != text:
+                    if capital in missing_scalars or not any(
+                        first <= ord(capital) <= last for first, last in shared_ranges
+                    ):
+                        return {"state": "unknown"}
+                    return {"state": "covered", "paintText": capital, "styleId": SMALL_CAPS_ACCENT_STYLE}
             return {"state": "covered", "paintText": paint_text,
                     "styleId": "effect-bold-stroke-1px" if cluster["bold"] else "intrinsic"}
         return {"state": "unknown"}

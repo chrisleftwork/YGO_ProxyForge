@@ -1,0 +1,5 @@
+Proxy Forge asset credits
+
+Selected card frames and borders, Link graphics, and Attribute icons use
+material from or based on the ygocarder project. The ygocarder README credits
+Grezar, 9558able, SlackerMagician, and icycatelf for providing its templates.
