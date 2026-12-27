@@ -999,6 +999,7 @@ select:focus {
 /* Card image quality on a tile (see syncTileQuality in js/app.js): text, not colour alone */
 .tile-quality-warning {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 6px;
   margin: 4px 0 0;
@@ -1015,12 +1016,23 @@ select:focus {
 }
 
 .tile-quality-warning .tile-quality-text {
-  flex: 1 1 auto;
+  flex: 1 1 12rem;
   min-width: 0;
 }
 
 .tile-quality-warning .tile-quality-retry {
   flex: 0 0 auto;
+  width: max-content;
+  max-width: 100%;
+  height: auto;
+  min-height: 24px;
+  padding: 4px 6px;
+  line-height: 1.25;
+}
+
+.tile-quality-warning .tile-quality-retry:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
 }
 
 .proxy-card-item.is-unavailable .proxy-canvas {
