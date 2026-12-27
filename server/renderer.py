@@ -3325,6 +3325,12 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
                             if pattern_lease.pattern_image() is not pattern:
                                 raise source_failure(plan["patternId"], "invalid")
                             fill = own(canvas.crop((60, 0, 60 + _TITLE_LAYER_WIDTH, _TITLE_LAYER_HEIGHT)))
+                            if snapshot["drawPlan"].get("linkProtection"):
+                                # Match the browser matte on the temporary title layer before blending.
+                                matte = own(Image.new("RGBA", fill.size, "#121212"))
+                                matte.alpha_composite(fill)
+                                close_image(fill)
+                                fill = matte
                             x, y = round_edge(box[0]), round_edge(box[1])
                             w = max(1, round_edge(box[0] + box[2]) - x)
                             h = max(1, round_edge(box[1] + box[3]) - y)
