@@ -3378,36 +3378,43 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                           abs(recipe.get("shadowOffsetY", 0)))) if recipe.get("hasShadow") else 0
         padding = math.ceil(outline_padding + shadow_padding + 2)
         width = max(1, right - left)
-        scale = min(1, (_TITLE_LAYER_WIDTH - 2 * padding) / width)
-        if baseline - ascent - padding < 0 or baseline + descent + padding >= _TITLE_LAYER_HEIGHT or scale <= 0:
-            raise OrdinaryTextUnavailable("name", "ink-outside-box")
-        origin = padding - left * scale
-        box = (padding, baseline - ascent, max(1, width * scale), max(1, ascent + descent))
-        token_scale = scale * tracking
-        # Retain at least three transparent destination pixels around each
-        # resampled glyph tile, even when a long title is strongly squeezed.
-        pad_x = max(3, math.ceil(3 / token_scale))
         pad_y = 3
 
-        # Bound scratch before any mask is allocated, including unscaled
-        # glyph tiles and outline tiles, rather than only the squeezed area.
-        pixels = 12 * _TITLE_LAYER_WIDTH * _TITLE_LAYER_HEIGHT
-        for token in tokens:
-            for bounds in (token["bounds"], token["outline"]):
-                if bounds is not None:
-                    l, t, r, b = bounds
-                    w, h = math.ceil(r - l + 2 * pad_x), math.ceil(b - t + 2 * pad_y)
-                    if min(w, h) <= 0:
-                        raise OrdinaryTextUnavailable("name", "unmeasurable")
-                    pixels += (w + max(1, math.ceil(w * token_scale))) * h
-        if 16 * pixels > MAX_SOURCE_BYTES:
-            raise OrdinaryTextUnavailable("name", "raster-budget")
-        assert_current(check_snapshot=True)
+        def title_layout(horizontal_padding):
+            scale = min(1, (_TITLE_LAYER_WIDTH - 2 * horizontal_padding) / width)
+            if baseline - ascent - padding < 0 or baseline + descent + padding >= _TITLE_LAYER_HEIGHT or scale <= 0:
+                raise OrdinaryTextUnavailable("name", "ink-outside-box")
+            origin = horizontal_padding - left * scale
+            box = (horizontal_padding, baseline - ascent, max(1, width * scale), max(1, ascent + descent))
+            token_scale = scale * tracking
+            # Reserve three transparent destination pixels around each glyph tile.
+            pad_x = max(3, math.ceil(3 / token_scale))
+
+            # Check the scratch budget for every layout before allocating masks.
+            pixels = 12 * _TITLE_LAYER_WIDTH * _TITLE_LAYER_HEIGHT
+            for token in tokens:
+                for bounds in (token["bounds"], token["outline"]):
+                    if bounds is not None:
+                        l, t, r, b = bounds
+                        w, h = math.ceil(r - l + 2 * pad_x), math.ceil(b - t + 2 * pad_y)
+                        if min(w, h) <= 0:
+                            raise OrdinaryTextUnavailable("name", "unmeasurable")
+                        pixels += (w + max(1, math.ceil(w * token_scale))) * h
+            if 16 * pixels > MAX_SOURCE_BYTES:
+                raise OrdinaryTextUnavailable("name", "raster-budget")
+            assert_current(check_snapshot=True)
+            return scale, origin, box, token_scale, pad_x
+
+        layout = title_layout(padding)
+
+        class HorizontalTitleOverflow(OrdinaryTextUnavailable):
+            pass
 
         def round_edge(value):
             return math.floor(value + 0.5)
 
-        def mask_for(outline=False):
+        def mask_for(layout, outline=False):
+            scale, origin, _, token_scale, pad_x = layout
             mask = own(Image.new("L", (_TITLE_LAYER_WIDTH, _TITLE_LAYER_HEIGHT)))
             stroke = outline_width if outline else 0
             ox = recipe.get("lineOffsetX", 0) if outline else 0
@@ -3435,8 +3442,11 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                     if ink[0] == 0 or ink[1] == 0 or ink[2] == scaled.width or ink[3] == scaled.height:
                         raise OrdinaryTextUnavailable("name", "ink-outside-box", font_id=token["fontId"])
                     dest = (x + ink[0], y + ink[1], x + ink[2], y + ink[3])
-                    if min(dest[:2]) < 0 or dest[2] > mask.width or dest[3] > mask.height:
+                    if dest[1] < 0 or dest[3] > mask.height:
                         raise OrdinaryTextUnavailable("name", "ink-outside-box", font_id=token["fontId"])
+                    if dest[0] < 0 or dest[2] > mask.width:
+                        failure = HorizontalTitleOverflow if token_scale < 1 else OrdinaryTextUnavailable
+                        raise failure("name", "ink-outside-box", font_id=token["fontId"])
                     clipped = own(scaled.crop(ink))
                     other = own(mask.crop(dest))
                     merged = own(ImageChops.lighter(other, clipped))
@@ -3448,6 +3458,9 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                 close_image(scaled)
                 assert_current()
             return mask
+
+        def touches_horizontal_edge(ink):
+            return ink is not None and (ink[0] == 0 or ink[2] == _TITLE_LAYER_WIDTH)
 
         def paint_to(canvas, copy_ids, is_target_current):
             nonlocal target, source_results
@@ -3461,11 +3474,15 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                         raise OrdinaryTextUnavailable("name", "invalid-owner-material")
                     target = (canvas, is_target_current)
                     assert_current()
-                    if tokens:
-                        glyph = mask_for()
+
+                    def paint_layers(layout):
+                        _, _, box, token_scale, _ = layout
+                        glyph = mask_for(layout)
+                        glyph_ink = glyph.getbbox()
+                        horizontal_contact = touches_horizontal_edge(glyph_ink)
                         needs_ink = any(any(ch not in _ORDINARY_EFFECT_SPACE for ch in token["text"])
                                         for token in tokens)
-                        if needs_ink and glyph.getbbox() is None:
+                        if needs_ink and glyph_ink is None:
                             raise OrdinaryTextUnavailable("name", "unmeasurable")
                         if pattern is not None:
                             if pattern_lease is not None and pattern_lease.pattern_image() is not pattern:
@@ -3512,7 +3529,8 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                         painted = own(Image.new("RGBA", fill.size))
                         if outline_width:
                             outline = own(Image.new("RGBA", fill.size, recipe["lineColor"]))
-                            outline_mask = mask_for(outline=True)
+                            outline_mask = mask_for(layout, outline=True)
+                            horizontal_contact = horizontal_contact or touches_horizontal_edge(outline_mask.getbbox())
                             outline.putalpha(outline_mask)
                             close_image(outline_mask)
                             painted.alpha_composite(outline)
@@ -3539,8 +3557,27 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                         close_image(alpha)
                         if needs_ink and ink is None:
                             raise OrdinaryTextUnavailable("name", "unmeasurable")
-                        if ink and (ink[0] == 0 or ink[1] == 0 or ink[2] == _TITLE_LAYER_WIDTH or ink[3] == _TITLE_LAYER_HEIGHT):
+                        if ink and (ink[1] == 0 or ink[3] == _TITLE_LAYER_HEIGHT):
                             raise OrdinaryTextUnavailable("name", "ink-outside-box")
+                        if touches_horizontal_edge(ink):
+                            if horizontal_contact and token_scale < 1:
+                                raise HorizontalTitleOverflow("name", "ink-outside-box")
+                            raise OrdinaryTextUnavailable("name", "ink-outside-box")
+                        return painted, halo
+
+                    if tokens:
+                        try:
+                            painted, halo = paint_layers(layout)
+                        except HorizontalTitleOverflow:
+                            # Refit once after observing resized ink at the mask edge.
+                            # Release the failed attempt before allocating the new masks.
+                            retire_scratch()
+                            try:
+                                painted, halo = paint_layers(title_layout(padding + 3))
+                            except HorizontalTitleOverflow as error:
+                                raise OrdinaryTextUnavailable(
+                                    "name", "ink-outside-box", font_id=error.detail["fontId"],
+                                ) from None
                         assert_current()
                         if halo is not None:
                             canvas.alpha_composite(halo, (60, 0))
