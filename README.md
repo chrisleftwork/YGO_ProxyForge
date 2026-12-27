@@ -69,15 +69,14 @@ Proxy Forge draws each card from image layers: the frame, the Attribute, the Lev
 | --- | --- | --- |
 | Frames | 421 × 614 px, lossy WebP | 813 × 1185 px, lossless WebP |
 | Attributes, icons, Original YGO back | Standard files | Lossless masters |
-| Size | Ships with every download | 299 extra files, about 125 MB |
+| Size | Ships with every download | 401 Hi-Fi master files, about 141 MB before ZIP compression. This is the image set, not the size of a download or installed app. |
 | Speed | Faster loading | Loading may take longer |
 
 Both draw onto the same 813 × 1185 px card, so card size, text layout, bleed, crop marks and the cut file are identical in both modes. Card artwork and PDF compression don't change either. Hi-Fi only swaps in sharper source images for the frame layers.
 
 **How the switch works**
 
-- A **Lo-Fi / Hi-Fi** switch appears next to the Theme menu, but **only when the app has checked that all 299 Hi-Fi files are present**. If even one is missing, the switch stays hidden and the app runs in Lo-Fi exactly as before.
-- The local app asks its Python server, which checks every file. The [web app](https://chrisleftwork.github.io/YGO_ProxyForge/) has the full pack too: it checks each file in the background without slowing startup, and the switch appears there after a moment.
+- The **Lo-Fi / Hi-Fi** switch is always visible next to the Theme menu. If a Hi-Fi image is missing, the affected card uses its Lo-Fi image for that part and shows a warning.
 - Every page starts in Lo-Fi. Switching redraws the cards, the editor preview, the print preview and both PDF paths without reloading your deck.
 
 **Getting the Hi-Fi files**
@@ -102,10 +101,10 @@ Releases are built by GitHub Actions from [`.github/workflows/release.yml`](./.g
 - **Pushing a version tag** (`v1.2.3`) builds three downloads from the tagged commit and publishes them as a GitHub Release:
   - `YGO-ProxyForge-Windows.zip` and `YGO-ProxyForge-macOS.zip`: one-click bundles made with PyInstaller on Python 3.12, so no Python install is needed.
   - `YGO-ProxyForge-Portable.zip`: the source app with its launchers, for Python 3.10+ on any system.
-- **Running the workflow by hand** (Actions → *Build & Publish Local Release* → *Run workflow*) with an existing tag and **include_masters** ticked also builds `YGO-ProxyForge-Masters.zip`, the Hi-Fi pack. Tag pushes never build it, which keeps the ~125 MB pack out of ordinary releases.
+- **Running the workflow by hand** (Actions → *Build & Publish Local Release* → *Run workflow*) with an existing tag and **include_masters** ticked also builds `YGO-ProxyForge-Masters.zip`, the Hi-Fi pack. Tag pushes never build it, so the pack is not part of ordinary releases.
 - Each build installs only pinned packages, from prebuilt wheels, into a fresh virtual environment, and fails if anything unpinned slips in.
 - Each build checks that its download holds exactly the app's tracked assets, byte for byte, and that no Hi-Fi file ended up inside it.
-- The release is only published if the tag still points at the commit that was built.
+- **Check an existing release tag:** For a local-only check, resolve an existing tag with `git rev-parse --verify 'refs/tags/<tag>^{commit}'` and compare its full SHA with the reviewed commit. To check the remote tag, run `python3 -B tools/package_runtime.py check-tag --tag '<existing-version-tag>' --sha '<reviewed-commit>'`; it requires network access and updates local `FETCH_HEAD`, while leaving local tags and the remote unchanged. It stops if the tag is missing or names another commit. Neither check creates or pushes a tag or publishes a release. The workflow checks the remote tag before packaging and again before attaching files.
 
 **Regenerating assets** (only needed to change the artwork, not to run the app): `tools/gen_link_frames.py` builds the 255 Link frames from the designer's SVG, with `--lossless` for the Hi-Fi set; `tools/gen_back_thumbs.py` makes the back picker thumbnails; `tools/gen_token_stats.py` rebuilds `token_stats.json`. Each script explains its setup at the top of the file.
 

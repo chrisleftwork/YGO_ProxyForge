@@ -80,7 +80,7 @@ Bei großen Decks (**über 54 Karten**) kann die PDF-Erstellung im Browser mehre
 
 ### 🖼️ Optional: verlustfreie Bilder für Hi-Fi
 
-Die lokale App kann Rahmen, Eigenschaften, Symbole und die Rückseite „Original YGO“ auch verlustfrei verwenden. Diese Dateien gibt es als separaten Download, `YGO-ProxyForge-Masters.zip` (etwa 125 MB), den nur manche [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest) enthalten. Die App lädt ihn nie selbst herunter.
+Die lokale App kann Rahmen, Eigenschaften, Symbole und die Rückseite „Original YGO“ auch verlustfrei verwenden. Der Quellbestand umfasst 401 Hi-Fi-Masterdateien mit etwa 141 MB vor der ZIP-Komprimierung. Der separate Download `YGO-ProxyForge-Masters.zip` ist nur in manchen [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest) enthalten. Die 141 MB bezeichnen die Bilddateien vor der Komprimierung, nicht die Größe des ZIP-Downloads oder der installierten App. Die App lädt den Download nie selbst herunter.
 
 1. Entpacke das ZIP in einen neuen, leeren Ordner.
 2. Kopiere die vier Ordner aus seinem `assets`-Ordner (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) in den vorhandenen `assets`-Ordner der App. Ersetze den `assets`-Ordner selbst nicht.
@@ -88,7 +88,7 @@ Die lokale App kann Rahmen, Eigenschaften, Symbole und die Rückseite „Origina
    - Windows- oder macOS-Paket: `assets` liegt neben `index.html`, im Ordner `_internal`.
 3. Schließe die App, starte sie erneut und lade die Seite neu.
 
-Dann erscheint neben dem Menü „Farbschema“ ein Schalter **Lo-Fi / Hi-Fi**. Er erscheint nur, wenn alle Dateien vorhanden sind. Wenn du das Repository geklont hast, hast du sie bereits. Die [Web-App auf GitHub Pages](https://chrisleftwork.github.io/YGO_ProxyForge/) hat schon alle Dateien, dort erscheint der Schalter nach einer kurzen Prüfung von selbst.
+Der Schalter **Lo-Fi / Hi-Fi** ist immer neben dem Menü „Farbschema“ sichtbar. Fehlt ein Hi-Fi-Bild, verwendet die betroffene Karte dafür das passende Lo-Fi-Bild und zeigt eine Warnung.
 
 ---
 

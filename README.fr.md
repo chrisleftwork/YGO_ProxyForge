@@ -80,7 +80,7 @@ Pour les grands decks (**plus de 54 cartes**), la génération PDF dans le navig
 
 ### 🖼️ Facultatif : images sans perte pour le Hi-Fi
 
-L'application locale peut aussi utiliser des cadres, des attributs, des icônes et le dos « YGO Original » sans perte. Ils se téléchargent à part, dans `YGO-ProxyForge-Masters.zip` (environ 125 Mo), proposé seulement par certaines [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest). L'application ne le télécharge jamais d'elle-même.
+L'application locale peut aussi utiliser des cadres, des attributs, des icônes et le dos « YGO Original » sans perte. Le jeu source comprend 401 fichiers maîtres Hi-Fi, soit environ 141 Mo avant compression ZIP. Le téléchargement séparé `YGO-ProxyForge-Masters.zip` est proposé seulement dans certaines [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest). Les 141 Mo correspondent aux fichiers image avant compression, pas à la taille du ZIP téléchargé ou de l'application installée. L'application ne télécharge jamais ce pack d'elle-même.
 
 1. Décompressez le ZIP dans un nouveau dossier vide.
 2. Copiez les quatre dossiers contenus dans son dossier `assets` (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) dans le dossier `assets` déjà présent dans l'application. Ne remplacez pas le dossier `assets`.
@@ -88,7 +88,7 @@ L'application locale peut aussi utiliser des cadres, des attributs, des icônes 
    - Version Windows ou macOS : `assets` se trouve à côté de `index.html`, dans `_internal`.
 3. Fermez l'application, relancez-la et rechargez la page.
 
-Un sélecteur **Lo-Fi / Hi-Fi** apparaît alors à côté du menu Thème. Il n'apparaît que si tous les fichiers sont présents. Si vous avez cloné le dépôt, vous les avez déjà. L'[application en ligne sur GitHub Pages](https://chrisleftwork.github.io/YGO_ProxyForge/) a déjà tous les fichiers : le sélecteur y apparaît de lui-même après une courte vérification.
+Le sélecteur **Lo-Fi / Hi-Fi** est toujours visible à côté du menu Thème. Si une image Hi-Fi manque, la carte concernée utilise l'image Lo-Fi correspondante pour cette partie et affiche un avertissement.
 
 ---
 

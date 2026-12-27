@@ -103,7 +103,7 @@ chmod +x start-local.sh
 
 ### 🖼️ Facoltativo: immagini senza perdita per Hi-Fi
 
-L'app locale può usare anche cornici, attributi, icone e il retro «YGO Originale» senza perdita di qualità. Si scaricano a parte, con `YGO-ProxyForge-Masters.zip` (circa 125 MB), presente solo in alcune [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest). L'app non lo scarica mai da sola.
+L'app locale può usare anche cornici, attributi, icone e il retro «YGO Originale» senza perdita di qualità. Il set sorgente comprende 401 file master Hi-Fi, per circa 141 MB prima della compressione ZIP. Il download separato `YGO-ProxyForge-Masters.zip` è disponibile solo in alcune [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest). I 141 MB indicano i file immagine prima della compressione, non la dimensione dello ZIP scaricato o dell'app installata. L'app non scarica mai questo pacchetto da sola.
 
 1. Estrai lo ZIP in una cartella nuova e vuota.
 2. Copia le quattro cartelle contenute nella sua cartella `assets` (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) nella cartella `assets` già presente nell'app. Non sostituire la cartella `assets`.
@@ -111,7 +111,7 @@ L'app locale può usare anche cornici, attributi, icone e il retro «YGO Origina
    - Pacchetto Windows o macOS: `assets` è accanto a `index.html`, dentro `_internal`.
 3. Chiudi l'app, riavviala e ricarica la pagina.
 
-Accanto al menu Tema compare allora l'interruttore **Lo-Fi / Hi-Fi**. Compare solo se ci sono tutti i file. Se hai clonato il repository, li hai già. Anche la [Web App su GitHub Pages](https://chrisleftwork.github.io/YGO_ProxyForge/) ha già tutti i file, quindi lì l'interruttore compare da solo dopo un breve controllo.
+L'interruttore **Lo-Fi / Hi-Fi** è sempre visibile accanto al menu Tema. Se manca un'immagine Hi-Fi, la carta interessata usa l'immagine Lo-Fi corrispondente per quella parte e mostra un avviso.
 
 ---
 

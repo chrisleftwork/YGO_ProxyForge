@@ -80,7 +80,7 @@ Para decks grandes (**mais de 54 cartas**), a geração de PDF no navegador pode
 
 ### 🖼️ Opcional: imagens sem perdas para o Hi-Fi
 
-O app local também pode usar molduras, atributos, ícones e o verso “YGO Original” sem perdas. Eles vêm em um download separado, `YGO-ProxyForge-Masters.zip` (cerca de 125 MB), incluído apenas em algumas [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest). O app nunca o baixa por conta própria.
+O app local também pode usar molduras, atributos, ícones e o verso “YGO Original” sem perdas. O conjunto de origem tem 401 arquivos master Hi-Fi, cerca de 141 MB antes da compactação ZIP. O download separado `YGO-ProxyForge-Masters.zip` aparece apenas em algumas [Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest). Os 141 MB se referem aos arquivos de imagem antes da compactação, não ao tamanho do ZIP baixado nem do app instalado. O app nunca baixa esse pacote por conta própria.
 
 1. Extraia o ZIP em uma pasta nova e vazia.
 2. Copie as quatro pastas que estão na pasta `assets` dele (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) para a pasta `assets` que já existe no app. Não substitua a pasta `assets`.
@@ -88,7 +88,7 @@ O app local também pode usar molduras, atributos, ícones e o verso “YGO Orig
    - Pacote Windows ou macOS: `assets` fica ao lado de `index.html`, dentro de `_internal`.
 3. Feche o app, abra-o novamente e recarregue a página.
 
-Uma chave **Lo-Fi / Hi-Fi** aparece então ao lado do menu Tema. Ela só aparece quando todos os arquivos estão presentes. Se você clonou o repositório, já tem os arquivos. A [Web App no GitHub Pages](https://chrisleftwork.github.io/YGO_ProxyForge/) já tem todos os arquivos, então a chave aparece lá sozinha depois de uma breve verificação.
+A chave **Lo-Fi / Hi-Fi** fica sempre visível ao lado do menu Tema. Se faltar uma imagem Hi-Fi, a carta afetada usa a imagem Lo-Fi correspondente nessa parte e mostra um aviso.
 
 ---
 
