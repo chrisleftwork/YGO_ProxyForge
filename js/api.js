@@ -205,11 +205,50 @@ async function fetchByName(name, lang) {
  * nothing is kept, so a later lookup asks again.
  */
 async function inLanguage(englishCard, lang) {
-  const failures = new Map();
-  const [localized] = await fetchByIds([englishCard.id], lang, failures);
-  if (localized) return { card: localized, untranslated: false, inEnglish: null };
-  const error = failures.get(String(englishCard.id)) ?? null;
-  return { card: englishCard, untranslated: !error, inEnglish: error };
+  const originalId = englishCard?.id;
+  const validOriginal = (typeof originalId === 'string' && /^[1-9]\d*$/.test(originalId)) ||
+    (typeof originalId === 'number' && Number.isSafeInteger(originalId) && originalId > 0);
+  if (!validOriginal) {
+    const error = new Error('English card identity is unavailable');
+    error.code = 'identity-unavailable';
+    return { card: englishCard, untranslated: false, inEnglish: error };
+  }
+  const expectedId = String(originalId);
+  let localized = readLocalCache(lang, originalId);
+  let fetched = false;
+  if (!localized) {
+    try {
+      const url = `${API_BASE}?id=${encodeURIComponent(originalId)}${buildLangParam(lang)}`;
+      const json = await fetchJson(url);
+      localized = Array.isArray(json.data) ? json.data[0] : null;
+      fetched = Boolean(localized);
+    } catch (error) {
+      console.warn(`Card ID not found: ${originalId}`, error);
+      return { card: englishCard, untranslated: isNoMatch(error), inEnglish: isNoMatch(error) ? null : error };
+    }
+  }
+  if (!localized) return { card: englishCard, untranslated: true, inEnglish: null };
+
+  const localizedId = localized.id;
+  const validLocalized = (typeof localizedId === 'string' && /^[1-9]\d*$/.test(localizedId)) ||
+    (typeof localizedId === 'number' && Number.isSafeInteger(localizedId) && localizedId > 0);
+  const actualId = validLocalized ? String(localizedId) : null;
+  // A service may use an artwork passcode as one record's ID. Only admit a different ID when
+  // both genuine image lists independently relate the two IDs; a one-sided match is ambiguous.
+  const originalImages = englishCard.card_images;
+  const localizedImages = localized.card_images;
+  const reciprocal = actualId !== null && Array.isArray(originalImages) && Array.isArray(localizedImages) &&
+    originalImages.some((image) => image?.id === actualId ||
+      (typeof image?.id === 'number' && Number.isSafeInteger(image.id) && image.id > 0 && String(image.id) === actualId)) &&
+    localizedImages.some((image) => image?.id === expectedId ||
+      (typeof image?.id === 'number' && Number.isSafeInteger(image.id) && image.id > 0 && String(image.id) === expectedId));
+  if (actualId !== expectedId && !reciprocal) {
+    const error = new Error('Localized card identity could not be verified');
+    error.code = 'identity-mismatch';
+    return { card: englishCard, untranslated: false, inEnglish: error };
+  }
+  if (fetched) writeLocalCache(lang, localized);
+  return { card: localized, untranslated: false, inEnglish: null };
 }
 
 async function lookUpName(name, lang) {
@@ -285,17 +324,22 @@ function withArtworkFirst(card, passcode) {
  * @param {{ query: string, isId: boolean, qty: number, artIndex: number }[]} entries
  * @param {string} lang
  * @param {(done: number, total: number) => void} [onProgress]
- * @returns {Promise<{ resolved: Array<{ entry: object, cardJson: object }>, notFound: string[],
+ * @returns {Promise<{ resolved: Array<{ entry: object, cardJson: object, textLocale: object|null }>, notFound: string[],
  *   failed: Array<{ query: string, error: Error }>, untranslated: string[],
  *   inEnglish: Array<{ query: string, error: Error }> }>} failed: the entries of notFound whose
  *   lookup failed because the service did, which says nothing about whether the card exists;
  *   untranslated: the names in resolved found only by their English name, whose card has no text
  *   in lang and is the English card; inEnglish: the names in resolved found by their English name
- *   that are the English card because the service failed for lang
+ *   that are the English card because the service failed for lang. Each resolved occurrence also
+ *   carries its own frozen { cardId, requestedLocale, locale, status } describing the exact card
+ *   returned for that occurrence. textLocale is null when the identity or locale is not known.
+ *   The query-keyed notice arrays remain summaries and must not be used to infer per-entry status.
  */
 export async function resolveDeckCards(entries, lang, onProgress) {
-  const idEntries = entries.filter((e) => e.isId);
-  const nameEntries = entries.filter((e) => !e.isId);
+  const indexed = entries.map((entry, index) => ({ entry, index }));
+  const idEntries = indexed.filter(({ entry }) => entry.isId);
+  const nameEntries = indexed.filter(({ entry }) => !entry.isId);
+  const requestedLocale = ['it', 'en', 'fr', 'de', 'pt'].includes(lang) ? lang : null;
 
   const total = entries.length;
   let done = 0;
@@ -313,7 +357,7 @@ export async function resolveDeckCards(entries, lang, onProgress) {
 
   // Batch fetch all ID entries
   if (idEntries.length > 0) {
-    const uniqueIds = [...new Set(idEntries.map((e) => e.query))];
+    const uniqueIds = [...new Set(idEntries.map(({ entry }) => entry.query))];
     const cards = await fetchByIds(uniqueIds, lang, failures);
     const byId = new Map();
     for (const c of cards) {
@@ -327,10 +371,17 @@ export async function resolveDeckCards(entries, lang, onProgress) {
       }
     }
 
-    for (const entry of idEntries) {
+    for (const { entry, index } of idEntries) {
       const card = byId.get(String(parseInt(entry.query, 10))) || byId.get(entry.query);
       if (card) {
-        resolvedMap.set(entry, withArtworkFirst(card, Number(entry.query)));
+        const cardJson = withArtworkFirst(card, Number(entry.query));
+        const id = cardJson.id;
+        const validId = (typeof id === 'string' && /^[1-9]\d*$/.test(id)) ||
+          (typeof id === 'number' && Number.isSafeInteger(id) && id > 0);
+        const cardId = validId ? String(id) : null;
+        const textLocale = requestedLocale && cardId !== null
+          ? Object.freeze({ cardId, requestedLocale, locale: requestedLocale, status: 'ok' }) : null;
+        resolvedMap.set(index, { cardJson, textLocale });
       } else {
         notFound.push(entry.query);
         const error = failures.get(entry.query);
@@ -344,7 +395,7 @@ export async function resolveDeckCards(entries, lang, onProgress) {
   // Resolve name entries sequentially with gentle rate-limit spacing. A name the service failed
   // for is not loaded, like a passcode it failed for, and the other names keep loading.
   for (let i = 0; i < nameEntries.length; i++) {
-    const entry = nameEntries[i];
+    const { entry, index } = nameEntries[i];
     let found = null;
     try {
       found = await fetchByName(entry.query, lang);
@@ -352,7 +403,19 @@ export async function resolveDeckCards(entries, lang, onProgress) {
       failed.push({ query: entry.query, error });
     }
     if (found) {
-      resolvedMap.set(entry, found.card);
+      const cardJson = found.card;
+      const id = cardJson.id;
+      const validId = (typeof id === 'string' && /^[1-9]\d*$/.test(id)) ||
+        (typeof id === 'number' && Number.isSafeInteger(id) && id > 0);
+      const cardId = validId ? String(id) : null;
+      const fallback = found.untranslated || found.inEnglish;
+      const trustworthy = requestedLocale && cardId !== null &&
+        !(found.untranslated && found.inEnglish) && (!fallback || requestedLocale !== 'en');
+      const textLocale = trustworthy ? Object.freeze({
+        cardId, requestedLocale, locale: fallback ? 'en' : requestedLocale,
+        status: found.inEnglish ? 'lookup-error' : found.untranslated ? 'untranslated' : 'ok',
+      }) : null;
+      resolvedMap.set(index, { cardJson, textLocale });
       if (found.untranslated) untranslated.push(entry.query);
       if (found.inEnglish) inEnglish.push({ query: entry.query, error: found.inEnglish });
     } else {
@@ -366,10 +429,10 @@ export async function resolveDeckCards(entries, lang, onProgress) {
   }
 
   const resolved = [];
-  for (const entry of entries) {
-    const cardJson = resolvedMap.get(entry);
-    if (cardJson) {
-      resolved.push({ entry, cardJson });
+  for (const { entry, index } of indexed) {
+    const result = resolvedMap.get(index);
+    if (result) {
+      resolved.push({ entry, ...result });
     }
   }
 

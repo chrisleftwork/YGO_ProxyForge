@@ -1,0 +1,193 @@
+/* Format and Banlist (P03, X03 v1; see js/selection_view.js). Loaded after css/style.css and uses its theme variables.
+   Header: two labelled selects with wrapping summaries and a notice. Tiles: one marker slot after the quantity plus and one
+   wrapping details line under the controls. Nothing here is part of a card, a PDF or an exchange. */
+
+/* ---- Header ----------------------------------------------------------------------------- */
+
+.selection-mount {
+  align-items: flex-start;
+}
+
+/* A label and its select on one line, like the header's other groups; the text under them takes the full width */
+.selection-field {
+  display: flex;
+  flex: 1 1 20rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  max-width: 30rem;
+}
+
+.selection-label {
+  flex: 0 0 auto;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* The global select rule is for sidebar forms: smaller here, and a long label is cut with an ellipsis in the closed select
+   while the text under it shows all of it */
+.selection-select {
+  flex: 1 1 10rem;
+  /* A percentage width lets the closed select shrink below its longest option; width: auto would make the page as wide as
+     that option */
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+}
+
+.selection-select:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.selection-select:disabled {
+  opacity: 0.6;
+}
+
+/* The chosen option in full (only while the select cuts it off), what its evidence status means, and why some entries are
+   disabled: wrapping, never clipped, however long the name or the language */
+.selection-summary,
+.selection-note,
+.selection-hint {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.selection-summary[hidden],
+.selection-note[hidden] {
+  display: none;
+}
+
+/* The hint shows beside the focused select; it is always in that select's accessible description */
+.selection-hint {
+  display: none;
+}
+
+.selection-field:focus-within .selection-hint:not(:empty) {
+  display: block;
+}
+
+.selection-notice {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+.selection-notice[hidden],
+.selection-retry[hidden] {
+  display: none;
+}
+
+.selection-notice-text {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.selection-retry[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* ---- Tiles ------------------------------------------------------------------------------ */
+
+/* The slot is css/style.css's .qty-marker-slot, right after + inside the nowrap quantity group (4 px gap from the group) */
+.qty-marker-slot {
+  position: relative;
+}
+
+/* 20 CSS px tall, whole picture inside its box, centred with the buttons; never a broken-image icon */
+.selection-marker {
+  display: block;
+  height: 20px;
+  width: auto;
+  object-fit: contain;
+}
+
+/* The same meaning in words when an image cannot be shown */
+.selection-marker-text.is-fallback {
+  max-width: 8em;
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  text-align: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Pool, limit, reason and evidence for this card, wrapping under its controls */
+.selection-detail {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.selection-detail[hidden] {
+  display: none;
+}
+
+/* Desktop actions can put the two selectors side by side when the available row permits it.
+   The mount and each field can still shrink or wrap when the viewport or text size constrains them. */
+@media (min-width: 901px) {
+  .selection-mount {
+    flex: 1 1 28.5rem;
+    max-width: 100%;
+  }
+
+  .selection-field {
+    flex-basis: 14rem;
+  }
+
+  .selection-select {
+    flex-basis: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .selection-field {
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .selection-notice,
+  .selection-marker-text.is-fallback {
+    border-color: CanvasText;
+  }
+
+  .selection-select:focus-visible,
+  .selection-retry:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+/* A page printed from the browser never carries them */
+@media print {
+  .selection-mount,
+  .qty-marker-slot,
+  .selection-detail {
+    display: none !important;
+  }
+}

@@ -212,11 +212,14 @@ export function formatSetCode(number, lang = 'it') {
 }
 
 /**
- * Looks up or assigns a persistent incremental number for a unique card ID,
- * returning the formatted set code for the active language.
+ * Perform the ordinary assignment once and retain the raw number used to format that result.
+ * The optional receipt is available only for a canonical source ID, supported language and
+ * positive safe integer actually present on the assigned catalog row. It is not reconstructed
+ * from the formatted string. A null receipt means unavailable, not a known blank.
  */
-export function assignSetCode(cardJson, lang = 'it') {
-  if (!cardJson || !cardJson.id) return '';
+export function assignSetCodeWithReceipt(cardJson, lang = 'it') {
+  const sourceId = cardJson?.id;
+  if (!sourceId) return Object.freeze({ setCode: '', receipt: null });
 
   // Ensure localStorage was loaded even if called before initCatalog() resolves
   if (!initPromise) {
@@ -224,14 +227,14 @@ export function assignSetCode(cardJson, lang = 'it') {
     if (localData) mergeCatalogData(localData);
   }
 
-  const cardId = String(cardJson.id);
+  const cardId = String(sourceId);
   let entry = catalog.cards[cardId];
 
   if (!entry) {
     const num = catalog.nextNumber++;
     entry = {
       number: num,
-      passcode: String(cardJson.id).padStart(8, '0'),
+      passcode: cardId.padStart(8, '0'),
       name: cardJson.name || '',
       addedAt: new Date().toISOString(),
     };
@@ -240,7 +243,25 @@ export function assignSetCode(cardJson, lang = 'it') {
     queueCardForRemote(cardId, entry);
   }
 
-  return formatSetCode(entry.number, lang);
+  const number = entry.number;
+  const setCode = formatSetCode(number, lang);
+  const validId = (typeof sourceId === 'string' && /^[1-9]\d*$/.test(sourceId)) ||
+    (typeof sourceId === 'number' && Number.isSafeInteger(sourceId) && sourceId > 0);
+  const rowProperty = Object.getOwnPropertyDescriptor(catalog.cards, cardId);
+  const numberProperty = Object.getOwnPropertyDescriptor(entry, 'number');
+  const receipt = validId && ['it', 'en', 'fr', 'de', 'pt'].includes(lang) &&
+    Number.isSafeInteger(number) && number > 0 && rowProperty?.value === entry &&
+    numberProperty && Object.hasOwn(numberProperty, 'value') && numberProperty.value === number
+    ? Object.freeze({ cardId, number, language: lang, setCode }) : null;
+  return Object.freeze({ setCode, receipt });
+}
+
+/**
+ * Looks up or assigns a persistent incremental number for a unique card ID,
+ * returning the formatted set code for the active language.
+ */
+export function assignSetCode(cardJson, lang = 'it') {
+  return assignSetCodeWithReceipt(cardJson, lang).setCode;
 }
 
 /**

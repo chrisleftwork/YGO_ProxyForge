@@ -7,8 +7,7 @@
  * copy of a real card holds that card's id as `sourceId`.
  */
 
-import { mapYgoProToRenderModel } from './model.js';
-import { assignSetCode } from './catalog.js';
+import { checkedPrintedBaseline, mapYgoProToRenderModel } from './model.js';
 import { t, translateRace, translateSubtype, getSpellTrapHeader } from './i18n.js';
 import { NON_MONSTER_TOKEN_FIELDS, getBlankTokenArtworkUrl, getTokenName } from './blank_token.js';
 
@@ -105,6 +104,31 @@ export function isCustomCard(cardJson) {
 }
 
 /**
+ * The card creator type of a card, from its semantic type: its frame type when the creator has
+ * that type (normal, effect, the six Pendulum types, Link, Dark Synchro, the Gods, Legendary,
+ * Skill, the Tokens…), else the plain type of its category. A frame style, border or Attribute is
+ * a visual choice and never decides it (C05: visual choices never change card identity).
+ * @param {object} model a CardRenderModel (or C05 base)
+ * @returns {string} a key of CUSTOM_CARD_TYPES
+ */
+export function creatorTypeOf(model) {
+  const frameType = String(model?.frameType ?? '');
+  if (Object.hasOwn(CUSTOM_CARD_TYPES, frameType)) return frameType;
+  switch (model?.cardCategory) {
+    case 'spell':
+      return 'spell';
+    case 'trap':
+      return 'trap';
+    case 'skill':
+      return 'skill';
+    case 'token':
+      return 'token-no-stats';
+    default:
+      return model?.isPendulum ? 'pendulum-effect' : 'effect';
+  }
+}
+
+/**
  * Card data for a new custom card. The id is a string no real card has, so its edits stay with
  * this card only and it is never looked up online.
  */
@@ -114,10 +138,10 @@ export function createCustomCardJson(type, uid) {
 
 /**
  * Maps a custom card to its type's default CardRenderModel. It goes through the regular mapper
- * (with no id, so it gets no set code, errata or Token stats), then the parts its type prints
- * differently and its own id. A card with artworks shows the one at artIndex and prints its
- * passcode, as a real card does, and a copy of a real card prints that card's set code; any other
- * gets the blank Token artwork and prints neither.
+ * (with no id, so the synthetic type has no errata or Token stats), then the parts its type prints
+ * differently and its own id. The actual sourceId, when present, is the catalog assignment
+ * source for that same mapper call. A card with artworks shows the one at artIndex and prints
+ * its passcode, as a real card does. An unsourced card has no catalog set code.
  */
 export async function mapCustomCardToRenderModel(
   cardJson,
@@ -133,11 +157,12 @@ export async function mapCustomCardToRenderModel(
     artIndex,
     false,
     useMagicWording,
-    showNormal
+    showNormal,
+    cardJson.sourceId ? { id: cardJson.sourceId } : null
   );
   Object.assign(model, typeof printed === 'function' ? printed(lang) : printed, {
     id: cardJson.id,
-    setCode: cardJson.sourceId ? assignSetCode({ id: cardJson.sourceId }, lang) : '',
+    setCode: model.setCode,
   });
   if (!cardJson.card_images) {
     Object.assign(model, {
@@ -147,4 +172,24 @@ export async function mapCustomCardToRenderModel(
     });
   }
   return model;
+}
+
+
+/** The checked creator's generated base receives a separately accepted source fact and
+ * carried number. `base` is a detached prevalidated type base, not a model regenerated
+ * through the legacy catalog mapper. Source and checked art remain owner-bound sidebands.
+ */
+export function checkedCustomCreatorBase(base, { tileId, sourceId, setNumber, sourcePrintedOriginal, language }) {
+  if (base === null || typeof base !== 'object' || Array.isArray(base) || Object.hasOwn(base, 'art')) {
+    throw new TypeError('Checked creator base is unavailable or already bound to art');
+  }
+  const printed = checkedPrintedBaseline({
+    projectVersion: 2,
+    kind: 'custom',
+    sourceId,
+    settingsRow: { tileId, setNumber, sourcePrintedOriginal },
+    ordinaryOriginal: '',
+    language,
+  });
+  return { ...base, ...printed, artworkUrl: '', artworkFallbackUrl: '' };
 }

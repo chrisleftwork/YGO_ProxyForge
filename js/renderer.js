@@ -5,16 +5,23 @@
  */
 
 import {
-  getFrameImage,
-  getAttributeImage,
-  getIconImage,
-  getEffectLogoImage,
-  loadArtworkImage,
+  loadArtworkSource,
   ensureFontsLoaded,
+  loadTypographyFont,
+  sourceGeneration,
+  AssetSourceError,
+  ASSET_FETCH_TIMEOUT_MS,
+  VARIANT_SHARED,
+  variantFor,
   isFontLoaded,
-  LINK_ARROW_ORDER,
   normalizeAssetMode,
+  resolveSource,
+  sourcesError,
 } from './assets.js';
+import * as assetSources from './assets.js';
+import { artRect, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
+import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isLayerValues, isOpacity, checkedImageReferences, ArtStateError } from './art_placement.js';
+import { defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy } from './typography.js';
 
 export const CARD_WIDTH = 813;
 export const CARD_HEIGHT = 1185;
@@ -234,9 +241,27 @@ const FRAME_STYLES = {
   skill: { title: '#111111', passcode: '#f0f0f0', setCode: '#f0f0f0' },
 };
 const DEFAULT_STYLE = { title: '#111111', passcode: '#111111', setCode: '#111111' };
+// The style surface replaces a monster's title background, independently of its semantic frame.
+const COMPOSITION_TITLE_COLORS = {
+  raviel: '#ffffff',
+  uria: '#ffffff',
+  hamon: '#ffffff',
+  zarc: '#111111',
+  rebirth: '#111111',
+};
 
 export function getFrameStyle(frameType) {
   return FRAME_STYLES[frameType] || DEFAULT_STYLE;
+}
+
+function getModelFrameStyle(model) {
+  const semantic = getFrameStyle(model.frameType);
+  const title = model.cardCategory === 'monster' ? COMPOSITION_TITLE_COLORS[model.frameStyle] : undefined;
+  if (!title) return semantic;
+  // These full style surfaces also replace the footer backgrounds. Pendulum's set code sits
+  // inside its light main effect panel; all other footer text uses the styled body contrast.
+  const footer = title === '#ffffff' ? '#f0f0f0' : '#111111';
+  return { title, passcode: footer, setCode: model.isPendulum ? '#111111' : footer };
 }
 
 /**
@@ -815,9 +840,7 @@ function fillJustifiedLine(ctx, text, x, y, boxWidth, fontSize) {
  * Layer 1: Artwork behind transparent frame window.
  */
 function renderArtworkLayer(ctx, artworkImg, model) {
-  const { x, y, width, height } = model?.isPendulum
-    ? LAYOUT_CONFIG.pendulumArtwork
-    : LAYOUT_CONFIG.artwork;
+  const [x, y, width, height] = artRect(model);
   ctx.fillStyle = '#121212';
   ctx.fillRect(x, y, width, height);
 
@@ -833,41 +856,170 @@ function renderArtworkLayer(ctx, artworkImg, model) {
 }
 
 /**
- * Layer 2: Real PNG/WebP card frame overlay.
+ * Layer 2: Real PNG/WebP card frame overlay: the stock frame, a Link lit set, the marker-free Link
+ * base or a frame style's surface (compositionDrawPlan in js/model.js).
  */
-function renderFrameLayer(ctx, frameImg) {
-  if (frameImg) {
+function renderFrameLayer(ctx, frameImg, frameClip = null) {
+  if (!frameImg) return;
+  if (frameClip) {
+    ctx.save();
+    try {
+      ctx.beginPath();
+      ctx.rect(...frameClip);
+      ctx.clip();
+      ctx.drawImage(frameImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+    } finally {
+      ctx.restore();
+    }
+  } else {
     ctx.drawImage(frameImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
   }
 }
 
 /**
- * For a Link model whose Link Rating differs from its number of lit arrows (the rating its
- * frame prints), the arrows of a frame that prints that rating; otherwise null.
+ * Layer 3a: the outer border finish (foil or platinum; the normal border is the frame's own), a
+ * full-card overlay whose alpha is confined to the rim.
  */
-function linkRatingDonorArrows(model) {
-  if (model.frameType !== 'link') return null;
-  const lit = new Set(model.linkArrows || []);
-  const arrowCount = LINK_ARROW_ORDER.filter((c) => lit.has(c)).length;
-  const rating = Number(model.linkRating);
-  if (arrowCount === 0 || !Number.isInteger(rating) || rating === arrowCount) return null;
-  if (rating < 1 || rating > LINK_ARROW_ORDER.length) return null;
-  return LINK_ARROW_ORDER.slice(0, rating);
+function renderBorderLayer(ctx, borderImg) {
+  if (borderImg) ctx.drawImage(borderImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+}
+
+const INK_CONTRAST_RADIUS = 2;
+
+function inkContrastPixels(ctx, rect, haloOnly = false) {
+  const [, , width, height] = rect;
+  const pixels = ctx.getImageData(...rect);
+  const rgba = pixels.data;
+  // Use the existing raster as the mask, retaining the ink's own colour and
+  // coverage. Dark ink gets a light edge, light ink a dark edge. Outside the
+  // two-pixel neighbourhood the original transparency is untouched.
+  const dark = new Uint8Array(width * height);
+  const light = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const alpha = rgba[i + 3];
+      if (!alpha) continue;
+      const luminance = Math.round((299 * rgba[i] + 587 * rgba[i + 1] + 114 * rgba[i + 2]) / 1000);
+      const mask = luminance < 128 ? dark : light;
+      for (let ny = Math.max(0, y - INK_CONTRAST_RADIUS); ny <= Math.min(height - 1, y + INK_CONTRAST_RADIUS); ny++) {
+        for (let nx = Math.max(0, x - INK_CONTRAST_RADIUS); nx <= Math.min(width - 1, x + INK_CONTRAST_RADIUS); nx++) {
+          const at = ny * width + nx;
+          mask[at] = Math.max(mask[at], alpha);
+        }
+      }
+    }
+  }
+  for (let at = 0; at < dark.length; at++) {
+    const i = at * 4;
+    const edge = Math.max(dark[at], light[at]);
+    const color = light[at] > dark[at] ? 0 : 255;
+    if (haloOnly) {
+      rgba[i] = rgba[i + 1] = rgba[i + 2] = color;
+      rgba[i + 3] = edge;
+      continue;
+    }
+    const alpha = rgba[i + 3];
+    if (!edge || alpha === 255) continue;
+    const beneath = edge * (255 - alpha) / 255;
+    const combined = alpha + beneath;
+    for (let channel = 0; channel < 3; channel++) {
+      rgba[i + channel] = Math.round((rgba[i + channel] * alpha + color * beneath) / combined);
+    }
+    rgba[i + 3] = Math.round(combined);
+  }
+  return pixels;
+}
+
+function protectInk(ctx, rect = [0, 0, ctx.canvas.width, ctx.canvas.height]) {
+  if (rect[2] > 0 && rect[3] > 0) ctx.putImageData(inkContrastPixels(ctx, rect), rect[0], rect[1]);
+}
+
+function protectOrdinaryInk(ctx, box) {
+  const { x, y, width, maxHeight } = box;
+  // Preserve C08's effect-box clip: the protective edge, like the selected
+  // text itself, cannot extend beyond the measured box.
+  for (const rect of [
+    [0, 0, CARD_WIDTH, y],
+    [0, y, x, maxHeight],
+    [x, y, width, maxHeight],
+    [x + width, y, CARD_WIDTH - x - width, maxHeight],
+    [0, y + maxHeight, CARD_WIDTH, CARD_HEIGHT - y - maxHeight],
+  ]) protectInk(ctx, rect);
+}
+
+function inkCanvas(width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
+/** Extract just the rating ink from the approved stock digit box for a different style panel. */
+function styledLinkRating(img, makeCanvas = null) {
+  // The stock 46×42 box also contains the blue panel, stat line, hyphen and corner.
+  // Restrict the dark-ink mask to the native digit area, after the source was validated.
+  const canvas = makeCanvas ? makeCanvas(46, 42, { willReadFrequently: true }) : document.createElement('canvas');
+  if (!makeCanvas) {
+    canvas.width = 46;
+    canvas.height = 42;
+  }
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, 46, 42);
+  const pixels = ctx.getImageData(0, 0, 46, 42);
+  for (let y = 0; y < 42; y++) {
+    for (let x = 0; x < 46; x++) {
+      const i = (y * 46 + x) * 4;
+      const brightest = Math.max(pixels.data[i], pixels.data[i + 1], pixels.data[i + 2]);
+      const alpha = x >= 8 && x < 38 && y >= 8 && y < 33
+        ? Math.max(0, Math.round((180 - brightest) * 255 / 180)) : 0;
+      pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = 17;
+      pixels.data[i + 3] = alpha;
+    }
+  }
+  ctx.putImageData(pixels, 0, 0);
+  return canvas;
 }
 
 /**
- * Layer 2b: a Link Rating that differs from the number of arrows. The "LINK-N" digit is part
- * of the frame art, so the digit box is copied from a frame that prints the wanted rating.
+ * Layer 3b: the Link markers and rating. A baked frame with a manual rating borrows the digit box
+ * of a frame that prints that rating (donor); a layered Link draws one sprite per visible marker
+ * in its C05 box and the independent digit. A hidden marker draws nothing.
  */
-function renderLinkRatingLayer(ctx, donorFrameImg) {
-  if (!donorFrameImg) return;
-  const { x, y, width, height } = LAYOUT_CONFIG.linkRating;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(x, y, width, height);
-  ctx.clip();
-  ctx.drawImage(donorFrameImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
-  ctx.restore();
+function renderLinkLayer(ctx, plan, images, makeRatingCanvas = null) {
+  const drawIn = (img, [x, y, width, height]) => ctx.drawImage(img, x, y, width, height);
+  if (plan.donor) {
+    const [x, y, width, height] = plan.donor.rect;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, width, height);
+    ctx.clip();
+    ctx.drawImage(images.get(plan.donor.assetId), 0, 0, CARD_WIDTH, CARD_HEIGHT);
+    ctx.restore();
+  }
+  for (const marker of plan.markers) drawIn(images.get(marker.assetId), marker.rect);
+  if (plan.linkProtection) {
+    // Keep the genuine rating and label sprites together so their contrast
+    // edges sit below all the original ink, without touching marker pixels.
+    const ink = [plan.digit, ...plan.linkProtection.ink];
+    const left = Math.max(0, Math.min(...ink.map(({ rect }) => rect[0])) - INK_CONTRAST_RADIUS);
+    const top = Math.max(0, Math.min(...ink.map(({ rect }) => rect[1])) - INK_CONTRAST_RADIUS);
+    const right = Math.min(CARD_WIDTH, Math.max(...ink.map(({ rect }) => rect[0] + rect[2])) + INK_CONTRAST_RADIUS);
+    const bottom = Math.min(CARD_HEIGHT, Math.max(...ink.map(({ rect }) => rect[1] + rect[3])) + INK_CONTRAST_RADIUS);
+    const layer = (makeRatingCanvas ?? inkCanvas)(right - left, bottom - top);
+    const inkCtx = layer.getContext('2d');
+    if (!inkCtx) throw new OrdinaryTextUnavailable('front', 'unmeasurable');
+    for (const { assetId, rect: [x, y, w, h] } of ink) {
+      inkCtx.drawImage(images.get(assetId), x - left, y - top, w, h);
+    }
+    protectInk(inkCtx);
+    ctx.drawImage(layer, left, top);
+    return;
+  }
+  if (plan.digit) {
+    const digit = images.get(plan.digit.assetId);
+    drawIn(plan.frame.startsWith('frame:style/') ? styledLinkRating(digit, makeRatingCanvas) : digit, plan.digit.rect);
+  }
 }
 
 /**
@@ -890,36 +1042,34 @@ function renderAttributeLabel(ctx, labelText, cfg) {
 }
 
 /**
- * Layer 3: Attribute, Level stars (monsters), or Spell/Trap header + icon.
+ * Layer 3c: Attribute and its label, Level/Rank stars (monsters, up to 13, see starRects in
+ * js/model.js), or the Spell/Trap header + icon.
  */
-function renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg) {
-  // Attribute top-right + localized label overlay
-  if (attrImg) {
+function renderIconsLayer(ctx, model, plan, images, ordinaryView = null) {
+  // Attribute top-right + localized label overlay. None draws neither; a prelettered badge carries
+  // its own word, so only one label ever prints
+  if (plan.attribute) {
     const cfg = LAYOUT_CONFIG.attribute;
-    ctx.drawImage(attrImg, cfg.x, cfg.y, cfg.size, cfg.size);
-    renderAttributeLabel(ctx, model.attributeLabel || model.attribute, cfg);
+    ctx.drawImage(images.get(plan.attribute.assetId), cfg.x, cfg.y, cfg.size, cfg.size);
+    if (!ordinaryView) renderAttributeLabel(ctx, plan.attribute.label, cfg);
   }
 
-  if (model.cardCategory === 'monster') {
-    const isRank = model.levelStyle === 'rank';
-    const level = Math.max(0, Math.min(isRank ? 13 : 12, Number(model.level) || 0));
-    if (level > 0 && levelImg) {
-      const { rightX, y, size, gap } = LAYOUT_CONFIG.level;
-      const { leftX } = LAYOUT_CONFIG.rank;
-      // Rank stars run from the left, and so can a Dark Synchro's Level stars
-      const fromLeft = isRank || model.levelSide === 'left';
-      for (let i = 0; i < level; i++) {
-        const starX = fromLeft ? leftX + i * (size + gap) : rightX - (i + 1) * size - i * gap;
-        ctx.drawImage(levelImg, starX, y, size, size);
-      }
-    }
-  } else if (model.cardCategory === 'skill' || model.cardCategory === 'token') {
-    // Skill cards have no attribute, Level or header: the type line goes in the text box.
-    // Non-monster Tokens print none of them.
-  } else {
-    // Spell / Trap header right-aligned under title bar in Small Caps, with optional icon inside brackets
-    drawSpellTrapHeader(ctx, model.typeLine, spellTrapIconImg);
+  if (plan.stars) {
+    const starImg = images.get(plan.stars.assetId);
+    for (const [x, y, width, height] of plan.stars.rects) ctx.drawImage(starImg, x, y, width, height);
   }
+  if (ordinaryView) {
+    const icon = ordinaryView.headerIcon;
+    if ((icon?.assetId ?? null) !== plan.spellTrapIcon) {
+      throw new OrdinaryTextUnavailable('spellTrapHeader', 'unmeasurable');
+    }
+    if (icon) ctx.drawImage(images.get(icon.assetId), icon.x, icon.y, icon.width, icon.height);
+  } else if (model.cardCategory === 'spell' || model.cardCategory === 'trap') {
+    // Spell / Trap header right-aligned under title bar in Small Caps, with optional icon inside brackets
+    drawSpellTrapHeader(ctx, model.typeLine, plan.spellTrapIcon ? images.get(plan.spellTrapIcon) : null);
+  }
+  // Skill cards have no attribute, Level or header: the type line goes in the text box.
+  // Non-monster Tokens print none of them.
 }
 
 /**
@@ -1045,13 +1195,14 @@ function fittedTextBoxes(model) {
     },
   ];
   if (model.isPendulum) {
+    const [x, y, width, maxHeight] = pendulumGeometry(model.pendulumSize).pendDesc;
     boxes.unshift({
       key: 'pendDesc',
       text: model.pendDesc,
-      x: pendulum.textX,
-      y: pendulum.textY,
-      width: pendulum.textWidth,
-      maxHeight: pendulum.textMaxHeight,
+      x,
+      y,
+      width,
+      maxHeight,
       fontFamily: cfg.descFontFamily,
       maxSize: pendulum.maxFontSize,
       minSize: pendulum.minFontSize,
@@ -1142,9 +1293,9 @@ function renderPendulumLayer(ctx, model) {
   if (!model.isPendulum) return;
   const cfg = LAYOUT_CONFIG.pendulum;
 
-  // Left and right Scales can be edited apart; models without them use the shared pendScale
-  const leftScale = model.pendScaleLeft ?? model.pendScale;
-  const rightScale = model.pendScaleRight ?? model.pendScale;
+  // An omitted side uses the legacy shared scale; null explicitly leaves that side blank.
+  const leftScale = model.pendScaleLeft === undefined ? model.pendScale : model.pendScaleLeft;
+  const rightScale = model.pendScaleRight === undefined ? model.pendScale : model.pendScaleRight;
   if (leftScale !== null && leftScale !== undefined) {
     ctx.save();
     ctx.fillStyle = '#111111';
@@ -1211,12 +1362,403 @@ function drawEdition(ctx, text, x, y, maxWidth, isCustom = false) {
 /**
  * Returns where the bottom row's free space starts, which limits the bottom watermark.
  */
-function renderTextLayer(ctx, model) {
-  const style = getFrameStyle(model.frameType);
+// C08 selected title renderer (effective model fields only). Legacy models still use
+// the unchanged native small-caps path below. The pure plan owns exact glyph/face IDs.
+const TITLE_LAYER_HEIGHT = 158;
+
+// Existing tile/editor error handlers consume AssetSourceError.results for named Retry.
+// Loader promises may share one rejection between callers with different requested modes.
+function titleSourceError(title, error) {
+  if (!(error instanceof AssetSourceError) || error.results?.length) return error;
+  const { assetId } = error;
+  const role = title.sharedSources.find((source) => source.assetId === assetId)?.role
+    ?? (title.plan.patternId && title.plan.patternId === assetId ? 'name-pattern' : null);
+  if (!role) return error;
+  // Preserve the shared rejection as the local cause, with caller-specific result metadata.
+  const failures = error.failures.map((failure) => ({ ...failure }));
+  return new AssetSourceError(assetId, failures, {
+    message: error.message,
+    path: error.path,
+    url: error.url,
+    cause: error,
+    results: [{ assetId, role, requested: title.requested, drawn: null, failures }],
+  });
+}
+
+function titleFailure(title, assetId, reason = 'load') {
+  return titleSourceError(title, new AssetSourceError(assetId, [{ variant: VARIANT_SHARED, reason }]));
+}
+
+// P04 registers the intrinsic face with explicit weight and normal style.
+// All other supported FontFace selection/metric descriptors have their initial
+// values. Compare with these trusted defaults, including for a cached face.
+function intrinsicFaceDescriptorsMatch(face, family, weight, style = 'normal') {
+  return face.family === family && face.weight === weight && face.style === style &&
+    typeof face.unicodeRange === 'string' && /^U\+0{1,6}-10FFFF$/i.test(face.unicodeRange.trim()) &&
+    (face.stretch === 'normal' || face.stretch === '100%') &&
+    ['variant', 'featureSettings', 'variationSettings', 'ascentOverride', 'descentOverride', 'lineGapOverride']
+      .every((key) => !(key in face) || face[key] === 'normal') &&
+    (!('display' in face) || face.display === 'auto') &&
+    (!('sizeAdjust' in face) || face.sizeAdjust === '100%');
+}
+
+/** Verify the shared material and faces of a trusted selectedTitlePlan.
+ * The returned results cover successful nonimage sources only; the selected pattern still
+ * requires the normal image resolver. A failure throws its typed source error.
+ * The job owner must bind the result to affected copies and keep its generations current.
+ */
+export async function prepareSelectedTitle(plan, assetMode) {
+  if (!plan) return null;
+  const requested = normalizeAssetMode(assetMode);
+  const sharedSources = selectedTitleSharedSourceEntries(plan);
+  const required = sharedSources.map(({ assetId }) => assetId);
+  if (plan.patternId) required.push(plan.patternId);
+  const generations = new Map(required.map((id) => [id, sourceGeneration(id)]));
+  const fontSet = globalThis.document?.fonts;
+  const title = { plan, requested, sharedSources, generations, fontSet, faces: null };
+  try {
+    if (plan.recipeProvider) {
+      // The checked provider loader is supplied by P04. Until that API is available,
+      // refuse the required source without claiming the material bytes were missing.
+      if (typeof assetSources.loadNameRecipeProvider !== 'function') {
+        throw titleFailure(title, plan.recipeProvider.id, 'load');
+      }
+      const material = await assetSources.loadNameRecipeProvider(plan.recipeProvider);
+      if (!nameRecipeProviderMatches(material)) throw titleFailure(title, plan.recipeProvider.id, 'invalid');
+    }
+    const settled = await Promise.allSettled(plan.fontIds.map(async (id) => {
+      const expected = selectedTitleFace(id);
+      const face = await loadTypographyFont(id);
+      if (!intrinsicFaceDescriptorsMatch(face, expected.family, expected.weight)) {
+        throw titleFailure(title, id, 'invalid');
+      }
+      return Object.freeze({ id, face, family: expected.family, weight: expected.weight });
+    }));
+    const failure = settled.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    title.faces = Object.freeze(settled.map((result) => result.value));
+  } catch (error) {
+    throw titleSourceError(title, error);
+  }
+  assertSelectedTitleCurrent(title);
+  const sharedResults = sharedSources.map(({ assetId, role }) => ({
+    assetId, role, requested, drawn: VARIANT_SHARED, failures: [],
+  }));
+  return { ...title, sharedResults };
+}
+
+/** Selected title measure and paint require the exact decoded registrations. */
+export function assertSelectedTitleCurrent(title) {
+  if (!title) return;
+  title.assertMaterialCurrent?.();
+  for (const [id, generation] of title.generations) {
+    if (generation !== sourceGeneration(id)) throw titleFailure(title, id);
+  }
+  for (const [index, id] of title.plan.fontIds.entries()) {
+    const ready = title.faces?.[index];
+    if (!ready || ready.id !== id || globalThis.document?.fonts !== title.fontSet ||
+        ready.face.status !== 'loaded' || !title.fontSet?.has(ready.face)) throw titleFailure(title, id);
+    if (!intrinsicFaceDescriptorsMatch(ready.face, ready.family, ready.weight) ||
+        [...title.fontSet].some((other) => other !== ready.face &&
+          other.family.toLowerCase() === ready.family.toLowerCase())) throw titleFailure(title, id, 'invalid');
+  }
+}
+
+function selectTitleRunFont(ctx, title, run) {
+  assertSelectedTitleCurrent(title);
+  const ready = title.faces.find(({ id }) => id === run.fontId);
+  if (!ready || !Number.isFinite(run.size) || run.size <= 0) throw titleFailure(title, run.fontId, 'invalid');
+  ctx.font = `${ready.weight} ${run.size}px "${ready.family}"`;
+  const prefix = ctx.font.split(/\d+(?:\.\d+)?px\s+/)[0].trim();
+  const weightMatches = prefix === ready.weight ||
+    (ready.weight === '400' && ['', 'normal'].includes(prefix)) ||
+    (ready.weight === '700' && prefix === 'bold');
+  if (extractPrimaryFamily(ctx.font) !== ready.family || parseFontSize(ctx.font) !== run.size || !weightMatches) {
+    throw titleFailure(title, run.fontId, 'invalid');
+  }
+  return { font: ctx.font, face: ready.face };
+}
+
+function titleLayer() {
+  const canvas = document.createElement('canvas');
+  canvas.width = LAYOUT_CONFIG.title.maxWidth;
+  canvas.height = TITLE_LAYER_HEIGHT;
+  return canvas;
+}
+
+function measureSelectedTitle(ctx, title, model) {
+  assertSelectedTitleCurrent(title);
+  const { plan } = title;
+  // The reference letter-spacing ratio is 1 + spacing/2 (Arial .93, OCG .985).
+  // Shape each complete run in its actual face and apply the same horizontal ratio in paint.
+  const tracking = plan.primary === 'font:arial_bold' ? 0.93 : plan.primary === 'font:ocg' ? 0.985 : 1;
+  const baseline = LAYOUT_CONFIG.title.y - (plan.primary === 'font:arial_bold' && model.cardCategory === 'skill' ? 3 : 0);
+  const runs = [];
+  let advance = 0, left = 0, right = 0, ascent = 0, descent = 0;
+  ctx.save();
+  try {
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    if (title.assertMaterialCurrent) ctx.direction = 'ltr';
+    for (const run of plan.runs) {
+      const selected = selectTitleRunFont(ctx, title, run);
+      const m = ctx.measureText(run.text);
+      if (![m.width, m.actualBoundingBoxLeft, m.actualBoundingBoxRight, m.actualBoundingBoxAscent, m.actualBoundingBoxDescent].every(Number.isFinite) ||
+          m.width < 0 || m.actualBoundingBoxLeft + m.actualBoundingBoxRight < 0 ||
+          m.actualBoundingBoxAscent + m.actualBoundingBoxDescent < 0) {
+        throw titleFailure(title, run.fontId, 'invalid');
+      }
+      runs.push({ ...run, ...selected, x: advance });
+      left = Math.min(left, advance - m.actualBoundingBoxLeft * tracking);
+      right = Math.max(right, advance + m.actualBoundingBoxRight * tracking);
+      ascent = Math.max(ascent, m.actualBoundingBoxAscent);
+      descent = Math.max(descent, m.actualBoundingBoxDescent);
+      advance += m.width * tracking;
+      assertSelectedTitleCurrent(title);
+    }
+  } finally {
+    ctx.restore();
+  }
+  assertSelectedTitleCurrent(title);
+  const recipe = plan.recipe;
+  const outline = recipe.hasOutline ? (recipe.lineWidth ?? 0) / 2 + Math.max(Math.abs(recipe.lineOffsetX ?? 0), Math.abs(recipe.lineOffsetY ?? 0)) : 0;
+  const shadow = recipe.hasShadow ? 2 * (recipe.shadowBlur ?? 0) + Math.max(Math.abs(recipe.shadowOffsetX ?? 0), Math.abs(recipe.shadowOffsetY ?? 0)) : 0;
+  const padding = Math.ceil(outline + shadow + 2);
+  const width = Math.max(1, right - left);
+  const scale = Math.min(1, (LAYOUT_CONFIG.title.maxWidth - 2 * padding) / width);
+  if (baseline - ascent - padding < 0 || baseline + descent + padding >= TITLE_LAYER_HEIGHT || scale <= 0) {
+    throw titleFailure(title, plan.primary, 'invalid');
+  }
+  return { runs, tracking, scale, baseline, origin: padding - left * scale,
+    box: { x: padding, y: baseline - ascent, width: Math.max(1, width * scale), height: Math.max(1, ascent + descent) } };
+}
+
+function paintTitleRuns(ctx, title, layout, stroke = null) {
+  ctx.save();
+  try {
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    if (title.assertMaterialCurrent) ctx.direction = 'ltr';
+    ctx.translate(layout.origin + (stroke?.lineOffsetX ?? 0), layout.baseline + (stroke?.lineOffsetY ?? 0));
+    ctx.scale(layout.scale, 1);
+    if (stroke) {
+      ctx.strokeStyle = stroke.lineColor;
+      ctx.lineWidth = stroke.lineWidth;
+      ctx.lineJoin = 'round';
+    } else {
+      ctx.fillStyle = '#ffffff';
+    }
+    for (const run of layout.runs) {
+      ctx.save();
+      try {
+        ctx.translate(run.x, 0);
+        ctx.scale(layout.tracking, 1);
+        const selected = selectTitleRunFont(ctx, title, run);
+        if (selected.face !== run.face || selected.font !== run.font) throw titleFailure(title, run.fontId, 'invalid');
+        if (stroke) ctx.strokeText(run.text, 0, 0);
+        else ctx.fillText(run.text, 0, 0);
+        assertSelectedTitleCurrent(title);
+      } finally {
+        ctx.restore();
+      }
+    }
+  } finally {
+    ctx.restore();
+  }
+}
+
+/** CPU form of the local reference's distance-height / inverted Sobel / bilateral light recipe.
+ * Current embossGold/embossPlatinum both use 90° pitch/yaw, maxHeight 8 and intensity ±0.9.
+ * The title layer is already clipped to glyph alpha. This does not change its geometry or alpha.
+ */
+export function embossTitlePixels(pixels, width, height) {
+  const heightMap = new Uint8Array(width * height);
+  const normals = new Uint8Array(width * height * 3);
+  const result = new Uint8ClampedArray(pixels);
+  const nearest = [];
+  // Height intensity floor(255/8) = 31 saturates before distance 9. Searching beyond
+  // that radius cannot change a height-map component. Alpha zero is the background.
+  for (let dy = -9; dy <= 9; dy++) {
+    for (let dx = -9; dx <= 9; dx++) {
+      const distanceSquared = dx * dx + dy * dy;
+      if (distanceSquared <= 81) nearest.push({ dx, dy, distanceSquared });
+    }
+  }
+  nearest.sort((a,b) => a.distanceSquared - b.distanceSquared);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x;
+      if (!pixels[index * 4 + 3]) continue;
+      let value = 255;
+      for (const point of nearest) {
+        const nx = x + point.dx, ny = y + point.dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height || !pixels[(ny * width + nx) * 4 + 3]) {
+          // The reference distance transform stores the distance in a byte before scaling.
+          value = Math.min(255, 31 * Math.round(Math.sqrt(point.distanceSquared)));
+          break;
+        }
+      }
+      heightMap[index] = value;
+    }
+  }
+
+  const sampleHeight = (x,y) => x >= 0 && y >= 0 && x < width && y < height ? heightMap[y * width + x] : 0;
+  const dz = (1 + 2 ** 9) / 2.5;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x;
+      if (!pixels[index * 4 + 3]) continue;
+      const tl = sampleHeight(x-1,y-1), l = sampleHeight(x-1,y), bl = sampleHeight(x-1,y+1);
+      const tr = sampleHeight(x+1,y-1), r = sampleHeight(x+1,y), br = sampleHeight(x+1,y+1);
+      const t = sampleHeight(x,y-1), b = sampleHeight(x,y+1);
+      // Equivalent top-left raster orientation of reference inverted-height Sobel shader.
+      const dx = tl + 2*l + bl - tr - 2*r - br;
+      const dy = tl + 2*t + tr - bl - 2*b - br;
+      const magnitude = Math.sqrt(dx*dx + dy*dy + dz*dz);
+      normals[index*3] = Math.round(127.5 * (dx/magnitude + 1));
+      normals[index*3+1] = Math.round(127.5 * (dy/magnitude + 1));
+      normals[index*3+2] = Math.round(255 * dz/magnitude);
+    }
+  }
+
+  // Reference bilateral diameter 9, sigmaSpace20 and sigmaColor70. Current light
+  // direction is (+1,0,0), so weight all RGB normals but only the filtered X is needed.
+  const spatial = [];
+  for (let dy = -4; dy <= 4; dy++) {
+    for (let dx = -4; dx <= 4; dx++) {
+      spatial.push({ dx, dy, exponent: -(dx*dx + dy*dy)/(2*20*20) });
+    }
+  }
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = y*width+x, pixel = index*4, center = index*3;
+      if (!pixels[pixel+3]) continue;
+      let weighted = 0, total = 0;
+      for (const point of spatial) {
+        const nx = x+point.dx, ny = y+point.dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const neighbor = (ny*width+nx)*3;
+        const dr = normals[center]-normals[neighbor];
+        const dg = normals[center+1]-normals[neighbor+1];
+        const db = normals[center+2]-normals[neighbor+2];
+        const weight = Math.exp(point.exponent-(dr*dr+dg*dg+db*db)/(2*70*70));
+        weighted += weight * normals[neighbor];
+        total += weight;
+      }
+      const filteredX = Math.round(weighted/total);
+      const intensity = Math.max(-0.9, Math.min(0.9, 0.9*(filteredX/127.5-1)));
+      for (let channel=0; channel<3; channel++) result[pixel+channel] = Math.round(pixels[pixel+channel]+255*intensity);
+    }
+  }
+  return result;
+}
+
+function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLayer = titleLayer, protectedInk = false) {
+  assertSelectedTitleCurrent(title);
+  const { plan } = title;
+  if (!plan.runs.length) return;
+  const recipe = plan.recipe;
+  const mask = makeLayer();
+  const maskCtx = mask.getContext('2d');
+  if (!maskCtx) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+  const layout = title.layout;
+  paintTitleRuns(maskCtx, title, layout);
+  const { box } = layout;
+  const fill = makeLayer();
+  const fillCtx = fill.getContext('2d');
+  if (!fillCtx) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+  if (plan.patternId) {
+    if (!patternImage) throw titleFailure(title, plan.patternId, 'missing');
+    // Reference pattern is laid over the actual frame/title background, then clipped to glyph alpha.
+    fillCtx.drawImage(ctx.canvas, LAYOUT_CONFIG.title.x, 0, fill.width, fill.height, 0, 0, fill.width, fill.height);
+    fillCtx.globalCompositeOperation = plan.patternBlendMode;
+    fillCtx.drawImage(patternImage, box.x, box.y, box.width, box.height);
+  } else {
+    if (recipe.hasGradient) {
+      // All named reference gradients are 180° (bottom to top).
+      const gradient = fillCtx.createLinearGradient(0, box.y + box.height, 0, box.y);
+      for (const stop of recipe.gradientColor.split(',')) {
+        const [offset, color] = stop.split('|');
+        gradient.addColorStop(Number(offset), color);
+      }
+      fillCtx.fillStyle = gradient;
+    } else fillCtx.fillStyle = recipe.fillStyle ?? autoColor;
+    fillCtx.fillRect(0, 0, fill.width, fill.height);
+  }
+  if (title.assertMaterialCurrent || (protectedInk && plan.patternId)) {
+    // A patterned title over a faded Link must retain its protected glyph
+    // alpha in the preview as well as in checked output. Source-atop can
+    // otherwise erase the name where the actual backdrop is transparent.
+    assertSelectedTitleCurrent(title);
+    const glyph = maskCtx.getImageData(0, 0, mask.width, mask.height).data;
+    const needsInk = plan.runs.some((run) => !ordinarySpace(run.text));
+    const hasInk = glyph.some((value, index) => index % 4 === 3 && value !== 0);
+    if (needsInk && !hasInk) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+    if (hasInk) {
+      const coverage = fillCtx.getImageData(0, 0, fill.width, fill.height).data;
+      for (let index = 3; index < glyph.length; index += 4) {
+        if (glyph[index] && coverage[index] !== 255) {
+          throw new OrdinaryTextUnavailable('name', 'protected-background-unavailable');
+        }
+      }
+    }
+    assertSelectedTitleCurrent(title);
+  }
+  fillCtx.globalCompositeOperation = 'destination-in';
+  fillCtx.drawImage(mask, 0, 0);
+  assertSelectedTitleCurrent(title);
+  if (recipe.hasEmboss) {
+    const pixels = fillCtx.getImageData(0, 0, fill.width, fill.height);
+    pixels.data.set(embossTitlePixels(pixels.data, fill.width, fill.height));
+    fillCtx.putImageData(pixels, 0, 0);
+  }
+  const painted = makeLayer();
+  const paintedCtx = painted.getContext('2d');
+  if (!paintedCtx) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+  if (recipe.hasOutline) paintTitleRuns(paintedCtx, title, layout, recipe);
+  paintedCtx.drawImage(fill, 0, 0);
+  assertSelectedTitleCurrent(title);
+  if (protectedInk) {
+    // Add the protective edge under the selected recipe, before its existing
+    // shadow and colour are painted from the original measured glyph raster.
+    const halo = makeLayer();
+    const haloCtx = halo.getContext('2d');
+    if (!haloCtx) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+    haloCtx.putImageData(inkContrastPixels(paintedCtx, [0, 0, painted.width, painted.height], true), 0, 0);
+    assertSelectedTitleCurrent(title);
+    ctx.drawImage(halo, LAYOUT_CONFIG.title.x, 0);
+  }
+  ctx.save();
+  try {
+    if (recipe.hasShadow) {
+      ctx.shadowColor = recipe.shadowColor;
+      ctx.shadowBlur = recipe.shadowBlur;
+      ctx.shadowOffsetX = recipe.shadowOffsetX;
+      ctx.shadowOffsetY = recipe.shadowOffsetY;
+    }
+    ctx.drawImage(painted, LAYOUT_CONFIG.title.x, 0);
+    assertSelectedTitleCurrent(title);
+  } finally {
+    ctx.restore();
+  }
+}
+
+function renderTextLayer(ctx, model, selectedTitle = null, namePatternImage = null, protectedInk = false) {
+  const style = getModelFrameStyle(model);
+  const compositionTitle = model.cardCategory === 'monster'
+    ? COMPOSITION_TITLE_COLORS[model.frameStyle] : undefined;
   const titleColor = style.title;
 
-  // 1. Card Title (Yu-Gi-Oh! native Small Caps, horizontally compressed via maxWidth)
-  {
+  // 1. Card Title (selected C08 title or original native Small Caps).
+  if (selectedTitle) {
+    paintSelectedTitle(ctx, model, selectedTitle, namePatternImage, titleColor, titleLayer, protectedInk);
+  }
+  const target = ctx;
+  if (protectedInk) {
+    ctx = inkCanvas(CARD_WIDTH, CARD_HEIGHT).getContext('2d');
+    if (!ctx) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
+  }
+  if (!selectedTitle) {
     const cfg = LAYOUT_CONFIG.title;
     ctx.save();
     ctx.fillStyle = titleColor;
@@ -1279,11 +1821,32 @@ function renderTextLayer(ctx, model) {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
 
+    // The styled monster/Pendulum panel is shared by the semantic types, including statless
+    // Legendary. Its stat ink is a separate pass so the disabled stats leave a clean panel.
+    // The styled Link surface already carries its own ATK and LINK- labels and separator.
+    if (compositionTitle && model.frameType !== 'link' && model.frameType !== 'legendary') {
+      ctx.fillRect(65, 1075, 684, 2);
+      ctx.textAlign = 'right';
+      ctx.fillText('ATK/', cfg.atkValueX - 4, cfg.y);
+      ctx.fillText('DEF/', cfg.defValueX - 4, cfg.y);
+      ctx.textAlign = 'left';
+    }
+
     if (model.atk !== null) {
-      ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y);
+      if (compositionTitle) {
+        // Leave the adjacent DEF/ or LINK- label its own ink space on the styled panel.
+        const width = model.frameType === 'link' ? 84 : 75;
+        ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y, width);
+      } else {
+        ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y);
+      }
     }
     if (model.def !== null) {
-      ctx.fillText(String(model.def), cfg.defValueX, cfg.y);
+      if (compositionTitle) {
+        ctx.fillText(String(model.def), cfg.defValueX, cfg.y, 68);
+      } else {
+        ctx.fillText(String(model.def), cfg.defValueX, cfg.y);
+      }
     }
     ctx.restore();
   }
@@ -1340,6 +1903,10 @@ function renderTextLayer(ctx, model) {
     );
   }
   ctx.restore();
+  if (protectedInk) {
+    protectOrdinaryInk(ctx, fittedTextBoxes(model).find(box => box.key === 'desc'));
+    target.drawImage(ctx.canvas, 0, 0);
+  }
   return rowX;
 }
 
@@ -1347,13 +1914,18 @@ function renderTextLayer(ctx, model) {
  * Layer 5: Customizable Proxy Watermark. The bottom one is narrowed to start no further left than
  * minX. A card's own watermark text replaces the global one, and an empty one hides it.
  */
-function renderWatermarkLayer(ctx, model, watermark, minX) {
+function renderWatermarkLayer(ctx, model, watermark, minX, protectedInk = false) {
   const text = model.watermarkText ?? watermark?.text;
   if (!watermark || watermark.mode === 'none' || !text) return;
   const cfg = LAYOUT_CONFIG.watermark;
-  const isDarkFrame = getFrameStyle(model.frameType).passcode !== '#111111';
+  const isDarkFrame = getModelFrameStyle(model).passcode !== '#111111';
 
   if (watermark.mode === 'bottom') {
+    const target = ctx;
+    if (protectedInk) {
+      ctx = inkCanvas(CARD_WIDTH, CARD_HEIGHT).getContext('2d');
+      if (!ctx) throw new OrdinaryTextUnavailable('bottomWatermark', 'unmeasurable');
+    }
     ctx.save();
     ctx.font = `${cfg.bottomFontSize}px ${cfg.bottomFontFamily}`;
     ctx.fillStyle = isDarkFrame ? 'rgba(255,255,255,0.88)' : 'rgba(20,20,20,0.88)';
@@ -1362,6 +1934,10 @@ function renderWatermarkLayer(ctx, model, watermark, minX) {
     const maxWidth = Math.min(cfg.bottomMaxWidth, cfg.bottomRightX - minX);
     fillTextWithAccents(ctx, text, cfg.bottomRightX, cfg.bottomY, maxWidth);
     ctx.restore();
+    if (protectedInk) {
+      protectInk(ctx);
+      target.drawImage(ctx.canvas, 0, 0);
+    }
   } else if (watermark.mode === 'diagonal') {
     ctx.save();
     ctx.translate(cfg.diagonalCenterX, cfg.diagonalCenterY);
@@ -1395,55 +1971,531 @@ function renderEffectBoxLogoLayer(ctx, logoImg, watermark) {
   ctx.restore();
 }
 
+// A later renderer draw on the same canvas retires the earlier draw's receipt.
+// The host also checks its own tile, source and paint generation at acceptance.
+const artworkPaints = new WeakMap();
+
 /**
- * Loads everything a CardRenderModel's drawing needs, without touching any canvas.
+ * Loads everything a CardRenderModel's drawing needs, without touching any canvas. The sources are
+ * exactly those of its C05 draw plan (compositionSources in js/model.js), each resolved once
+ * through the C04 resolver (resolveSource in js/assets.js): a hidden marker, zero stars or a None
+ * attribute asks for nothing, and no other image stands in for one that is missing.
  * @param {object} model CardRenderModel
  * @param {{ text: string, mode: 'none' | 'bottom' | 'diagonal', effectLogo?: boolean }} watermark
- * @param {'standard' | 'lossless'} [assetMode] the source of the frame, Link Rating, attribute and
- *   icon images ('standard' when left out). Text layout does not depend on it.
- * @returns {Promise<(canvas: HTMLCanvasElement) => void>} draws the card on a canvas in one go,
- *   so the canvas never shows a card half drawn. Rejects with LosslessAssetError when a lossless
- *   master cannot be loaded, so an incomplete card is never drawn.
+ * @param {'standard' | 'lossless'} [assetMode] the requested quality of the frame, Link, border,
+ *   attribute and icon images ('standard' when left out). Text layout does not depend on it.
+ * @param {{ policy?: 'requested' | 'view' | 'all-standard' | 'mixed', approved?: Set<string> | null,
+ *   artworkModel?: object, ordinaryView?: object | null, convertedArtworkAdmission?: object | null }}
+ *   [options] how each source is drawn (C04): 'requested' (default) uses the mode asked for only
+ *   artworkModel is the retained generated, pre-edit model for accepting selected artwork.
+ *   convertedArtworkAdmission is the live catalog host's single current selected-art admission.
+ * @returns {Promise<((canvas: HTMLCanvasElement) => object) & { results: object[] }>} draws the card
+ *   on a canvas in one go, so the canvas never shows a card half drawn; `results` holds the C04
+ *   result of every source (requested and drawn quality, failures). A completed draw returns
+ *   the actual artwork branch and, when verified, an independent original or converted receipt.
+ *   Rejects with AssetSourceError
+ *   (LosslessAssetError for a lossless master) carrying those results when a source the card needs
+ *   has no usable variant, so an incomplete card is never drawn.
  */
-export async function prepareCard(model, watermark = { text: '', mode: 'none', effectLogo: false }, assetMode) {
+export async function prepareCard(
+  model,
+  watermark = { text: '', mode: 'none', effectLogo: false },
+  assetMode,
+  options = {}
+) {
+  return prepareCardPaint(model, watermark, assetMode, options);
+}
+
+async function prepareCardPaint(
+  model,
+  watermark,
+  assetMode,
+  { policy = 'requested', approved = null, artworkModel = model,
+    ordinaryView = null, convertedArtworkAdmission = null },
+  retained = null
+) {
+  if (ordinaryView && (policy !== 'view' || ordinaryView.model !== model)) {
+    throw new TypeError('Mismatched draft ordinary view');
+  }
   const mode = normalizeAssetMode(assetMode);
+  const art = model.art ?? null;
+  const frameOpacity = art === null ? 1 : art.values?.frameOpacity;
+  if (art !== null && (!['normal', 'overframe'].includes(art.mode) ||
+      !isLayerValues(art.values?.foreground) || !isLayerValues(art.values?.background) ||
+      !isOpacity(frameOpacity) || typeof art.identity !== 'boolean')) {
+    throw new ArtworkUnavailableError('placement');
+  }
+  const plan = compositionDrawPlan(model, watermark, frameOpacity);
+  const entries = compositionSourceEntries(model, watermark, frameOpacity);
+  const styledStats = model.cardCategory === 'monster' && (model.frameStyle ?? 'auto') !== 'auto' &&
+    model.frameType !== 'link';
+  if (frameOpacity !== 1 && (plan.linkProtection
+    ? entries.some(({ assetId }) => !assetSources.isKnownSource(assetId))
+    : !(plan.border && (styledStats || ['spell', 'trap'].includes(model.cardCategory))))) {
+    throw new OrdinaryTextUnavailable('art', 'protected-frame-unavailable');
+  }
+  const ids = entries.map((e) => e.assetId);
+  const titlePlan = selectedTitlePlan(model);
+  const { id: modelId, artIndex, artworkUrl, artworkFallbackUrl } = model;
+  const foreground = art?.foreground ?? null;
+  const background = art?.background ?? null;
+  const capturedForeground = foreground?.attachmentId != null ? foreground : null;
+  const localImageRef = (ref) => typeof ref?.url === 'string' && /^(blob:|data:)/.test(ref.url) &&
+    Number.isInteger(ref.w) && ref.w > 0 && Number.isInteger(ref.h) && ref.h > 0;
+  if (capturedForeground && !localImageRef(capturedForeground)) throw new ArtworkUnavailableError('foreground');
+  if (background !== null && (background.attachmentId == null || !localImageRef(background))) {
+    throw new ArtworkUnavailableError('background');
+  }
+  // An uncaptured live base keeps its existing selected artwork acquisition.
+  // An explicit retained local picture must never fall back to that address.
+  if (foreground !== null && !capturedForeground && foreground.url !== artworkUrl &&
+      foreground.url !== artworkFallbackUrl) throw new ArtworkUnavailableError('foreground');
+  const identityArt = art === null || (art.mode === 'normal' && background === null && frameOpacity === 1 &&
+    art.values.foreground.zoom === 1 && art.values.foreground.dx === 0 &&
+    art.values.foreground.dy === 0 && art.values.foreground.opacity === 1);
+  if (art !== null && art.identity !== identityArt) throw new ArtworkUnavailableError('placement');
+  if (!identityArt && policy !== 'view') {
+    throw new OrdinaryTextUnavailable('art', 'checked-material-unavailable');
+  }
+  const artSnapshot = art === null ? null : JSON.stringify(art);
+  const selection = catalogArtworkSelectionOf(artworkModel);
+  const artworkMatches = (candidate) => candidate && Object.is(candidate.id, modelId) &&
+    Object.is(candidate.artIndex, artIndex) && candidate.artworkUrl === artworkUrl &&
+    candidate.artworkFallbackUrl === artworkFallbackUrl;
+  const selectionMatches = () => selection && catalogArtworkSelectionOf(artworkModel) === selection &&
+    artworkMatches(artworkModel) && selection.artIndex === artIndex &&
+    selection.artworkUrl === artworkUrl && selection.address === artworkFallbackUrl;
+  const admission = convertedArtworkAdmission;
+  if (admission !== null && (policy !== 'view' || ordinaryView !== null || capturedForeground !== null ||
+      !Object.isFrozen(admission) || !admission.canvas || admission.selection !== selection ||
+      typeof admission.isCurrent !== 'function' || typeof admission.signal?.aborted !== 'boolean' ||
+      !selectionMatches())) {
+    throw new ArtworkUnavailableError('foreground');
+  }
+  const admissionCurrent = () => admission === null || (!admission.signal.aborted &&
+    admission.selection === selection && selectionMatches() && admission.isCurrent() === true);
+  const loadForeground = () => {
+    if (capturedForeground) return loadArtworkSource(capturedForeground.url, '');
+    if (admission === null) return loadArtworkSource(artworkUrl, artworkFallbackUrl);
+    if (!admissionCurrent()) throw new ArtworkUnavailableError('foreground');
+    return loadArtworkSource(artworkUrl, artworkFallbackUrl, { convertedArtworkAdmission: admission });
+  };
+  const assertRetainedCurrent = () => {
+    if (retained === null) return;
+    retained.assertCurrent();
+    if (retained.selection !== selection || !selectionMatches() ||
+        (model.art ?? null) !== art || (art !== null && JSON.stringify(art) !== artSnapshot) ||
+        capturedForeground !== null || background !== null) {
+      throw new ArtworkUnavailableError('foreground');
+    }
+  };
+  assertRetainedCurrent();
   await ensureFontsLoaded();
-
-  // Load all required images in parallel
-  const [artworkImg, frameImg, attrImg, levelImg, spellTrapIconImg, effectLogoImg] = await Promise.all([
-    loadArtworkImage(model.artworkUrl, model.artworkFallbackUrl),
-    getFrameImage(model.frameType, model.linkArrows, mode),
-    model.attribute ? getAttributeImage(model.attribute, mode) : Promise.resolve(null),
-    model.cardCategory === 'monster'
-      ? getIconImage(
-          model.frameType === 'dark-synchro' ? 'dark-synchro' : model.levelStyle === 'rank' ? 'rank' : 'level',
-          mode
-        )
-      : Promise.resolve(null),
-    model.spellTrapIcon ? getIconImage(model.spellTrapIcon, mode) : Promise.resolve(null),
-    watermark?.effectLogo ? getEffectLogoImage() : Promise.resolve(null),
+  assertRetainedCurrent();
+  const selectedTitle = await prepareSelectedTitle(titlePlan, mode);
+  assertRetainedCurrent();
+  if (selectedTitle) selectedTitle.layout = measureSelectedTitle(titleLayer().getContext('2d'), selectedTitle, model);
+  // Keep the leased foreground out of the URL-loading branch.
+  const [loadedArtwork, resolved, backgroundArtwork] = await Promise.all([
+    retained === null ? loadForeground() : null,
+    Promise.all(ids.map((assetId) => resolveSource(assetId, mode, policy, approved))),
+    background === null ? null : loadArtworkSource(background.url, ''),
   ]);
-  // Loaded before drawing starts, so each render still draws in one go
-  const linkRatingDonor = linkRatingDonorArrows(model);
-  const linkRatingImg = linkRatingDonor ? await getFrameImage('link', linkRatingDonor, mode) : null;
+  assertRetainedCurrent();
+  const localCurrent = (loaded, ref) => ref === null || (loaded?.branch === 'local' &&
+    loaded.requestAddress === ref.url && loaded.image?.complete === true &&
+    loaded.image.currentSrc === ref.url && loaded.image.naturalWidth === ref.w &&
+    loaded.image.naturalHeight === ref.h);
+  if (!localCurrent(loadedArtwork, capturedForeground)) throw new ArtworkUnavailableError('foreground');
+  if (!localCurrent(backgroundArtwork, background)) throw new ArtworkUnavailableError('background');
+  // Material/face successes may be reported only for the still-current selected preflight.
+  // The image resolver remains responsible for image results and errors.
+  assertSelectedTitleCurrent(selectedTitle);
+  const results = [
+    ...resolved.map((r, i) => ({ ...r.result, role: entries[i].role })),
+    ...(selectedTitle?.sharedResults ?? []),
+  ];
+  for (const result of ordinaryView?.sourceResults ?? []) {
+    if (!results.some(({ assetId }) => assetId === result.assetId)) results.push(result);
+  }
+  const failure = sourcesError(results);
+  if (failure) throw failure;
+  const artwork = retained === null ? loadedArtwork : await retained.prepareArtwork();
+  assertRetainedCurrent();
+  const images = new Map(ids.map((assetId, i) => [assetId, resolved[i].image]));
+  const original = artwork.branch === 'direct-original' ? artwork.original : null;
+  const converted = artwork.branch === 'converted-catalog' ? artwork.converted : null;
+  const convertedCurrent = () => {
+    if (admission === null || !converted || !Object.isFrozen(converted) ||
+        converted.admission !== admission || converted.provenance !== 'catalog-converted-jpeg' ||
+        artwork.original !== null ||
+        artwork.requestAddress !== artworkUrl || artwork.selectedAddress !== artworkFallbackUrl ||
+        converted.responseAddress !== artworkUrl || converted.selectedAddress !== artworkFallbackUrl ||
+        converted.mime !== 'image/jpeg' || typeof converted.id !== 'string' ||
+        !/^sha256:[0-9a-f]{64}$/.test(converted.id) ||
+        !Number.isSafeInteger(converted.byteLength) || converted.byteLength <= 0 ||
+        !Number.isInteger(converted.widthPx) || converted.widthPx <= 0 ||
+        !Number.isInteger(converted.heightPx) || converted.heightPx <= 0 ||
+        typeof converted.blobUrl !== 'string' || !converted.blobUrl.startsWith('blob:') ||
+        typeof converted.isCurrent !== 'function' || typeof converted.copyBytes !== 'function') return false;
+    const { image } = artwork;
+    return image && converted.image === image && image.complete === true &&
+      image.src === converted.blobUrl && image.currentSrc === converted.blobUrl && image.srcset === '' &&
+      image.naturalWidth === converted.widthPx && image.naturalHeight === converted.heightPx &&
+      image.width === converted.widthPx && image.height === converted.heightPx && converted.isCurrent() === true;
+  };
+  if ((artwork.branch === 'converted-catalog' || artwork.converted != null) &&
+      (!admissionCurrent() || !convertedCurrent())) {
+    throw new ArtworkUnavailableError('foreground');
+  }
+  const artworkCurrent = () => artworkMatches(model) && (model.art ?? null) === art &&
+    (art === null || JSON.stringify(art) === artSnapshot) &&
+    localCurrent(artwork, capturedForeground) && localCurrent(backgroundArtwork, background) &&
+    admissionCurrent() && (converted === null || convertedCurrent()) &&
+    (artwork.branch !== 'direct-original' || (
+      Boolean(artwork.image && original) && artwork.requestAddress === artworkFallbackUrl &&
+      artwork.selectedAddress === artworkFallbackUrl && original.selectedAddress === artworkFallbackUrl &&
+      original.isCurrent() === true
+    ));
 
-  return (canvas) => {
-    // Setting the size clears the canvas, so it is set only once everything has loaded
-    canvas.width = CARD_WIDTH;
-    canvas.height = CARD_HEIGHT;
-    const ctx = canvas.getContext('2d');
+  const assertTypographyCurrent = () => {
+    assertSelectedTitleCurrent(selectedTitle);
+    ordinaryView?.assertCurrent();
+  };
+  const draw = (canvas) => {
+    assertTypographyCurrent();
+    if (!artworkCurrent() || (admission !== null && canvas !== admission.canvas)) {
+      throw new Error('Artwork source changed before paint');
+    }
+    const paint = {};
+    artworkPaints.set(canvas, paint);
+    // Paint selected titles and retained artwork offscreen so a stale
+    // selected source cannot publish a partially accepted card.
+    const target = retained === null && (selectedTitle || ordinaryView || original || converted || !identityArt)
+      ? document.createElement('canvas') : canvas;
+    if (retained === null) {
+      target.width = CARD_WIDTH;
+      target.height = CARD_HEIGHT;
+    }
+    const ctx = target.getContext('2d');
+    let publishedContext = null;
+    const isCurrent = () => {
+      assertRetainedCurrent();
+      return artworkPaints.get(canvas) === paint && artworkCurrent() &&
+        (converted === null || (!ctx.isContextLost?.() && !publishedContext?.isContextLost?.()));
+    };
     ctx.clearRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
 
-    // 5-Layer Pipeline (+ optional subtle effect-box logo behind text)
-    renderArtworkLayer(ctx, artworkImg, model);
-    renderFrameLayer(ctx, frameImg);
-    renderLinkRatingLayer(ctx, linkRatingImg);
-    renderIconsLayer(ctx, model, attrImg, levelImg, spellTrapIconImg);
-    renderEffectBoxLogoLayer(ctx, effectLogoImg, watermark);
-    renderPendulumLayer(ctx, model);
-    const bottomRowFreeX = renderTextLayer(ctx, model);
-    renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX);
+    // C05 draw order: art, frame, border, Link markers and rating, attribute and stars or header,
+    // then the effect-box logo, Pendulum box, text and watermark
+    if (!isCurrent()) throw new Error('Artwork source changed before artwork layer');
+    let drewConvertedForeground = false;
+    if (identityArt) {
+      if (retained !== null) {
+        const [, , width, height] = artRect(model);
+        if (!(width > 0 && height > 0)) throw new ArtworkUnavailableError('foreground');
+      }
+      renderArtworkLayer(ctx, artwork.image, model);
+      drewConvertedForeground = converted !== null;
+    } else {
+      const dest = art.mode === 'overframe' ? OVERFRAME_RECT : artRect(model);
+      const anchor = anchorFor(model, art.mode);
+      if (retained !== null && (art.values.foreground.opacity <= 0 ||
+          visiblePart(dest, artwork.image.naturalWidth, artwork.image.naturalHeight,
+            art.values.foreground, anchor) === null)) {
+        throw new ArtworkUnavailableError('foreground');
+      }
+      ctx.fillStyle = '#121212';
+      ctx.fillRect(...dest);
+      if (backgroundArtwork) drawLayer(ctx, backgroundArtwork.image, dest, art.values.background, anchor);
+      if (artwork.image) {
+        const layer = art.values.foreground;
+        const visible = converted !== null && layer.opacity > 0 &&
+          visiblePart(dest, converted.widthPx, converted.heightPx, layer, anchor) !== null;
+        drawLayer(ctx, artwork.image, dest, layer, anchor);
+        drewConvertedForeground = visible;
+      }
+    }
+    if (!isCurrent()) throw new Error('Artwork source changed during artwork layer');
+    if (frameOpacity === 1) {
+      renderFrameLayer(ctx, images.get(plan.frame));
+    } else {
+      ctx.save();
+      try {
+        ctx.globalAlpha = frameOpacity;
+        renderFrameLayer(ctx, images.get(plan.frame), plan.linkProtection?.frameClip);
+      } finally {
+        ctx.restore();
+      }
+    }
+    renderBorderLayer(ctx, plan.border ? images.get(plan.border) : null);
+    renderLinkLayer(ctx, plan, images);
+    renderIconsLayer(ctx, model, plan, images, ordinaryView);
+    renderEffectBoxLogoLayer(ctx, plan.logo ? images.get(plan.logo) : null, watermark);
+    if (ordinaryView) {
+      if (styledStats && model.frameType !== 'legendary') {
+        ctx.fillStyle = '#111111';
+        ctx.fillRect(65, 1075, 684, 2);
+      }
+      if (selectedTitle) {
+        paintSelectedTitle(ctx, model, selectedTitle, images.get(selectedTitle.plan.patternId),
+          getModelFrameStyle(model).title, titleLayer, Boolean(plan.linkProtection));
+      }
+      ordinaryView.paintTo(ctx);
+    } else {
+      renderPendulumLayer(ctx, model);
+      const bottomRowFreeX = renderTextLayer(ctx, model, selectedTitle,
+        selectedTitle ? images.get(selectedTitle.plan.patternId) : null, Boolean(plan.linkProtection));
+      renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX, Boolean(plan.linkProtection));
+    }
+    if (!isCurrent()) throw new Error('Artwork source changed during paint');
+    // Only the retained owner can copy its scratch paint onto the visible target.
+    if (retained !== null) return;
+    const selectedArtwork = selectionMatches() ? selection : null;
+    const sameOriginal = original && selectedArtwork &&
+      artwork.requestAddress === selectedArtwork.address && artwork.selectedAddress === selectedArtwork.address &&
+      original.selectedAddress === selectedArtwork.address;
+    const bytes = sameOriginal ? original.copyBytes() : null;
+    if (!isCurrent()) throw new Error('Artwork source changed during original copy');
+    let retainedConverted = null;
+    if (drewConvertedForeground) {
+      const copy = converted.copyBytes();
+      if (!(copy instanceof Uint8Array) || copy.byteLength !== converted.byteLength) {
+        throw new ArtworkUnavailableError('foreground');
+      }
+      retainedConverted = copy;
+      if (!isCurrent()) throw new Error('Artwork source changed during converted copy');
+    }
+    if (target !== canvas) {
+      assertTypographyCurrent();
+      if (converted !== null) {
+        publishedContext = canvas.getContext('2d');
+        if (!publishedContext || !isCurrent()) throw new ArtworkUnavailableError('foreground');
+      }
+      canvas.width = CARD_WIDTH;
+      canvas.height = CARD_HEIGHT;
+      publishedContext ??= canvas.getContext('2d');
+      if (converted !== null && !isCurrent()) {
+        throw new ArtworkUnavailableError('foreground');
+      }
+      publishedContext.drawImage(target, 0, 0);
+    }
+    if (!isCurrent()) throw new Error('Artwork source changed during publication');
+    const originalCurrent = () => isCurrent() && selectionMatches();
+    const receipt = bytes instanceof Uint8Array && bytes.byteLength > 0 && bytes.byteLength === original.byteLength
+      ? Object.freeze({
+          selectedAddress: original.selectedAddress, responseAddress: original.responseAddress,
+          id: original.id, mime: original.mime, byteLength: original.byteLength,
+          widthPx: original.widthPx, heightPx: original.heightPx,
+          isCurrent: originalCurrent,
+          copyBytes: () => originalCurrent() ? new Uint8Array(bytes) : null,
+        })
+      : null;
+    const convertedReceipt = retainedConverted === null ? null : Object.freeze({
+      provenance: 'catalog-converted-jpeg',
+      admission,
+      selectedAddress: artwork.selectedAddress,
+      requestAddress: artwork.requestAddress,
+      responseAddress: converted.responseAddress,
+      id: converted.id,
+      mime: converted.mime,
+      byteLength: converted.byteLength,
+      widthPx: converted.widthPx,
+      heightPx: converted.heightPx,
+      isCurrent,
+      copyBytes: () => isCurrent() ? new Uint8Array(retainedConverted) : null,
+    });
+    // Only this completed invocation can attest its actual artwork. A
+    // caller must retain an independent copy at acceptance, while this paint
+    // and its host-owned source generation still match.
+    return Object.freeze({
+      model, artworkModel, canvas, modelId, artIndex, artworkUrl, artworkFallbackUrl,
+      selection: selectedArtwork, branch: artwork.branch, requestAddress: artwork.requestAddress,
+      selectedAddress: artwork.selectedAddress, originalFailure: artwork.originalFailure,
+      original: receipt, isCurrent,
+      ...(convertedReceipt === null ? {} : { converted: convertedReceipt }),
+    });
   };
+  draw.results = results;
+  draw.assertTypographyCurrent = assertTypographyCurrent;
+  if (retained !== null) draw.assertArtworkCurrent = assertRetainedCurrent;
+  return draw;
+}
+
+/** Prepare one live picture redraw for the exact App-issued base read and target. */
+export async function prepareRetainedCatalogCard(model, watermark, assetMode, {
+  artworkModel, retainedArtwork, isTargetCurrent,
+}) {
+  if (!retainedArtwork || !Object.isFrozen(retainedArtwork) || !retainedArtwork.canvas ||
+      typeof retainedArtwork.isCurrent !== 'function' || typeof retainedArtwork.signal?.aborted !== 'boolean' ||
+      typeof isTargetCurrent !== 'function') {
+    throw new ArtworkUnavailableError('foreground');
+  }
+  const { canvas, signal, selection, attachment, pictureOrigin,
+    selectedAddress, requestAddress, responseAddress } = retainedArtwork;
+  if (!attachment || !Object.isFrozen(attachment)) throw new ArtworkUnavailableError('foreground');
+  const cleanups = new Set();
+  const paint = {};
+  let closed = false;
+  let invalidated = false;
+  let started = false;
+  let hasPaintToken = false;
+  let drawable = null;
+  let draw = null;
+  let targetContext = null;
+  let stageContext = null;
+
+  const assertCurrent = () => {
+    if (signal.aborted) throw Object.assign(new Error('Retained artwork draw abandoned'), { name: 'AbortError' });
+    if (closed || invalidated || !canvas.isConnected ||
+        retainedArtwork.isCurrent() !== true ||
+        isTargetCurrent(retainedArtwork, artworkModel, model, canvas) !== true ||
+        targetContext?.isContextLost?.() || stageContext?.isContextLost?.() ||
+        (hasPaintToken && (artworkPaints.get(canvas) !== paint ||
+          canvas.width !== CARD_WIDTH || canvas.height !== CARD_HEIGHT))) {
+      throw new ArtworkUnavailableError('foreground');
+    }
+    drawable?.assertCurrent();
+    draw?.assertTypographyCurrent();
+  };
+  const assertPreparedCurrent = () => {
+    if (draw) draw.assertArtworkCurrent();
+    else assertCurrent();
+  };
+  const isCurrent = () => {
+    try {
+      assertPreparedCurrent();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const release = () => {
+    closed = true;
+    drawable = draw = null;
+    targetContext = stageContext = null;
+    const failures = [];
+    for (const cleanup of cleanups) {
+      try {
+        cleanup();
+        cleanups.delete(cleanup);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Retained picture cleanup failed');
+  };
+  const ownRetry = (error) => {
+    const retryCleanup = error?.retryCleanup;
+    if (typeof retryCleanup !== 'function') return error;
+    cleanups.add(() => retryCleanup.call(error));
+    const descriptors = Object.getOwnPropertyDescriptors(error);
+    delete descriptors.retryCleanup;
+    const failure = Object.setPrototypeOf(new Error(), Object.getPrototypeOf(error));
+    return Object.defineProperties(failure, descriptors);
+  };
+  const invalidate = () => { invalidated = true; };
+  const watch = (target) => {
+    const ctx = target.getContext('2d');
+    if (!ctx || ctx.isContextLost?.()) throw new ArtworkUnavailableError('foreground');
+    for (const event of ['contextlost', 'contextrestored']) {
+      target.addEventListener(event, invalidate);
+      cleanups.add(() => target.removeEventListener(event, invalidate));
+    }
+    return ctx;
+  };
+
+  try {
+    assertCurrent();
+    targetContext = watch(canvas);
+    draw = await prepareCardPaint(model, watermark, assetMode, { policy: 'view', artworkModel }, {
+      selection,
+      assertCurrent,
+      async prepareArtwork() {
+        const handle = await assetSources.prepareRetainedCatalogBaseImage(retainedArtwork);
+        if (typeof handle?.release === 'function') cleanups.add(() => handle.release());
+        if (!handle || !Object.isFrozen(handle) || handle.retainedArtwork !== retainedArtwork ||
+            handle.signal !== signal || handle.attachment !== attachment || !handle.image ||
+            typeof handle.copyBytes !== 'function' || typeof handle.assertCurrent !== 'function' ||
+            typeof handle.release !== 'function') {
+          throw new ArtworkUnavailableError('foreground');
+        }
+        drawable = handle;
+        assertCurrent();
+        return { image: handle.image, branch: 'retained-catalog-base' };
+      },
+    });
+    assertPreparedCurrent();
+    return Object.freeze({
+      results: draw.results,
+      assertCurrent: assertPreparedCurrent,
+      release,
+      paintTo(actualCanvas) {
+        if (started) throw new ArtworkUnavailableError('foreground');
+        started = true;
+        try {
+          assertPreparedCurrent();
+          if (actualCanvas !== canvas) throw new ArtworkUnavailableError('foreground');
+          const stage = document.createElement('canvas');
+          stage.width = CARD_WIDTH;
+          stage.height = CARD_HEIGHT;
+          cleanups.add(() => { stage.width = 0; });
+          cleanups.add(() => { stage.height = 0; });
+          stageContext = watch(stage);
+          draw(stage);
+          assertPreparedCurrent();
+
+          // Reset the old context state before the full-frame copy.
+          canvas.width = CARD_WIDTH;
+          if (canvas.height !== CARD_HEIGHT) canvas.height = CARD_HEIGHT;
+          assertPreparedCurrent();
+          artworkPaints.set(canvas, paint);
+          hasPaintToken = true;
+          assertPreparedCurrent();
+          targetContext.save();
+          try {
+            targetContext.setTransform(1, 0, 0, 1, 0, 0);
+            targetContext.globalAlpha = 1;
+            targetContext.globalCompositeOperation = 'copy';
+            targetContext.shadowColor = 'transparent';
+            targetContext.filter = 'none';
+            targetContext.drawImage(stage, 0, 0);
+          } finally {
+            targetContext.restore();
+          }
+          assertPreparedCurrent();
+          const retainedCatalogBase = Object.freeze({
+            retainedArtwork, pictureOrigin, attachment, selectedAddress, requestAddress, responseAddress,
+            isCurrent,
+            copyBytes() {
+              if (!isCurrent()) return null;
+              const bytes = drawable.copyBytes();
+              return bytes instanceof Uint8Array && bytes.byteLength === attachment.byteLength && isCurrent()
+                ? bytes : null;
+            },
+          });
+          return Object.freeze({
+            model, artworkModel, canvas, selection, branch: 'retained-catalog-base',
+            original: null, converted: null, retainedCatalogBase, isCurrent,
+          });
+        } catch (error) {
+          invalidate();
+          // App already owns the prepared handle, including any pending cleanup.
+          throw ownRetry(error);
+        }
+      },
+    });
+  } catch (error) {
+    const primary = ownRetry(error);
+    try {
+      release();
+    } catch (cleanup) {
+      const failure = new AggregateError([primary, cleanup], 'Retained picture preparation and cleanup failed');
+      failure.retryCleanup = release;
+      throw failure;
+    }
+    throw primary;
+  }
 }
 
 let measureCtx = null;
@@ -1471,6 +2523,7 @@ function fitSignature(box) {
  * @returns {{ key: 'desc' | 'pendDesc', signature: string }[]}
  */
 export function textFitLayouts(model) {
+  validateCompositionModel(model);
   return fittedTextBoxes(model).map((box) => ({ key: box.key, signature: fitSignature(box) }));
 }
 
@@ -1521,10 +2574,20 @@ function omittedCharacters(lines, shown, count) {
  *   accepted: boolean }[]>}
  */
 export async function measureCardText(model) {
+  validateCompositionModel(model);
+  const titlePlan = selectedTitlePlan(model);
   await ensureFontsLoaded();
+  const selectedTitle = await prepareSelectedTitle(titlePlan);
+  if (selectedTitle?.plan.patternId) {
+    const { result } = await resolveSource(selectedTitle.plan.patternId, 'standard');
+    const error = sourcesError([{ ...result, role: 'name-pattern' }]);
+    if (error) throw error;
+  }
+  assertSelectedTitleCurrent(selectedTitle);
   // Not the glyph probe's context: probing a glyph changes that one's font mid-measure
   measureCtx ||= document.createElement('canvas').getContext('2d');
   const ctx = measureCtx;
+  if (selectedTitle) measureSelectedTitle(ctx, selectedTitle, model);
   return fittedTextBoxes(model).map((box) => {
     const { y, maxHeight, maxSize, minSize, lineHeightRatio } = box;
     const layout = layoutFittedBox(ctx, box);
@@ -1565,8 +2628,1852 @@ export async function measureCardText(model) {
  * @param {object} model CardRenderModel
  * @param {{ text: string, mode: 'none' | 'bottom' | 'diagonal', effectLogo?: boolean }} watermark
  * @param {'standard' | 'lossless'} [assetMode] see prepareCard
+ * @param {{ policy?: string, approved?: Set<string> | null }} [options] see prepareCard
+ * @returns {Promise<object[]>} the C04 result of every source drawn (see prepareCard)
  */
-export async function renderCard(canvas, model, watermark = { text: '', mode: 'none', effectLogo: false }, assetMode) {
-  const draw = await prepareCard(model, watermark, assetMode);
+export async function renderCard(
+  canvas,
+  model,
+  watermark = { text: '', mode: 'none', effectLogo: false },
+  assetMode,
+  options = {}
+) {
+  const draw = await prepareCard(model, watermark, assetMode, options);
   draw(canvas);
+  return draw.results;
+}
+
+/** The checked artwork editor uses the same ordinary role layout as the
+ * accepted front when the draft has a supported, no-loss text plan.
+ * Unsupported or overflowing text retains the existing editable view and
+ * fit controls. A failed verified face load cannot select the old fonts.
+ */
+export async function renderEditorCard(canvas, model, watermark, assetMode, editionPlan = null) {
+  const ordinaryView = editionPlan && await prepareOrdinaryView(model, watermark, assetMode, editionPlan);
+  if (!ordinaryView) {
+    const results = await renderCard(canvas, model, watermark, assetMode, { policy: 'view' });
+    return { results, fit: await measureCardText(model), assertCurrent: null };
+  }
+  try {
+    const draw = await prepareCard(ordinaryView.model, watermark, assetMode, { policy: 'view', ordinaryView });
+    draw(canvas);
+    return { results: draw.results, fit: ordinaryView.fit, assertCurrent() {
+      try {
+        draw.assertTypographyCurrent();
+      } catch (error) {
+        throw ordinaryViewSourceError(error, assetMode);
+      }
+    } };
+  } catch (error) {
+    throw ordinaryViewSourceError(error, assetMode);
+  } finally {
+    ordinaryView.release();
+  }
+}
+
+function ordinaryViewSourceError(error, assetMode) {
+  if (!(error instanceof AssetSourceError) || error.results || !error.assetId?.startsWith('font:')) return error;
+  const result = { assetId: error.assetId, role: 'font', requested: normalizeAssetMode(assetMode),
+    drawn: null, failures: error.failures };
+  return new AssetSourceError(error.assetId, error.failures, { path: error.path, url: error.url,
+    results: [result], cause: error });
+}
+
+async function prepareOrdinaryView(model, watermark, assetMode, editionPlan) {
+  // Apply the same implicit C08 defaults as the checked host. The resolved
+  // edition is supplied from the actual draft/sidebar choices.
+  const effective = { ...model, edition: model.edition ?? '', editionIsCustom: Boolean(model.editionIsCustom),
+    watermarkText: model.watermarkText ?? watermark.text };
+  const defaults = defaultTypography('');
+  for (const key of Object.keys(defaults)) {
+    if (key !== 'editGroupId' && key !== 'edition') effective[key] ??= defaults[key];
+  }
+  if (effective.edition !== editionPlan.text || effective.editionIsCustom !== editionPlan.isCustom) return null;
+  let planned;
+  try {
+    planned = planCheckedOrdinaryFront(effective, watermark, editionPlan, ordinaryFacePolicy,
+      effective.art?.values.frameOpacity ?? 1);
+  } catch (error) {
+    // A planning refusal has no supported checked paint to match. Keep the
+    // existing view-only draft route so that the user can edit it.
+    if (error instanceof OrdinaryTextUnavailable || error instanceof CompositionError) return null;
+    throw error;
+  }
+  const projection = planned.ordinary;
+  const layer = document.createElement('canvas');
+  layer.width = CARD_WIDTH;
+  layer.height = CARD_HEIGHT;
+  let layerLost = false;
+  const invalidateLayer = () => { layerLost = true; };
+  layer.addEventListener('contextlost', invalidateLayer);
+  layer.addEventListener('contextrestored', invalidateLayer);
+  const release = () => {
+    layer.removeEventListener('contextlost', invalidateLayer);
+    layer.removeEventListener('contextrestored', invalidateLayer);
+    layer.width = 0;
+    layer.height = 0;
+  };
+  try {
+    const ready = await prepareOrdinaryFaces(projection);
+    const ctx = layer.getContext('2d');
+    if (!ctx) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
+    const assertLayerCurrent = () => {
+      ready.assertCurrent();
+      if (layerLost || ctx.isContextLost?.()) throw new OrdinaryTextUnavailable('ordinary', 'context-lost');
+    };
+    const faceError = (fontId, reason, cause) =>
+      new AssetSourceError(fontId, [{ variant: VARIANT_SHARED, reason }], { cause });
+    const { fits, headerIcon } = renderOrdinaryProjection(ctx, effective, projection,
+      Boolean(planned.front.drawPlan.linkProtection), ready.faceFor, assertLayerCurrent, faceError);
+    const boxes = fittedTextBoxes(effective);
+    const fit = fits.map(({ fit }) => {
+      const signature = fitSignature(boxes.find(({ key }) => key === fit.key));
+      const approval = fitApproval(signature, fit);
+      return { ...fit, signature, approval, accepted: fitApprovals(effective, fit.key).includes(approval) };
+    });
+    const sourceResults = projection.sourceEntries.map(({ assetId }) => ({ assetId, role: 'font',
+      requested: normalizeAssetMode(assetMode), drawn: VARIANT_SHARED, failures: [] }));
+    return { model: effective, headerIcon, fit, sourceResults, assertCurrent: ready.assertCurrent, release,
+      paintTo(target) {
+        assertLayerCurrent();
+        if (target.isContextLost?.()) throw new OrdinaryTextUnavailable('ordinary', 'target-context-lost');
+        target.save();
+        try {
+          target.setTransform(1, 0, 0, 1, 0, 0);
+          target.globalAlpha = 1;
+          target.globalCompositeOperation = 'source-over';
+          target.shadowColor = 'transparent';
+          target.filter = 'none';
+          target.drawImage(layer, 0, 0);
+        } finally {
+          target.restore();
+        }
+        if (target.isContextLost?.()) throw new OrdinaryTextUnavailable('ordinary', 'target-context-lost');
+        assertLayerCurrent();
+      } };
+  } catch (error) {
+    release();
+    // Existing interactive omission approval remains with the legacy fit
+    // path. The checked output still independently refuses any lost text.
+    if (error instanceof OrdinaryTextUnavailable && error.detail.reason === 'fit-approval-required') return null;
+    throw ordinaryViewSourceError(error, assetMode);
+  }
+}
+
+
+// Private prospective checked ordinary metric bridge. Only an independently agreed P06
+// selector/layout and a checked engine-bound measurement adapter may enter this path.
+const ordinaryRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const ordinaryExact = (value, keys) => ordinaryRecord(value) &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value)) &&
+  Reflect.ownKeys(value).length === keys.length && keys.every((key) => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return descriptor?.enumerable === true && Object.hasOwn(descriptor, 'value');
+  });
+const ordinaryFinite = (value) => typeof value === 'number' && Number.isFinite(value);
+const ordinarySpace = (text) => /^\p{White_Space}*$/u.test(text);
+
+// Exact neutral lookup aliases from P04's independently reviewed selected-face
+// register. The three title/fallback aliases use the existing title descriptor.
+const ORDINARY_FACE_FAMILIES = Object.freeze({
+  'font:effect': 'YGOSelectedOrdinaryEffect',
+  'font:lore_italic': 'YGOSelectedOrdinaryLoreItalic',
+  'font:type_bold': 'YGOSelectedOrdinaryTypeBold',
+  'font:small_print': 'YGOSelectedOrdinarySmallPrint',
+  'font:edition': 'YGOSelectedOrdinaryEdition',
+  'font:edition_wide': 'YGOSelectedOrdinaryEditionWide',
+  'font:pendulum_scale': 'YGOSelectedOrdinaryPendulumScale',
+  'font:attribute': 'YGOSelectedOrdinaryAttribute',
+});
+
+function ordinaryFaceRegistration(assetId) {
+  if (Object.hasOwn(ORDINARY_FACE_FAMILIES, assetId)) {
+    return { family: ORDINARY_FACE_FAMILIES[assetId], weight: '400', style: 'normal' };
+  }
+  if (['font:title', 'font:ocg', 'font:link_rating'].includes(assetId)) {
+    const { family, weight } = selectedTitleFace(assetId);
+    return { family, weight, style: 'normal' };
+  }
+  throw new AssetSourceError(assetId, [{ variant: VARIANT_SHARED, reason: 'invalid' }]);
+}
+
+/** Prepare the exact shared faces in a frozen ordinary projection from
+ * planCheckedOrdinaryFront. The caller authenticates the model, policy and
+ * all-copy material/job binding before supplying this projection.
+ */
+export async function prepareOrdinaryFaces(projection) {
+  if (!ordinaryExact(projection, ['roles', 'plan', 'sourceEntries']) ||
+      !Object.isFrozen(projection) || !Array.isArray(projection.roles) || !Object.isFrozen(projection.roles) ||
+      !Array.isArray(projection.plan?.faces) || !Object.isFrozen(projection.plan) ||
+      !Array.isArray(projection.sourceEntries) || !Object.isFrozen(projection.sourceEntries) ||
+      projection.sourceEntries.length !== projection.plan.faces.length) {
+    throw new TypeError('Missing frozen checked ordinary face projection');
+  }
+  const seen = new Set();
+  const pending = projection.sourceEntries.map((entry, index) => {
+    const expected = projection.plan.faces[index];
+    if (!ordinaryExact(entry, ['assetId', 'variants', 'identity', 'roleIndices']) ||
+        !Object.isFrozen(entry) || !Object.isFrozen(entry.identity) ||
+        !Array.isArray(entry.roleIndices) || !Object.isFrozen(entry.roleIndices) ||
+        !ordinaryExact(entry.identity, ['fontId', 'version', 'path', 'sha256']) ||
+        seen.has(entry.assetId) || entry.assetId !== entry.identity.fontId || entry.variants !== VARIANT_SHARED ||
+        !Object.keys(entry.identity).every((key) => entry.identity[key] === expected?.[key])) {
+      throw new TypeError('Mismatched checked ordinary face identity');
+    }
+    seen.add(entry.assetId);
+    return { entry, generation: sourceGeneration(entry.assetId), ...ordinaryFaceRegistration(entry.assetId) };
+  });
+  const fontSet = globalThis.document?.fonts;
+  // Wait for every owned load to settle before returning a failure. A shared
+  // successful registration may serve other callers; Retry owns its retirement.
+  const settled = await Promise.allSettled(pending.map(async ({ entry }) =>
+    loadTypographyFont(entry.assetId, entry.identity)));
+  const failure = settled.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
+  const faces = new Map(pending.map((ready, index) => [
+    ready.entry.assetId, Object.freeze({ ...ready, face: settled[index].value }),
+  ]));
+  const assertCurrent = () => {
+    for (const [assetId, ready] of faces) {
+      if (sourceGeneration(assetId) !== ready.generation || globalThis.document?.fonts !== fontSet ||
+          !fontSet?.has(ready.face) || ready.face.status !== 'loaded') {
+        throw new AssetSourceError(assetId, [{ variant: VARIANT_SHARED, reason: 'load' }]);
+      }
+      if (!intrinsicFaceDescriptorsMatch(ready.face, ready.family, ready.weight, ready.style) ||
+          [...fontSet].some((other) => other !== ready.face && other.family.toLowerCase() === ready.family.toLowerCase())) {
+        throw new AssetSourceError(assetId, [{ variant: VARIANT_SHARED, reason: 'invalid' }]);
+      }
+    }
+  };
+  const faceFor = (fontId) => {
+    assertCurrent();
+    const ready = faces.get(fontId);
+    if (!ready) throw new TypeError('Face outside checked ordinary projection');
+    return ready;
+  };
+  const fontFor = (fontId, size) => {
+    if (!ordinaryFinite(size) || size <= 0) throw new TypeError('Invalid ordinary font size');
+    const ready = faceFor(fontId);
+    // The intrinsic style addresses the decoded bytes using their exact P04
+    // family/weight registration, with no CSS fallback list or synthetic style.
+    return `${ready.weight} ${size}px "${ready.family}"`;
+  };
+  assertCurrent();
+  // These handles establish readiness only. Retain this exact projection and
+  // recheck all generations before measuring, painting and publishing.
+  return Object.freeze({ projection, assertCurrent, faceFor, fontFor });
+}
+
+function ordinaryMeasuredSpan(clusters, size, metricFontIds, geometry, measureSelectedRuns) {
+  if (!Array.isArray(clusters) || !clusters.length || !Number.isFinite(size) || size <= 0) {
+    throw new TypeError('Invalid selected ordinary span');
+  }
+  const measured = measureSelectedRuns(clusters, size, metricFontIds);
+  if (!ordinaryExact(measured, ['advance', 'left', 'right', 'baselineMetrics', 'paintRuns', 'positionableCuts']) ||
+      ![measured.advance, measured.left, measured.right].every(ordinaryFinite) || measured.advance < 0 ||
+      measured.left > measured.right || !Array.isArray(measured.paintRuns) || !measured.paintRuns.length ||
+      !Array.isArray(measured.positionableCuts)) throw new TypeError('Unmeasurable selected ordinary span');
+  let baselineOffset = 0;
+  if (geometry.baselineRule === 'fixed') {
+    if (metricFontIds.length || measured.baselineMetrics !== null) throw new TypeError('Unexpected baseline dependency');
+  } else {
+    const metric = measured.baselineMetrics;
+    if (metricFontIds.length !== 1 || !ordinaryExact(metric, ['fontId', 'ascent', 'descent']) ||
+        metric.fontId !== metricFontIds[0] || ![metric.ascent, metric.descent].every(ordinaryFinite) ||
+        metric.ascent < 0 || metric.descent < 0) throw new TypeError('Unmeasurable baseline dependency');
+    if (geometry.baselineRule === 'row-ascent') {
+      if (metric.fontId !== geometry.baselineFontId) throw new TypeError('Mismatched row baseline');
+      baselineOffset = metric.ascent;
+    } else if (geometry.baselineRule === 'middle-primary') {
+      baselineOffset = (metric.ascent - metric.descent) / 2;
+    } else throw new TypeError('Unknown baseline rule');
+  }
+
+  // The measured engine-owned paint tokens cover the exact selected ranges, in logical
+  // order, with same font/style and accepted paint text. Geometry may position a shaped
+  // run differently; it may never request new glyph choices or widths at paint time.
+  let index = 0;
+  for (const run of measured.paintRuns) {
+    if (!ordinaryExact(run, ['start', 'end', 'fontId', 'styleId', 'paintText', 'offsetX', 'advance', 'left', 'right', 'drawToken']) ||
+        ![run.offsetX, run.advance, run.left, run.right].every(ordinaryFinite) || run.advance < 0 || run.left > run.right ||
+        run.drawToken === null || run.drawToken === undefined || !Number.isSafeInteger(run.start) ||
+        !Number.isSafeInteger(run.end) || run.start !== clusters[index]?.start) {
+      throw new TypeError('Mismatched measured ordinary paint run');
+    }
+    const first = index;
+    while (index < clusters.length && clusters[index].end <= run.end) {
+      if (clusters[index].fontId !== run.fontId || clusters[index].styleId !== run.styleId) {
+        throw new TypeError('Mismatched ordinary paint face or style');
+      }
+      index++;
+    }
+    if (index === first || clusters[index - 1].end !== run.end ||
+        clusters.slice(first, index).map((c) => c.paintText).join('') !== run.paintText) {
+      throw new TypeError('Mismatched ordinary paint span');
+    }
+  }
+  if (index !== clusters.length) throw new TypeError('Incomplete ordinary paint coverage');
+  const allowedCuts = new Set(clusters.slice(1).map((c) => c.start));
+  let last = -1;
+  for (const cut of measured.positionableCuts) {
+    if (!Number.isSafeInteger(cut) || cut <= last || !allowedCuts.has(cut)) throw new TypeError('Invalid shaped positioning cut');
+    last = cut;
+  }
+  const gaps = [];
+  let inside = false;
+  let start = null;
+  for (const cluster of clusters) {
+    if (ordinarySpace(cluster.text)) {
+      if (inside && start === null) start = cluster.start;
+    } else {
+      if (start !== null) gaps.push({ start, end: cluster.start });
+      inside = true;
+      start = null;
+    }
+  }
+  const extent = Math.max(measured.advance, measured.right) - Math.min(0, measured.left);
+  if (!Number.isFinite(extent)) throw new TypeError('Unmeasurable ordinary extent');
+  return { ...measured, extent, baselineOffset, gaps };
+}
+
+/** The caller authenticates exact owner/engine/plan/material generations before either
+ * measurement or paint. The P06 callbacks are injected by the reviewed owner binding;
+ * this private adapter never loads a face, chooses a fallback or reads a mutable cache.
+ */
+export function measureProjectedOrdinaryRole(projection, ordinal, layoutPlannedEffectBox, measureSelectedRuns) {
+  if (!projection || !Array.isArray(projection.roles) || !Array.isArray(projection.plan?.roles) ||
+      !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= projection.roles.length ||
+      ordinal >= projection.plan.roles.length) throw new TypeError('Missing accepted ordinary role projection');
+  const row = projection.roles[ordinal], rolePlan = projection.plan.roles[ordinal];
+  if (!row || row.ordinal !== ordinal || !rolePlan || rolePlan.policyRevision !== projection.plan.policyRevision ||
+      !row.geometry || typeof measureSelectedRuns !== 'function' ||
+      !Array.isArray(rolePlan.clusters) || rolePlan.role !== row.input.role || rolePlan.text !== row.input.text ||
+      rolePlan.syntax !== row.input.syntax || rolePlan.italic !== row.input.italic ||
+      JSON.stringify(rolePlan.metricFontIds) !== JSON.stringify(row.input.metricFontIds)) {
+    throw new TypeError('Mismatched measured ordinary role');
+  }
+  const geometry = row.geometry;
+  const measure = (clusters, size, ids) => {
+    if (JSON.stringify(ids) !== JSON.stringify(row.input.metricFontIds)) throw new TypeError('Changed ordinary metric plan');
+    return ordinaryMeasuredSpan(clusters, size, ids, geometry, measureSelectedRuns);
+  };
+  if (geometry.kind !== 'effect') {
+    const result = measure(rolePlan.clusters, geometry.size, rolePlan.metricFontIds);
+    // For tracked header words, whole cluster positions are the only legal tracking cuts.
+    // The shaper must provide repositionable glyph data without remeasuring isolated glyphs.
+    const trackingCuts = geometry.kind === 'header' && geometry.partKind === 'word'
+      ? rolePlan.clusters.slice(1).map((c) => c.start) : [];
+    if (trackingCuts.some((cut) => !result.positionableCuts.includes(cut))) {
+      throw new TypeError('Unmeasurable header tracking boundary');
+    }
+    return { row, rolePlan, measure: result, trackingCuts };
+  }
+  if (typeof layoutPlannedEffectBox !== 'function') throw new TypeError('Checked C08 layout unavailable');
+  const box = { key: row.input.role, text: row.input.text, width: geometry.width, maxHeight: geometry.maxHeight,
+    minSize: geometry.minSize, maxSize: geometry.maxSize, shrink: geometry.shrink, syntax: row.input.syntax, italic: row.input.italic };
+  const layout = layoutPlannedEffectBox(box, rolePlan, measure);
+  const paintRows = [];
+  for (const measuredRow of layout.rows.slice(0, layout.fit.shown)) {
+    if (!measuredRow.runs.length) continue; // Blank row retains its actual layout yOffset.
+    const result = measuredRow.measure;
+    const gaps = !measuredRow.grouped && !measuredRow.isLastInParagraph ? result.gaps : [];
+    const extra = gaps.length ? Math.max(0, geometry.width - measuredRow.extent) / gaps.length : 0;
+    if (extra > 0 && gaps.some((gap) => !result.positionableCuts.includes(gap.end))) {
+      throw new TypeError('Unmeasurable ordinary justification boundary');
+    }
+    // Preserve the P06 chosen candidate, selected runs, row ratio and absolute row offset.
+    paintRows.push({ row: measuredRow, x: geometry.x + measuredRow.xOffset,
+      baselineY: geometry.y + measuredRow.yOffset + result.baselineOffset,
+      scaleX: measuredRow.ratio, gapShifts: extra ? gaps.map((gap) => ({ cut: gap.end, extra })) : [] });
+  }
+  return { row, rolePlan, layout, paintRows };
+}
+
+
+/** Place the actual measured role sequence. These are paint positions, not a second font
+ * measurement. The prepared renderer uses the exact returned draw tokens; protected frame,
+ * image and checked art passes are separate. Half-pixel geometry is retained until rasterization.
+ */
+export function placeMeasuredOrdinaryRoles(projection, measuredRoles) {
+  if (!projection || !Array.isArray(projection.roles) || !Array.isArray(projection.plan?.roles)) {
+    throw new TypeError('Missing accepted ordinary role projection');
+  }
+  const roles = projection.roles, rolePlans = projection.plan.roles;
+  if (!Array.isArray(measuredRoles) || roles.length !== measuredRoles.length || roles.length !== rolePlans.length ||
+      measuredRoles.some((result, i) => result.row !== roles[i] || result.rolePlan !== rolePlans[i] || result.row.ordinal !== i)) {
+    throw new TypeError('Incomplete measured ordinary role list');
+  }
+  const placements = [];
+  let headerIcon = null;
+  let bottomRowX = 44;
+  const leftInk = (result) => Math.min(0, result.measure.left);
+  const limitedScale = (extent, width, stretch = 1) => {
+    if (width === null) return stretch;
+    if (!ordinaryFinite(width) || width <= 0) throw new TypeError('No space for an active ordinary role');
+    return extent > 0 ? Math.min(stretch, width / extent) : stretch;
+  };
+  const place = (result, x, baselineY, scaleX, gapShifts = []) => {
+    placements.push({ result, x, baselineY, scaleX, gapShifts });
+  };
+  let at = 0;
+  while (at < measuredRoles.length) {
+    const result = measuredRoles[at];
+    const g = result.row.geometry;
+    if (g.kind === 'effect') {
+      placements.push({ result, paintRows: result.paintRows });
+      at++;
+      continue;
+    }
+    if (g.kind === 'header') {
+      const group = [];
+      while (at < measuredRoles.length && measuredRoles[at].row.geometry.kind === 'header') group.push(measuredRoles[at++]);
+      const open = group[0], close = group.at(-1), words = group.slice(1, -1);
+      if (open.row.geometry.partKind !== 'open' || close.row.geometry.partKind !== 'close' ||
+          words.some((word) => word.row.geometry.partKind !== 'word')) throw new TypeError('Incomplete header role group');
+      const wordWidth = (word) => word.measure.extent + word.trackingCuts.length * g.tracking;
+      const wordsWidth = words.reduce((sum, word) => sum + wordWidth(word), 0) +
+        (g.wordGap + g.tracking) * Math.max(0, words.length - 1);
+      const hasIcon = g.iconId !== null;
+      const tail = hasIcon ? g.iconGap + g.iconSize + g.closingGap : g.bracketGap;
+      const fixedWidth = open.measure.extent + g.bracketGap + tail + close.measure.extent;
+      const room = g.rightX - g.leftX - fixedWidth;
+      if (room < 0 || (wordsWidth > 0 && room <= 0)) throw new TypeError('No space for checked header');
+      const scale = wordsWidth > 0 ? Math.min(1, room / wordsWidth) : 1;
+      let x = g.rightX - fixedWidth - wordsWidth * scale;
+      place(open, x - leftInk(open), g.y, 1);
+      x += open.measure.extent + g.bracketGap;
+      words.forEach((word, i) => {
+        if (i) x += (g.wordGap + g.tracking) * scale;
+        place(word, x - leftInk(word) * scale, g.y, scale,
+          word.trackingCuts.map((cut) => ({ cut, extra: g.tracking })));
+        x += wordWidth(word) * scale;
+      });
+      if (hasIcon) {
+        x += g.iconGap;
+        headerIcon = { assetId: g.iconId, x, y: g.iconY, width: g.iconSize, height: g.iconSize };
+        x += g.iconSize + g.closingGap;
+      } else x += g.bracketGap;
+      place(close, x - leftInk(close), g.y, 1);
+      continue;
+    }
+    if (g.kind === 'edition') {
+      const group = [];
+      while (at < measuredRoles.length && measuredRoles[at].row.geometry.kind === 'edition') group.push(measuredRoles[at++]);
+      // One combined ink/advance width, one stretch and clamp; raised parts keep their rise.
+      let advance = 0, left = 0, right = 0;
+      const offsets = group.map((part) => {
+        const offset = advance;
+        left = Math.min(left, offset + part.measure.left);
+        right = Math.max(right, offset + part.measure.right);
+        advance += part.measure.advance;
+        return offset;
+      });
+      const extent = Math.max(advance, right) - left;
+      const scale = limitedScale(extent, g.maxWidth, g.stretch);
+      const anchorX = g.bottomFlow ? bottomRowX : g.x;
+      group.forEach((part, i) => place(part, anchorX + (offsets[i] - left) * scale,
+        g.y - part.row.geometry.rise, scale));
+      if (g.bottomFlow) bottomRowX += extent * scale + 24;
+      continue;
+    }
+    if (g.kind !== 'literal') throw new TypeError('Unknown ordinary role geometry');
+    const width = g.limitFromBottomRow ? Math.min(g.maxWidth, g.x - bottomRowX) : g.maxWidth;
+    const scale = limitedScale(result.measure.extent, width);
+    const occupied = result.measure.extent * scale;
+    const start = g.anchor === 'right-baseline' ? g.x - occupied
+      : g.anchor === 'center-baseline' || g.anchor === 'center-middle' ? g.x - occupied / 2 : g.x;
+    place(result, start - leftInk(result) * scale, g.y + result.measure.baselineOffset, scale);
+    if (g.bottomFlow) bottomRowX = g.x + occupied + g.gapAfter;
+    at++;
+  }
+  return { placements, headerIcon, bottomRowX };
+}
+
+let checkedTypographyFaceAttempt = 0;
+
+const checkedSourceResult = (assetId, drawn = VARIANT_SHARED) =>
+  Object.freeze({ assetId, drawn, failures: Object.freeze([]) });
+
+async function copyRetainedTypographyBytes(material, entry, assertCurrent, sourceError) {
+  assertCurrent();
+  const retained = material.copyBytes(entry);
+  if (!(retained instanceof Uint8Array) || !retained.byteLength) throw sourceError(entry.id, 'invalid');
+  const bytes = new Uint8Array(retained);
+  let digest;
+  try {
+    digest = await crypto.subtle.digest('SHA-256', bytes);
+  } catch (error) {
+    throw sourceError(entry.id, 'invalid', error);
+  }
+  assertCurrent();
+  if (Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('') !== entry.sha256) {
+    throw sourceError(entry.id, 'invalid');
+  }
+  return bytes;
+}
+
+/** One exact private registration from a genuine operation's retained bytes. */
+async function registerRetainedTypographyFace(material, identity, registration, fontSet, attempt, faces, assertCurrent, faceError) {
+  const assetId = identity.fontId;
+  const matching = material.entries.filter((item) => item?.kind === 'font' && item.id === assetId);
+  const accepted = matching[0];
+  if (matching.length !== 1 || !Object.isFrozen(accepted) ||
+      !ordinaryExact(accepted, ['kind', 'id', 'version', 'path', 'sha256']) ||
+      accepted.version !== identity.version || accepted.path !== identity.path || accepted.sha256 !== identity.sha256) {
+    throw faceError(assetId, 'invalid');
+  }
+  const bytes = await copyRetainedTypographyBytes(material, accepted, assertCurrent, faceError);
+  assertCurrent();
+  // The installed-asset cache and other jobs have different lifetimes.
+  const family = registration.family + 'Checked' + attempt;
+  let face;
+  let timer;
+  try {
+    if ([...fontSet].some((other) => other.family.toLowerCase() === family.toLowerCase())) throw faceError(assetId, 'invalid');
+    face = new FontFace(family, bytes, { weight: registration.weight, style: registration.style });
+    if (!intrinsicFaceDescriptorsMatch(face, family, registration.weight, registration.style)) {
+      throw faceError(assetId, 'invalid');
+    }
+    await Promise.race([
+      face.load(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(faceError(assetId, 'timeout')), ASSET_FETCH_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (error) {
+    if (error instanceof AssetSourceError) throw error;
+    throw faceError(assetId, 'decode', error);
+  } finally {
+    clearTimeout(timer);
+  }
+  assertCurrent();
+  if (!intrinsicFaceDescriptorsMatch(face, family, registration.weight, registration.style)) {
+    throw faceError(assetId, 'invalid');
+  }
+  faces.set(assetId, { ...registration, family, face });
+  try {
+    fontSet.add(face);
+  } catch (error) {
+    throw faceError(assetId, 'load', error);
+  }
+  assertCurrent();
+}
+
+/**
+ * The selected title contribution of an exact checked Open/click front. The
+ * material owner retains the verified provider, font and pattern bytes. The
+ * output owner authenticates its private target and checked frame background
+ * through paintTo's currentness predicate, including the texture sample.
+ */
+export async function prepareCheckedSelectedTitle(front, material, assetMode) {
+  if (!ordinaryRecord(front) || !ordinaryRecord(front.model) || !Object.isFrozen(front) ||
+      !Object.isFrozen(front.model) || !Object.isFrozen(material) || !ordinaryRecord(front.front) ||
+      !Object.isFrozen(front.front) || !Array.isArray(material?.fronts) || !Object.isFrozen(material.fronts) ||
+      !material.fronts.includes(front) || !Array.isArray(material.entries) || !Object.isFrozen(material.entries) ||
+      typeof material.assertCurrent !== 'function' || typeof material.copyBytes !== 'function' ||
+      typeof front.tileId !== 'string' || !front.tileId || typeof front.editGroupId !== 'string' || !front.editGroupId ||
+      !Array.isArray(front.copyIds) || !Object.isFrozen(front.copyIds) || !front.copyIds.length ||
+      front.copyIds.some((id) => typeof id !== 'string' || !id) || new Set(front.copyIds).size !== front.copyIds.length) {
+    throw new OrdinaryTextUnavailable('name', 'invalid-owner-material');
+  }
+  material.assertCurrent();
+  const plan = front.front.titlePlan;
+  const protectedInk = Boolean(front.front.drawPlan?.linkProtection);
+  if (JSON.stringify(plan) !== JSON.stringify(selectedTitlePlan(front.model)) ||
+      JSON.stringify(front.front.providerRequirement) !== JSON.stringify(selectedTitleProviderRequirement(plan))) {
+    throw new OrdinaryTextUnavailable('name', 'invalid-owner-material');
+  }
+  if (!plan) return null;
+  if (!Object.isFrozen(plan) || !Object.isFrozen(plan.recipe) || !Object.isFrozen(plan.fontIds) ||
+      !Object.isFrozen(plan.runs) || plan.runs.some((run) => !Object.isFrozen(run)) ||
+      (plan.recipeProvider && !Object.isFrozen(plan.recipeProvider)) ||
+      !Array.isArray(front.front.imageEntries) || !Object.isFrozen(front.front.imageEntries) ||
+      front.front.imageEntries.some((entry) => !Object.isFrozen(entry))) {
+    throw new OrdinaryTextUnavailable('name', 'invalid-owner-material');
+  }
+  const fontSet = globalThis.document?.fonts;
+  if (!fontSet) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+  const attempt = ++checkedTypographyFaceAttempt;
+  const faces = new Map();
+  const rasters = new Map();
+  const verified = new Set();
+  let sourceResults = Object.freeze([]);
+  let pattern = null;
+  let patternIdentity = null;
+  let activeTarget = null;
+  let released = false;
+  let invalidated = false;
+  const invalidate = () => { invalidated = true; };
+  const title = { plan, requested: normalizeAssetMode(assetMode), sharedSources: selectedTitleSharedSourceEntries(plan),
+    generations: new Map(), fontSet, faces: null, assertMaterialCurrent: assertCurrent };
+  const sourceError = (id, reason, cause) =>
+    titleSourceError(title, new AssetSourceError(id, [{ variant: VARIANT_SHARED, reason }], { cause }));
+
+  function assertCurrent() {
+    if (released || document.fonts !== fontSet) throw new OrdinaryTextUnavailable('name', 'changed-owner-material');
+    material.assertCurrent();
+    if ([...rasters.values()].some(({ ctx }) => ctx?.isContextLost?.()) || activeTarget?.ctx.isContextLost?.()) {
+      invalidate();
+    }
+    if (invalidated) throw new OrdinaryTextUnavailable('name', 'context-lost');
+    if (activeTarget && activeTarget.isCurrent(front, material, activeTarget.canvas) !== true) {
+      throw new OrdinaryTextUnavailable('name', 'changed-owner-material');
+    }
+    for (const [id, ready] of faces) {
+      if (ready.face.status !== 'loaded' || !fontSet.has(ready.face)) throw sourceError(id, 'load');
+      if (!intrinsicFaceDescriptorsMatch(ready.face, ready.family, ready.weight, ready.style) ||
+          [...fontSet].some((other) => other !== ready.face && other.family.toLowerCase() === ready.family.toLowerCase())) {
+        throw sourceError(id, 'invalid');
+      }
+    }
+    if (pattern && (!pattern.complete || pattern.src !== patternIdentity.src ||
+        pattern.naturalWidth !== patternIdentity.width || pattern.naturalHeight !== patternIdentity.height)) {
+      throw sourceError(plan.patternId, 'invalid');
+    }
+  }
+  const makeLayer = () => {
+    assertCurrent();
+    const canvas = titleLayer();
+    const record = { ctx: null };
+    rasters.set(canvas, record);
+    canvas.addEventListener('contextlost', invalidate);
+    canvas.addEventListener('contextrestored', invalidate);
+    record.ctx = canvas.getContext('2d');
+    if (!record.ctx) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+    assertCurrent();
+    return canvas;
+  };
+  const retireRasters = () => {
+    const failures = [];
+    for (const canvas of rasters.keys()) {
+      try {
+        canvas.removeEventListener('contextlost', invalidate);
+        canvas.removeEventListener('contextrestored', invalidate);
+        canvas.width = 0;
+        canvas.height = 0;
+        rasters.delete(canvas);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Checked title raster cleanup failed');
+  };
+  const retireTargetWatch = () => {
+    const target = activeTarget;
+    if (!target) return;
+    const failures = [];
+    for (const event of target.events) {
+      try {
+        target.canvas.removeEventListener(event, invalidate);
+        target.events.delete(event);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (!target.events.size) activeTarget = null;
+    if (failures.length) throw new AggregateError(failures, 'Checked title target watch cleanup failed');
+  };
+  const release = () => {
+    released = true;
+    sourceResults = Object.freeze([]);
+    const failures = [];
+    try { retireTargetWatch(); } catch (error) { failures.push(error); }
+    try { retireRasters(); } catch (error) { failures.push(error); }
+    if (pattern) {
+      try {
+        pattern.removeAttribute('src');
+        pattern = null;
+        patternIdentity = null;
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    for (const [id, { face }] of faces) {
+      try {
+        fontSet.delete(face);
+        if (fontSet.has(face)) throw sourceError(id, 'load');
+        faces.delete(id);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Checked title material cleanup failed');
+  };
+  const exactEntry = (kind, id) => {
+    const found = material.entries.filter((item) => item?.kind === kind && item.id === id);
+    const entry = found[0];
+    if (found.length !== 1 || !Object.isFrozen(entry) ||
+        !ordinaryExact(entry, ['kind', 'id', 'version', 'path', 'sha256']) ||
+        typeof entry.version !== 'string' || !entry.version ||
+        typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
+      throw sourceError(id, 'invalid');
+    }
+    return entry;
+  };
+  const failAndRelease = (error) => {
+    try {
+      release();
+    } catch (cleanup) {
+      const failure = new AggregateError([error, cleanup], 'Checked title preparation and cleanup failed');
+      failure.retryCleanup = release;
+      throw failure;
+    }
+    throw error;
+  };
+
+  try {
+    if (plan.recipeProvider) {
+      const requirement = selectedTitleProviderRequirement(plan);
+      const entry = exactEntry(requirement.kind, requirement.id);
+      if (entry.version !== requirement.version || entry.path !== plan.recipeProvider.path ||
+          entry.sha256 !== plan.recipeProvider.sha256 || !nameRecipeProviderMatches(material.nameRecipeMaterial)) {
+        throw sourceError(entry.id, 'invalid');
+      }
+      const bytes = await copyRetainedTypographyBytes(material, entry, assertCurrent, sourceError);
+      let data;
+      try {
+        data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      } catch (error) {
+        throw sourceError(entry.id, 'invalid', error);
+      }
+      if (!nameRecipeProviderMatches({ data, sha256: entry.sha256 })) throw sourceError(entry.id, 'invalid');
+      assertCurrent();
+      verified.add(entry.id);
+    }
+    for (const id of plan.fontIds) {
+      const face = selectedTitleFace(id);
+      const identity = id === 'font:arial_bold'
+        ? { fontId: id, version: 'p06-arial-bold-766f06ac8761', path: face.path, sha256: face.sha256 }
+        : ordinaryFacePolicy.identity(id);
+      if (!identity || identity.fontId !== id || identity.path !== face.path || identity.sha256 !== face.sha256 ||
+          faces.has(id)) throw sourceError(id, 'invalid');
+      await registerRetainedTypographyFace(material, identity,
+        { family: face.family, weight: face.weight, style: 'normal' },
+        fontSet, attempt, faces, assertCurrent, sourceError);
+      verified.add(id);
+    }
+    title.faces = Object.freeze(plan.fontIds.map((id) => Object.freeze({ id, ...faces.get(id) })));
+
+    if (plan.patternId) {
+      const id = plan.patternId;
+      const entry = exactEntry('render', id);
+      if (assetSources.sourceVariants(id) !== 'shared' ||
+          entry.path !== `assets/${assetSources.sourcePath(id, VARIANT_SHARED)}` ||
+          front.front.imageEntries.filter((image) => image.assetId === id && image.role === 'name-pattern').length !== 1) {
+        throw sourceError(id, 'invalid');
+      }
+      const bytes = await copyRetainedTypographyBytes(material, entry, assertCurrent, sourceError);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), ASSET_FETCH_TIMEOUT_MS);
+      try {
+        pattern = await assetSources.decodeImageBlob(new Blob([bytes], { type: 'image/png' }), controller.signal);
+        if (!pattern.complete || !pattern.naturalWidth || !pattern.naturalHeight) throw sourceError(id, 'decode');
+        patternIdentity = Object.freeze({ src: pattern.src, width: pattern.naturalWidth, height: pattern.naturalHeight });
+      } catch (error) {
+        material.assertCurrent();
+        if (error instanceof AssetSourceError) throw error;
+        throw sourceError(id, controller.signal.aborted ? 'timeout' : 'decode', error);
+      } finally {
+        clearTimeout(timer);
+      }
+      assertCurrent();
+      verified.add(id);
+    }
+    const measure = makeLayer();
+    title.layout = measureSelectedTitle(rasters.get(measure).ctx, title, front.model);
+    assertCurrent();
+    retireRasters();
+    return Object.freeze({
+      front, material, assertCurrent, release,
+      get sourceResults() { return sourceResults; },
+      paintTo(canvas, isTargetCurrent) {
+        try {
+          assertCurrent();
+          if (!canvas || canvas.width !== CARD_WIDTH || canvas.height !== CARD_HEIGHT ||
+              typeof isTargetCurrent !== 'function' || isTargetCurrent(front, material, canvas) !== true) {
+            throw new OrdinaryTextUnavailable('name', 'invalid-owner-material');
+          }
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+          activeTarget = { canvas, ctx, isCurrent: isTargetCurrent, events: new Set() };
+          for (const event of ['contextlost', 'contextrestored']) {
+            canvas.addEventListener(event, invalidate);
+            activeTarget.events.add(event);
+          }
+          assertCurrent();
+          ctx.save();
+          try {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalAlpha = 1;
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.shadowColor = 'transparent';
+            ctx.filter = 'none';
+            paintSelectedTitle(ctx, front.model, title, pattern, getModelFrameStyle(front.model).title, makeLayer, protectedInk);
+            assertCurrent();
+          } finally {
+            ctx.restore();
+          }
+          assertCurrent();
+          retireRasters();
+          assertCurrent();
+          retireTargetWatch();
+          sourceResults = Object.freeze([...verified].map((id) => checkedSourceResult(id)));
+        } catch (error) {
+          invalidate();
+          failAndRelease(error);
+        }
+      },
+    });
+  } catch (error) {
+    failAndRelease(error);
+  }
+}
+
+/** Measure and paint ordinary roles from the same verified face registrations.
+ * Ownership and lifetime checks come from the caller: a retained output
+ * lease or the current shared draft-view registrations.
+ */
+function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor, assertCurrent, faceError) {
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.direction = 'ltr';
+  const selectFont = (fontId, size) => {
+    assertCurrent();
+    const ready = faceFor(fontId);
+    if (!ready || !ordinaryFinite(size) || size <= 0) throw faceError(fontId, 'invalid');
+    ctx.font = `${ready.weight} ${size}px "${ready.family}"`;
+    const prefix = ctx.font.split(/\d+(?:\.\d+)?px\s+/)[0].trim();
+    if (extractPrimaryFamily(ctx.font) !== ready.family || parseFontSize(ctx.font) !== size ||
+        (prefix !== ready.weight && !(ready.weight === '400' && ['', 'normal'].includes(prefix)))) {
+      throw faceError(fontId, 'invalid');
+    }
+    return { ready, font: ctx.font };
+  };
+  const measureSelectedRuns = (clusters, size, metricFontIds, trackedHeader, effect, role) => {
+    const paintRuns = [];
+    let advance = 0, left = 0, right = 0;
+    let at = 0;
+    while (at < clusters.length) {
+      const first = clusters[at];
+      let end = at + 1;
+      // Tracked headers need individual glyph positions. Effect rows need
+      // independently measured runs at the end of every interword space so
+      // justification can move the next word without reshaping it at paint time.
+      while (!trackedHeader && end < clusters.length && clusters[end].fontId === first.fontId &&
+          clusters[end].styleId === first.styleId &&
+          !(effect && ordinarySpace(clusters[end - 1].text) && !ordinarySpace(clusters[end].text))) end++;
+      const span = clusters.slice(at, end);
+      const styleRadius = ordinaryPaintStrokeRadius(first, role, ordinaryFacePolicy);
+      if (styleRadius === null || span.some((cluster) =>
+        ordinaryPaintStrokeRadius(cluster, role, ordinaryFacePolicy) !== styleRadius)) {
+        throw new TypeError('Unsupported ordinary paint style');
+      }
+      const paintText = span.map((cluster) => cluster.paintText).join('');
+      const strokeRadius = ordinarySpace(paintText) ? 0 : styleRadius;
+      const { ready, font } = selectFont(first.fontId, size);
+      const m = ctx.measureText(paintText);
+      const runLeft = -m.actualBoundingBoxLeft - strokeRadius;
+      const runRight = m.actualBoundingBoxRight + strokeRadius;
+      const ascent = m.actualBoundingBoxAscent + strokeRadius;
+      const descent = m.actualBoundingBoxDescent + strokeRadius;
+      if (![m.width, runLeft, runRight, ascent, descent].every(ordinaryFinite) ||
+          m.width < 0 || runLeft > runRight) throw new TypeError('Unmeasurable ordinary run ink');
+      paintRuns.push({
+        start: first.start, end: span.at(-1).end, fontId: first.fontId, styleId: first.styleId,
+        paintText, offsetX: advance, advance: m.width, left: runLeft, right: runRight,
+        drawToken: { ready, font, ascent, descent, strokeRadius },
+      });
+      left = Math.min(left, advance + runLeft);
+      right = Math.max(right, advance + runRight);
+      advance += m.width;
+      at = end;
+    }
+    let baselineMetrics = null;
+    if (metricFontIds.length) {
+      if (metricFontIds.length !== 1) throw new TypeError('Unsupported ordinary metric faces');
+      const fontId = metricFontIds[0];
+      selectFont(fontId, size);
+      const m = ctx.measureText('');
+      const ascent = m.fontBoundingBoxAscent, descent = m.fontBoundingBoxDescent;
+      if (![ascent, descent].every(ordinaryFinite) || ascent < 0 || descent < 0 || ascent + descent <= 0) {
+        throw new TypeError('Unmeasurable ordinary font baseline');
+      }
+      baselineMetrics = { fontId, ascent, descent };
+    }
+    assertCurrent();
+    // Only boundaries between these independently measured paint runs are
+    // positionable. Canvas does not expose the shaped positions inside a run.
+    return { advance, left, right, baselineMetrics, paintRuns,
+      positionableCuts: paintRuns.slice(1).map((run) => run.start) };
+  };
+  const measuredRoles = projection.roles.map((row, ordinal) => {
+    try {
+      const trackedHeader = row.geometry.kind === 'header' && row.geometry.partKind === 'word';
+      return measureProjectedOrdinaryRole(projection, ordinal, layoutPlannedEffectBox,
+        (clusters, size, metricFontIds) => measureSelectedRuns(clusters, size, metricFontIds,
+          trackedHeader, row.geometry.kind === 'effect', row.input.role));
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      // Owner currentness and face failures retain their own typed errors.
+      assertCurrent();
+      const unavailable = new OrdinaryTextUnavailable(row.input.role, 'unmeasurable', { roleIndex: ordinal });
+      unavailable.cause = error;
+      throw unavailable;
+    }
+  });
+  let placed;
+  try {
+    placed = placeMeasuredOrdinaryRoles(projection, measuredRoles);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
+  }
+  const { placements, headerIcon, bottomRowX } = placed;
+  const frameStyle = getModelFrameStyle(model);
+  const paint = (result, x, baselineY, scaleX, gapShifts, runs) => {
+    const g = result.row.geometry;
+    const role = result.row.input.role;
+    ctx.save();
+    try {
+      ctx.fillStyle = '#111111';
+      if (role === 'attributeLabel') ctx.fillStyle = '#ffffff';
+      if (role === 'legacyTitle') ctx.fillStyle = frameStyle.title;
+      if (role === 'passcode' || (g.kind === 'edition' && g.bottomFlow)) ctx.fillStyle = frameStyle.passcode;
+      if (role === 'setCode' || (g.kind === 'edition' && !g.bottomFlow)) ctx.fillStyle = frameStyle.setCode;
+      if (role === 'bottomWatermark') {
+        ctx.fillStyle = frameStyle.passcode !== '#111111' ? 'rgba(255,255,255,0.88)' : 'rgba(20,20,20,0.88)';
+      }
+      if (role === 'diagonalWatermark') {
+        ctx.translate(g.x, g.y);
+        ctx.rotate(g.angle * Math.PI / 180);
+        ctx.translate(-g.x, -g.y);
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+        ctx.shadowBlur = 4;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+      }
+      ctx.translate(x, baselineY);
+      ctx.scale(scaleX, 1);
+      for (const run of runs) {
+        assertCurrent();
+        const token = run.drawToken;
+        if (faceFor(run.fontId) !== token.ready) throw faceError(run.fontId, 'invalid');
+        ctx.font = token.font;
+        if (ctx.font !== token.font) throw faceError(run.fontId, 'invalid');
+        const shift = gapShifts.filter(({ cut }) => cut <= run.start).reduce((sum, gap) => sum + gap.extra, 0);
+        if (g.kind === 'effect' &&
+            (baselineY - token.ascent < g.y || baselineY + token.descent > g.y + g.maxHeight ||
+             x + (run.offsetX + shift + run.left) * scaleX < g.x - 1e-8 ||
+             x + (run.offsetX + shift + run.right) * scaleX > g.x + g.width + 1e-8)) {
+          throw new OrdinaryTextUnavailable(role, 'ink-outside-box', { roleIndex: result.row.ordinal,
+            start: run.start, end: run.end, fontId: run.fontId });
+        }
+        if (token.strokeRadius) {
+          ctx.lineWidth = 2 * token.strokeRadius;
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = ctx.fillStyle;
+          ctx.strokeText(run.paintText, run.offsetX + shift, 0);
+        }
+        ctx.fillText(run.paintText, run.offsetX + shift, 0);
+      }
+    } finally {
+      ctx.restore();
+    }
+  };
+  const fits = [];
+  let inkProtected = false;
+  const protectText = () => {
+    assertCurrent();
+    protectOrdinaryInk(ctx, projection.roles.find(row => row.input.role === 'desc').geometry);
+    assertCurrent();
+    inkProtected = true;
+  };
+  for (const placement of placements) {
+    const { result } = placement;
+    if (protectedInk && !inkProtected && result.row.input.role === 'diagonalWatermark') {
+      protectText();
+    }
+    if (result.layout) {
+      const { layout } = result;
+      if (layout.fit.lost) {
+        throw new OrdinaryTextUnavailable(result.row.input.role, 'fit-approval-required', { roleIndex: result.row.ordinal });
+      }
+      fits.push(Object.freeze({ fit: Object.freeze({ ...layout.fit,
+        omittedRanges: Object.freeze(layout.fit.omittedRanges.map((range) => Object.freeze([...range]))) }),
+      rowSpans: Object.freeze(layout.rowSpans.map((span) => Object.freeze({ ...span }))), display: layout.display }));
+      for (const row of placement.paintRows) {
+        paint(result, row.x, row.baselineY, row.scaleX, row.gapShifts, row.row.measure.paintRuns);
+      }
+    } else {
+      paint(result, placement.x, placement.baselineY, placement.scaleX, placement.gapShifts, result.measure.paintRuns);
+    }
+  }
+  if (protectedInk && !inkProtected) protectText();
+  assertCurrent();
+  return { fits: Object.freeze(fits), headerIcon: headerIcon && Object.freeze(headerIcon), bottomRowX };
+}
+
+/**
+ * Prepare the ordinary text layer of one exact owner-checked front. The owner
+ * supplies its genuine retained-material lease (fronts, entries, copyBytes and
+ * assertCurrent) and retains that lease through the final output of every copy.
+ * The prepared Open lease and a future click lease each belong to their own
+ * operation. This layer has no authority to select or construct either lease.
+ */
+export async function prepareCheckedOrdinaryText(front, material) {
+  const projection = front?.ordinary;
+  if (!ordinaryRecord(front) || !ordinaryRecord(front.model) || !Object.isFrozen(material) ||
+      !Array.isArray(material?.fronts) || !Object.isFrozen(material.fronts) ||
+      !material.fronts.includes(front) || !Object.isFrozen(front) || !Object.isFrozen(front.model) ||
+      typeof front.tileId !== 'string' || !front.tileId || typeof front.editGroupId !== 'string' || !front.editGroupId ||
+      !Array.isArray(front.copyIds) || !Object.isFrozen(front.copyIds) || !front.copyIds.length ||
+      front.copyIds.some((id) => typeof id !== 'string' || !id) || new Set(front.copyIds).size !== front.copyIds.length ||
+      !Array.isArray(material.entries) || !Object.isFrozen(material.entries) ||
+      typeof material.copyBytes !== 'function' || typeof material.assertCurrent !== 'function' ||
+      !ordinaryExact(projection, ['roles', 'plan', 'sourceEntries']) || !Object.isFrozen(projection) ||
+      !Array.isArray(projection.roles) || !Object.isFrozen(projection.roles) ||
+      !Object.isFrozen(projection.plan) || projection.plan?.policyRevision !== ordinaryFacePolicy.revision ||
+      !Array.isArray(projection.plan.faces) || !Object.isFrozen(projection.plan.faces) ||
+      !Array.isArray(projection.sourceEntries) || !Object.isFrozen(projection.sourceEntries) ||
+      projection.sourceEntries.length !== projection.plan.faces.length) {
+    throw new TypeError('Missing checked ordinary text material and owner');
+  }
+  material.assertCurrent();
+  const protectedInk = Boolean(front.front?.drawPlan?.linkProtection);
+  const fontSet = globalThis.document?.fonts;
+  if (!fontSet) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
+  const faces = new Map();
+  const attempt = ++checkedTypographyFaceAttempt;
+  let layer = null;
+  let ctx = null;
+  let layerLost = false;
+  const invalidateLayer = () => { layerLost = true; };
+  let released = false;
+  let sourceResults = Object.freeze([]);
+  const faceError = (fontId, reason, cause) =>
+    new AssetSourceError(fontId, [{ variant: VARIANT_SHARED, reason }], { cause });
+  const assertCurrent = () => {
+    if (released || document.fonts !== fontSet) throw new TypeError('Closed checked ordinary text material');
+    material.assertCurrent();
+    if (ctx?.isContextLost?.()) invalidateLayer();
+    if (layerLost) throw new OrdinaryTextUnavailable('ordinary', 'context-lost');
+    for (const [fontId, ready] of faces) {
+      const { face, family, weight, style } = ready;
+      if (face.status !== 'loaded' || !fontSet.has(face)) throw faceError(fontId, 'load');
+      if (!intrinsicFaceDescriptorsMatch(face, family, weight, style) ||
+          [...fontSet].some((other) => other !== face && other.family.toLowerCase() === family.toLowerCase())) {
+        throw faceError(fontId, 'invalid');
+      }
+    }
+  };
+  const release = () => {
+    released = true;
+    sourceResults = Object.freeze([]);
+    if (layer) {
+      layer.removeEventListener('contextlost', invalidateLayer);
+      layer.removeEventListener('contextrestored', invalidateLayer);
+      layer.width = 0;
+      layer.height = 0;
+      layer = null;
+      ctx = null;
+    }
+    // A timed-out load is never registered. Retire only this attempt's exact handles.
+    const failures = [];
+    for (const [fontId, { face }] of faces) {
+      try {
+        fontSet.delete(face);
+        if (fontSet.has(face)) throw faceError(fontId, 'load');
+        faces.delete(fontId);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Checked ordinary face cleanup failed');
+  };
+  try {
+    for (const [index, entry] of projection.sourceEntries.entries()) {
+      const { identity, assetId } = entry;
+      const expected = projection.plan.faces[index];
+      const policyIdentity = ordinaryFacePolicy.identity(assetId);
+      if (!ordinaryExact(entry, ['assetId', 'variants', 'identity', 'roleIndices']) ||
+          !Object.isFrozen(entry) || !ordinaryExact(identity, ['fontId', 'version', 'path', 'sha256']) ||
+          !Object.isFrozen(identity) || entry.variants !== VARIANT_SHARED || assetId !== identity.fontId ||
+          faces.has(assetId) || !Object.keys(identity).every((key) =>
+            identity[key] === expected?.[key] && identity[key] === policyIdentity?.[key])) {
+        throw faceError(assetId, 'invalid');
+      }
+      await registerRetainedTypographyFace(material, identity, ordinaryFaceRegistration(assetId),
+        fontSet, attempt, faces, assertCurrent, faceError);
+    }
+
+    layer = document.createElement('canvas');
+    layer.width = CARD_WIDTH;
+    layer.height = CARD_HEIGHT;
+    // Restoration can clear pixels without retiring any font or owner lease.
+    // Once lost, this layer can never be used for another copy.
+    layer.addEventListener('contextlost', invalidateLayer);
+    layer.addEventListener('contextrestored', invalidateLayer);
+    ctx = layer.getContext('2d');
+    if (!ctx) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
+    assertCurrent();
+    const { fits, headerIcon, bottomRowX } = renderOrdinaryProjection(ctx, front.model, projection,
+      protectedInk, (id) => faces.get(id), assertCurrent, faceError);
+    return Object.freeze({
+      front, material, fits, headerIcon, bottomRowX,
+      assertCurrent, release,
+      get sourceResults() { return sourceResults; },
+      paintTo(canvas) {
+        assertCurrent();
+        if (canvas.width !== CARD_WIDTH || canvas.height !== CARD_HEIGHT) throw new TypeError('Mismatched checked front canvas');
+        const target = canvas.getContext('2d');
+        if (!target) throw new TypeError('Checked front canvas unavailable');
+        const assertTargetCurrent = () => {
+          if (target.isContextLost?.()) {
+            invalidateLayer();
+            throw new OrdinaryTextUnavailable('ordinary', 'target-context-lost');
+          }
+        };
+        assertTargetCurrent();
+        target.save();
+        try {
+          target.setTransform(1, 0, 0, 1, 0, 0);
+          target.globalAlpha = 1;
+          target.globalCompositeOperation = 'source-over';
+          target.shadowColor = 'transparent';
+          target.filter = 'none';
+          target.drawImage(layer, 0, 0);
+          assertTargetCurrent();
+        } finally {
+          target.restore();
+        }
+        assertTargetCurrent();
+        assertCurrent();
+        sourceResults = Object.freeze([...faces.keys()].map((id) => checkedSourceResult(id)));
+      },
+    });
+  } catch (error) {
+    try {
+      release();
+    } catch (cleanup) {
+      const failure = new AggregateError([error, cleanup], 'Checked ordinary text preparation and cleanup failed');
+      failure.retryCleanup = release;
+      throw failure;
+    }
+    throw error;
+  }
+}
+
+function assertOrdinaryCheckedArtRecord(record, artPlan, art) {
+  const invalid = () => new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+  // This validator's ordinary mode refuses converted provenance on every
+  // typed base, including bases that never contribute to the draw.
+  let references;
+  try {
+    references = checkedImageReferences(record);
+  } catch (error) {
+    if (error instanceof ArtStateError) throw invalid();
+    throw error;
+  }
+  if (!Object.isFrozen(record) || !Object.isFrozen(record.byTile) || !Object.isFrozen(record.byEdit) ||
+      !Array.isArray(artPlan.references) || !Object.isFrozen(artPlan.references) ||
+      references.length !== artPlan.references.length ||
+      references.some((ref, index) => {
+        const projected = artPlan.references[index];
+        return !Object.isFrozen(projected) || !ordinaryExact(projected, Object.keys(ref)) ||
+          Object.keys(ref).some((key) => ref[key] !== projected[key]);
+      })) throw invalid();
+
+  const tile = record.byTile.find(({ tileId }) => tileId === art.tileId);
+  const group = record.byEdit.find(({ editGroupId }) => editGroupId === art.editGroupId);
+  const sameFields = (projected, typed) => typed === null ? projected === null :
+    ordinaryExact(projected, Object.keys(typed)) && Object.keys(typed).every((key) => projected[key] === typed[key]);
+  const values = group?.[art.mode];
+  if (!tile || !group || !Object.isFrozen(tile) || !Object.isFrozen(group) ||
+      art.mode !== group.mode || !sameFields(art.base, tile.base) ||
+      !sameFields(art.foreground, group.foreground ?? tile.base) || !sameFields(art.background, group.background) ||
+      art.values.frameOpacity !== values.frameOpacity ||
+      !sameFields(art.values.foreground, values.foreground) || !sameFields(art.values.background, values.background)) {
+    throw invalid();
+  }
+}
+
+/** Compose an ordinary checked front from an existing owning App or PDF call. */
+export async function prepareCheckedFront(front, material, options = {}) {
+  if ('selectedImageRoleContext' in Object(options)) {
+    throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+  }
+  return composeOwnedCheckedFront(front, material, options, false);
+}
+
+/** Compose a checked front from the P02-issued live selected attempt. */
+export async function prepareCheckedLiveSelectedFront(front, selectedResult, { signal, liveRoleReader } = {}) {
+  if (signal?.aborted) throw new DOMException('Checked front abandoned', 'AbortError');
+  if (!(signal instanceof AbortSignal) ||
+      typeof assetSources.openCheckedLiveSelectedImageUses !== 'function') {
+    throw new OrdinaryTextUnavailable('front', 'checked-material-unavailable');
+  }
+
+  // P04 checks the fixed P02 issuer before invoking any reader supplied here.
+  const access = await assetSources.openCheckedLiveSelectedImageUses(front, selectedResult, signal, liveRoleReader);
+  if (signal.aborted) throw new DOMException('Checked front abandoned', 'AbortError');
+  const binding = access?.binding;
+  if (!access || !Object.isFrozen(access) || typeof access.assertCurrent !== 'function' ||
+      !binding || !Object.isFrozen(binding) || binding.front !== front || binding.selectedResult !== selectedResult ||
+      binding.signal !== signal || binding.liveRoleReader !== liveRoleReader || binding.attempt == null ||
+      !binding.canvas?.isConnected || !binding.material || binding.material.policy !== binding.policy ||
+      ![assetSources.ASSET_MODE_STANDARD, assetSources.ASSET_MODE_LOSSLESS].includes(binding.assetMode) ||
+      !['requested', 'all-standard', 'mixed'].includes(binding.policy) ||
+      (binding.assetMode === assetSources.ASSET_MODE_STANDARD && binding.policy !== 'requested') ||
+      !Array.isArray(binding.approved) || !Object.isFrozen(binding.approved)) {
+    throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+  }
+  access.assertCurrent();
+  return composeOwnedCheckedFront(front, binding.material, {
+    assetMode: binding.assetMode, policy: binding.policy, approved: binding.approved, signal,
+  }, true, access);
+}
+
+async function composeOwnedCheckedFront(front, material, {
+  assetMode, policy = 'requested', approved = [], signal,
+}, selected, liveAccess = null) {
+  const liveBinding = liveAccess?.binding ?? null;
+  const requested = normalizeAssetMode(assetMode);
+  const mixed = policy === 'mixed';
+  const model = front?.model;
+  const sourcePlan = front?.front;
+  const projection = front?.ordinary;
+  if (!ordinaryRecord(front) || !Object.isFrozen(front) || !ordinaryRecord(model) || !Object.isFrozen(model) ||
+      !ordinaryRecord(sourcePlan) || !Object.isFrozen(sourcePlan) || !ordinaryRecord(projection) ||
+      !Object.isFrozen(projection) || !Object.isFrozen(material) ||
+      !Array.isArray(material?.fronts) || !Object.isFrozen(material.fronts) || !material.fronts.includes(front) ||
+      !Array.isArray(material.entries) || !Object.isFrozen(material.entries) ||
+      typeof material.assertCurrent !== 'function' || typeof material.copyBytes !== 'function' ||
+      typeof front.tileId !== 'string' || !front.tileId || typeof front.editGroupId !== 'string' || !front.editGroupId ||
+      !Array.isArray(front.copyIds) || !Object.isFrozen(front.copyIds) || !front.copyIds.length ||
+      front.copyIds.some((id) => typeof id !== 'string' || !id) || new Set(front.copyIds).size !== front.copyIds.length ||
+      !['requested', 'all-standard', 'mixed'].includes(policy) || !Array.isArray(approved) ||
+      (mixed ? requested !== assetSources.ASSET_MODE_LOSSLESS || approved.length === 0 : approved.length !== 0) ||
+      (material.policy !== policy && !(policy === 'requested' && material.policy === undefined))) {
+    throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+  }
+  const assertLive = () => {
+    if (signal?.aborted) throw Object.assign(new Error('Checked front abandoned'), { name: 'AbortError' });
+  };
+  assertLive();
+  const selectedImageUses = liveAccess;
+  if (selected && (!selectedImageUses || typeof selectedImageUses.assertCurrent !== 'function' ||
+      typeof selectedImageUses.claim !== 'function' || typeof selectedImageUses.assertRoleCurrent !== 'function' ||
+      typeof selectedImageUses.prepareGroup !== 'function')) {
+    throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+  }
+  if (!selected) {
+    const { isGuardedPreparedImageMaterial } = await import('./project_host_inputs.js');
+    assertLive();
+    if (typeof isGuardedPreparedImageMaterial !== 'function' ||
+        isGuardedPreparedImageMaterial(material) !== false) {
+      throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+    }
+  }
+  const ownerCurrent = () => {
+    assertLive();
+    selectedImageUses?.assertCurrent();
+    if (liveBinding !== null && (selectedImageUses.binding !== liveBinding || !liveBinding.canvas.isConnected)) {
+      throw new OrdinaryTextUnavailable('front', 'changed-owner-material');
+    }
+    material.assertCurrent();
+  };
+  ownerCurrent();
+  // The accepted ordinary roles retain the effective watermark mode. When
+  // no glyphs print, the modes have the same ordinary contribution.
+  const watermarkRoles = projection.roles.filter((row) =>
+    ['bottomWatermark', 'diagonalWatermark'].includes(row.input.role));
+  const mode = watermarkRoles[0]?.input.role === 'bottomWatermark' ? 'bottom'
+    : watermarkRoles[0]?.input.role === 'diagonalWatermark' ? 'diagonal' : 'none';
+  const artPlan = material.art?.plan;
+  if (!Object.isFrozen(material.art) || !Object.isFrozen(artPlan) ||
+      !Array.isArray(artPlan?.tiles) || !Object.isFrozen(artPlan.tiles) ||
+      !Array.isArray(artPlan.copies) || !Object.isFrozen(artPlan.copies) ||
+      !Array.isArray(material.art.rows) || !Object.isFrozen(material.art.rows) ||
+      (!selected && typeof material.copyOriginal !== 'function')) {
+    throw new OrdinaryTextUnavailable('art', 'checked-material-unavailable');
+  }
+  const matchingArt = artPlan.tiles.filter((item) => item.tileId === front.tileId);
+  const art = matchingArt[0];
+  const artCopies = artPlan.copies.filter((copy) => copy.tileId === front.tileId);
+  if (matchingArt.length !== 1 || !Object.isFrozen(art) || art.editGroupId !== front.editGroupId ||
+      artCopies.length !== front.copyIds.length ||
+      artCopies.some((copy, i) => copy.editGroupId !== front.editGroupId || copy.copyId !== front.copyIds[i]) ||
+      !['normal', 'overframe'].includes(art.mode) || !Object.isFrozen(art.values) ||
+      !Object.isFrozen(art.values.foreground) || !Object.isFrozen(art.values.background) ||
+      !isLayerValues(art.values.foreground) || !isLayerValues(art.values.background) || !isOpacity(art.values.frameOpacity) ||
+      [art.base, art.foreground, art.background].some((ref) => ref !== null &&
+        (!ordinaryRecord(ref) || !Object.isFrozen(ref) || typeof ref.attachmentId !== 'string' ||
+          !/^sha256:[0-9a-f]{64}$/.test(ref.attachmentId) ||
+          material.art.rows.filter((row) => row.id === ref.attachmentId).length !== 1))) {
+    throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+  }
+  if (!selected) {
+    const record = material.art.record;
+    assertOrdinaryCheckedArtRecord(record, artPlan, art);
+    // Live preparation may retain a checked value copy in the plan.
+    if (Object.hasOwn(artPlan, 'data') && artPlan.data !== record) {
+      assertOrdinaryCheckedArtRecord(artPlan.data, artPlan, art);
+    }
+  }
+  const expected = planCheckedOrdinaryFront(model, { mode, effectLogo: sourcePlan.drawPlan.logo !== null },
+    front.editionPlan, ordinaryFacePolicy, art.values.frameOpacity);
+  if (model.frameType === 'link' && art.values.frameOpacity !== 1 &&
+      (!sourcePlan.drawPlan.linkProtection ||
+        expected.front.imageEntries.some(({ assetId }) => !assetSources.isKnownSource(assetId)))) {
+    throw new OrdinaryTextUnavailable('art', 'protected-frame-unavailable');
+  }
+  if (watermarkRoles.length > 1 || JSON.stringify(expected.front) !== JSON.stringify(sourcePlan) ||
+      JSON.stringify(expected.ordinary) !== JSON.stringify(projection)) {
+    throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+  }
+  const plan = sourcePlan.drawPlan;
+  const expectedIds = [...new Set([...sourcePlan.imageEntries, ...sourcePlan.titleSharedEntries,
+    ...projection.sourceEntries].map(({ assetId }) => assetId))];
+  if (!Array.isArray(material.requirements) || !Object.isFrozen(material.requirements) ||
+      expectedIds.some((id) => {
+        const matches = material.requirements.filter(({ requirement }) => requirement.id === id);
+        if (matches.length !== 1 || !Array.isArray(matches[0].copyIds) || !Object.isFrozen(matches[0].copyIds)) return true;
+        const covered = matches[0].copyIds.filter((copyId) => front.copyIds.includes(copyId));
+        return covered.length !== front.copyIds.length || covered.some((copyId, i) => copyId !== front.copyIds[i]);
+      })) throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+  // Mixed consent covers the complete accepted click, not just the front
+  // currently being painted. Disclosure may sort the approved copy IDs; the
+  // material requirements retain the actual physical copy order.
+  const approvedIds = new Set();
+  if (mixed) {
+    const byTile = new Map();
+    const pairedCopies = new Map();
+    const seenCopies = new Set();
+    const back = assetSources.backSource(material.art.backMode);
+    for (const owner of material.fronts) {
+      if (!ordinaryRecord(owner) || !Object.isFrozen(owner) || typeof owner.tileId !== 'string' ||
+          !owner.tileId || typeof owner.editGroupId !== 'string' || !owner.editGroupId || byTile.has(owner.tileId) ||
+          !Array.isArray(owner.copyIds) || !Object.isFrozen(owner.copyIds) || !owner.copyIds.length ||
+          !ordinaryRecord(owner.front) || !Object.isFrozen(owner.front) ||
+          !Array.isArray(owner.front.imageEntries) || !Object.isFrozen(owner.front.imageEntries) ||
+          [...owner.front.imageEntries].some((entry) => !Object.isFrozen(entry) ||
+            typeof entry?.assetId !== 'string')) {
+        throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+      }
+      const paired = new Set(owner.front.imageEntries.filter(({ assetId }) =>
+        assetSources.sourceVariants(assetId) === 'paired').map(({ assetId }) => assetId));
+      if (assetSources.sourceVariants(back) === 'paired') paired.add(back);
+      byTile.set(owner.tileId, { owner, paired, copies: [] });
+    }
+    for (const copy of artPlan.copies) {
+      const tile = byTile.get(copy?.tileId);
+      if (!tile || copy.editGroupId !== tile.owner.editGroupId || typeof copy.copyId !== 'string' ||
+          !copy.copyId || seenCopies.has(copy.copyId)) {
+        throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+      }
+      seenCopies.add(copy.copyId);
+      tile.copies.push(copy.copyId);
+      for (const id of tile.paired) {
+        if (!pairedCopies.has(id)) pairedCopies.set(id, []);
+        pairedCopies.get(id).push(copy.copyId);
+      }
+    }
+    for (const { owner, copies } of byTile.values()) {
+      if (copies.length !== owner.copyIds.length || copies.some((id, i) => id !== owner.copyIds[i])) {
+        throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+      }
+    }
+    let previousApproval = -1;
+    for (const row of approved) {
+      if (!ordinaryExact(row, ['assetId', 'copyIds']) || typeof row.assetId !== 'string' ||
+          approvedIds.has(row.assetId) || !Array.isArray(row.copyIds)) {
+        throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+      }
+      const copies = pairedCopies.get(row.assetId);
+      const matches = material.requirements.filter(({ requirement }) => requirement.id === row.assetId);
+      const required = matches[0]?.copyIds;
+      const members = new Set(row.copyIds);
+      if (!copies || !copies.length || matches.length !== 1 || !Array.isArray(required) ||
+          !Object.isFrozen(required) || required.length !== copies.length ||
+          copies.some((id, i) => id !== required[i]) || row.copyIds.length !== copies.length ||
+          members.size !== copies.length || copies.some((id) => !members.has(id))) {
+        throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+      }
+      if (liveBinding !== null) {
+        const requirementIndex = material.requirements.indexOf(matches[0]);
+        if (requirementIndex <= previousApproval || !Object.isFrozen(row) || !Object.isFrozen(row.copyIds) ||
+            copies.some((id, index) => row.copyIds[index] !== id)) {
+          throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+        }
+        previousApproval = requirementIndex;
+      }
+      approvedIds.add(row.assetId);
+    }
+    // A job replacing every paired source requires the all-standard choice.
+    if (approvedIds.size >= pairedCopies.size) throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+  }
+  const selectedVariant = (id) => variantFor(id, policy === 'all-standard' || (mixed && approvedIds.has(id))
+    ? assetSources.ASSET_MODE_STANDARD : requested);
+  const selectedImageIdentity = (id, variant) => {
+    const kind = id.startsWith('frame:') ? 'frame' : 'render';
+    const matches = material.entries.filter((entry) => entry?.id === id);
+    const identity = matches[0];
+    const required = material.requirements.filter(({ requirement }) => requirement.id === id);
+    const requirement = required[0]?.requirement;
+    const rel = assetSources.sourcePath(id, variant);
+    if (!rel || matches.length !== 1 || !Object.isFrozen(identity) ||
+        !ordinaryExact(identity, ['kind', 'id', 'version', 'path', 'sha256']) ||
+        identity.kind !== kind || required.length !== 1 || requirement.kind !== kind ||
+        (requirement.version !== undefined && identity.version !== requirement.version) ||
+        identity.path !== `assets/${rel}` || typeof identity.version !== 'string' || !identity.version ||
+        typeof identity.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(identity.sha256)) {
+      throw new AssetSourceError(id, [{ variant, reason: 'invalid' }]);
+    }
+    return identity;
+  };
+  // Even an approved source drawn on a sibling front or the back must name
+  // the actual selected entry of this same material, never the assessment
+  // ledger's second variant.
+  for (const id of approvedIds) selectedImageIdentity(id, selectedVariant(id));
+  // Fade only the independently planned body. Its exact protected sources
+  // must have been sealed by the same owner and verified above.
+  const styledStats = model.cardCategory === 'monster' && model.frameStyle !== 'auto' &&
+    model.frameType !== 'link';
+  if (art.values.frameOpacity !== 1 && !plan.linkProtection && !(plan.border &&
+      (styledStats || ['spell', 'trap'].includes(model.cardCategory)))) {
+    throw new OrdinaryTextUnavailable('art', 'protected-frame-unavailable');
+  }
+  const handles = new Set();
+  const cleanups = new Set();
+  const images = new Map();
+  const originals = new Map();
+  const artUses = new Map();
+  const selectedGroups = new Map();
+  const rasters = new Map();
+  let targetWatch = null;
+  let startedLivePaint = false;
+  let stage = null;
+  let released = false;
+  let failureOwnsRelease = false;
+  let invalidated = false;
+  let sourceResults = Object.freeze([]);
+  const invalidate = () => { invalidated = true; };
+  const assertSelectedHandle = ({ identity, roles }, handle) => {
+    if (!handle || !Object.isFrozen(handle) || handle.material !== material || handle.identity !== identity ||
+        handle.attachmentId !== identity.id || !handle.image || !Array.isArray(handle.roles) ||
+        !Object.isFrozen(handle.roles) || handle.roles.length !== roles.length ||
+        roles.some((role, index) => handle.roles[index] !== role)) {
+      throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+    }
+  };
+  const assertOwnedCurrent = (activeChild = null) => {
+    if (released) throw new OrdinaryTextUnavailable('front', 'changed-owner-material');
+    ownerCurrent();
+    if ([...rasters.values()].some(({ ctx }) => ctx?.isContextLost?.()) || targetWatch?.ctx.isContextLost?.()) invalidate();
+    if (invalidated) throw new OrdinaryTextUnavailable('front', 'context-lost');
+    if (targetWatch && ((liveBinding !== null && (targetWatch.canvas !== liveBinding.canvas ||
+        targetWatch.canvas.width !== CARD_WIDTH || targetWatch.canvas.height !== CARD_HEIGHT)) ||
+        targetWatch.isCurrent(front, material, targetWatch.canvas) !== true)) {
+      throw new OrdinaryTextUnavailable('front', 'changed-owner-material');
+    }
+    for (const { role, group } of artUses.values()) {
+      if (selectedImageUses.assertRoleCurrent(role) !== group.identity) {
+        throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+      }
+    }
+    for (const group of selectedGroups.values()) {
+      if (group.handle) assertSelectedHandle(group, group.handle);
+    }
+    for (const handle of handles) {
+      if (handle !== activeChild) handle.assertCurrent();
+    }
+  };
+  const assertCurrent = () => assertOwnedCurrent();
+  const primaryOf = (error) => {
+    const seen = new Set();
+    let primary = error;
+    while (primary instanceof AggregateError && !seen.has(primary)) {
+      seen.add(primary);
+      if (Object.hasOwn(primary, 'primaryError')) return primary.primaryError;
+      if (!Array.isArray(primary.errors) || primary.errors.length !== 2 ||
+          ![
+            'Checked image preparation and cleanup failed',
+            'Checked live image preparation and cleanup failed',
+            'Checked ordinary text preparation and cleanup failed',
+            'Checked title preparation and cleanup failed',
+            'Checked front and cleanup failed',
+          ].includes(primary.message)) break;
+      primary = primary.errors[0];
+    }
+    return primary;
+  };
+  const receiveChildFailure = (error) => {
+    const retryCleanup = error?.retryCleanup;
+    const hasRetry = typeof retryCleanup === 'function';
+    const primary = liveBinding === null ? error : primaryOf(error);
+    if (!hasRetry && (primary === error || Object.hasOwn(error, 'primaryError'))) return error;
+    // An acquired child can expose its own release during a failed paint.
+    // Its release is already retained by this front.
+    if (hasRetry && (liveBinding === null || ![...handles].some((handle) => handle.release === retryCleanup))) {
+      cleanups.add(() => retryCleanup.call(error));
+    }
+    const descriptors = Object.getOwnPropertyDescriptors(error);
+    delete descriptors.retryCleanup;
+    if (primary !== error) descriptors.primaryError = { value: primary };
+    const diagnostic = Object.setPrototypeOf(new Error(), Object.getPrototypeOf(error));
+    return Object.defineProperties(diagnostic, descriptors);
+  };
+  // Own a late handle or its pending retry before the next currentness check.
+  const acquire = async (prepare) => {
+    let value;
+    try {
+      value = await prepare();
+    } catch (error) {
+      throw receiveChildFailure(error);
+    }
+    if (value === null) return null;
+    if (handles.has(value)) throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+    if (typeof value?.release === 'function') cleanups.add(() => value.release());
+    if (typeof value?.assertCurrent !== 'function' || typeof value?.release !== 'function') {
+      throw new OrdinaryTextUnavailable('front', 'checked-material-unavailable');
+    }
+    handles.add(value);
+    assertCurrent();
+    return value;
+  };
+  const makeCanvas = (width, height, options) => {
+    assertCurrent();
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const record = { ctx: null, events: new Set() };
+    rasters.set(canvas, record);
+    for (const event of ['contextlost', 'contextrestored']) {
+      canvas.addEventListener(event, invalidate);
+      record.events.add(event);
+    }
+    record.ctx = canvas.getContext('2d', options);
+    if (!record.ctx) throw new OrdinaryTextUnavailable('front', 'unmeasurable');
+    assertCurrent();
+    return canvas;
+  };
+  const removeWatches = (canvas, events) => {
+    const failures = [];
+    for (const event of events) {
+      try {
+        canvas.removeEventListener(event, invalidate);
+        events.delete(event);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Checked front canvas watch cleanup failed');
+  };
+  const retireTarget = () => {
+    if (!targetWatch) return;
+    removeWatches(targetWatch.canvas, targetWatch.events);
+    targetWatch = null;
+  };
+  const releasePending = () => {
+    released = true;
+    sourceResults = Object.freeze([]);
+    const failures = [];
+    try { retireTarget(); } catch (error) { failures.push(error); }
+    for (const [canvas, record] of rasters) {
+      try {
+        removeWatches(canvas, record.events);
+        if (liveBinding === null || canvas.width !== 0) canvas.width = 0;
+        if (liveBinding === null || canvas.height !== 0) canvas.height = 0;
+        rasters.delete(canvas);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    for (const cleanup of cleanups) {
+      try {
+        cleanup();
+        cleanups.delete(cleanup);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    handles.clear();
+    images.clear();
+    originals.clear();
+    artUses.clear();
+    selectedGroups.clear();
+    if (failures.length) throw new AggregateError(failures, 'Checked front cleanup failed');
+  };
+  const release = () => {
+    if (!failureOwnsRelease) releasePending();
+  };
+  const fail = (error) => {
+    invalidate();
+    const diagnostic = liveBinding === null ? error : receiveChildFailure(error);
+    if (liveBinding !== null) failureOwnsRelease = true;
+    try {
+      releasePending();
+    } catch (cleanup) {
+      const failure = new AggregateError([diagnostic, cleanup], 'Checked front and cleanup failed');
+      if (liveBinding === null) {
+        failure.retryCleanup = release;
+      } else {
+        // Only this exact capability can retry after ownership leaves the layer.
+        Object.defineProperty(failure, 'primaryError', { value: primaryOf(diagnostic) });
+        failure.retryCleanup = releasePending;
+      }
+      throw failure;
+    }
+    throw diagnostic;
+  };
+  try {
+    const layers = [['background', art.background], ['foreground', art.foreground]];
+    if (selected) {
+      const groupRow = material.art.record.byEdit.find(({ editGroupId }) => editGroupId === front.editGroupId);
+      if (!groupRow) throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+      // Claim every drawn use before sharing a row. An overridden base stays
+      // in its parent owner's custody and has no drawing claim.
+      for (const [kind, ref] of layers) {
+        if (ref === null) continue;
+        const role = selectedImageUses.claim({ kind, tileId: front.tileId, editGroupId: front.editGroupId });
+        const identity = selectedImageUses.assertRoleCurrent(role);
+        if (!ordinaryRecord(role) || !Object.isFrozen(role) || role.kind !== kind || role.tileId !== front.tileId ||
+            role.editGroupId !== front.editGroupId ||
+            role.inherited !== (kind === 'foreground' && groupRow.foreground === null) ||
+            !Array.isArray(role.copyIds) || !Object.isFrozen(role.copyIds) ||
+            role.copyIds.length !== front.copyIds.length || front.copyIds.some((id, index) => role.copyIds[index] !== id) ||
+            role.attachment?.id !== ref.attachmentId || identity?.id !== ref.attachmentId ||
+            !Object.isFrozen(identity) || !material.art.rows.includes(identity)) {
+          throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+        }
+        let group = selectedGroups.get(identity);
+        if (!group) {
+          group = { identity, roles: [], handle: null };
+          selectedGroups.set(identity, group);
+        }
+        group.roles.push(role);
+        artUses.set(kind, { role, group });
+      }
+      for (const { roles } of selectedGroups.values()) Object.freeze(roles);
+      assertCurrent();
+    }
+    for (const { assetId, role } of sourcePlan.imageEntries) {
+      // The retained title consumer owns its selected pattern decode.
+      if (role === 'name-pattern') continue;
+      const variant = selectedVariant(assetId);
+      const identity = selectedImageIdentity(assetId, variant);
+      const prepared = await acquire(() => assetSources.prepareCheckedImageSource(material, assetId, variant, signal));
+      if (prepared.material !== material || prepared.assetId !== assetId || prepared.variant !== variant ||
+          prepared.identity !== identity || !material.entries.includes(identity) || !prepared.image || images.has(assetId)) {
+        throw new AssetSourceError(assetId, [{ variant, reason: 'invalid' }]);
+      }
+      images.set(assetId, prepared);
+    }
+    if (selected) {
+      for (const group of selectedGroups.values()) {
+        const prepared = await acquire(() => selectedImageUses.prepareGroup(group.roles));
+        assertSelectedHandle(group, prepared);
+        group.handle = prepared;
+      }
+    } else {
+      for (const [, ref] of layers) {
+        if (ref === null || originals.has(ref.attachmentId)) continue;
+        const id = ref.attachmentId;
+        const prepared = await acquire(() => assetSources.prepareCheckedOriginalImage(material, id, signal));
+        if (prepared.material !== material || prepared.attachmentId !== id ||
+            !material.art.rows.includes(prepared.identity) || prepared.identity.id !== id || !prepared.image) {
+          throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+        }
+        originals.set(id, prepared);
+      }
+    }
+    const ordinary = await acquire(() => prepareCheckedOrdinaryText(front, material));
+    const title = await acquire(() => prepareCheckedSelectedTitle(front, material, requested));
+    if (ordinary?.front !== front || ordinary.material !== material ||
+        Boolean(title) !== Boolean(sourcePlan.titlePlan) || (title && (title.front !== front || title.material !== material))) {
+      throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+    }
+    if (front.fit !== undefined) {
+      const prior = front.fit;
+      const actual = ordinary.fits.map(({ fit }) => fit);
+      if (prior.engine !== 'browser' || prior.measured !== true || !Array.isArray(prior.boxes) ||
+          prior.boxes.length !== actual.length ||
+          actual.some((fit) => {
+            const boxes = prior.boxes.filter((box) => box.key === fit.key);
+            return boxes.length !== 1 || boxes[0].lost !== 0 || boxes[0].omitted !== 0 || fit.lost !== 0 || fit.omitted !== 0;
+          })) throw new OrdinaryTextUnavailable('ordinary', 'fit-approval-required');
+    }
+
+    stage = makeCanvas(CARD_WIDTH, CARD_HEIGHT);
+    const ctx = rasters.get(stage).ctx;
+    const artImage = (kind, ref) => {
+      if (ref === null) return null;
+      if (!selected) return originals.get(ref.attachmentId).image;
+      assertCurrent();
+      const use = artUses.get(kind);
+      if (!use?.group.handle || use.group.identity.id !== ref.attachmentId) {
+        throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+      }
+      return use.group.handle.image;
+    };
+    const identityArt = art.mode === 'normal' && art.background === null && art.values.frameOpacity === 1 &&
+      art.values.foreground.zoom === 1 && art.values.foreground.dx === 0 &&
+      art.values.foreground.dy === 0 && art.values.foreground.opacity === 1;
+    if (art.identity !== identityArt) throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
+    assertCurrent();
+    if (identityArt) {
+      renderArtworkLayer(ctx, artImage('foreground', art.foreground), model);
+    } else {
+      const dest = art.mode === 'overframe' ? OVERFRAME_RECT : artRect(model);
+      const anchor = anchorFor(model, art.mode);
+      ctx.fillStyle = '#121212';
+      ctx.fillRect(...dest);
+      if (art.background !== null) drawLayer(ctx, artImage('background', art.background), dest, art.values.background, anchor);
+      if (art.foreground !== null) drawLayer(ctx, artImage('foreground', art.foreground), dest, art.values.foreground, anchor);
+    }
+    assertCurrent();
+    const drawnImages = new Map();
+    const completeImage = (id) => {
+      if (id !== null && id !== undefined) {
+        const handle = images.get(id);
+        const variant = selectedVariant(id);
+        if (!handle || handle.variant !== variant) throw new AssetSourceError(id, [{ variant, reason: 'invalid' }]);
+        handle.assertCurrent();
+        drawnImages.set(id, checkedSourceResult(id, handle.variant));
+      }
+    };
+    const image = (id) => images.get(id)?.image;
+    ctx.save();
+    try {
+      ctx.globalAlpha = art.values.frameOpacity;
+      renderFrameLayer(ctx, image(plan.frame), plan.linkProtection?.frameClip);
+    } finally {
+      ctx.restore();
+    }
+    completeImage(plan.frame);
+    renderBorderLayer(ctx, plan.border ? image(plan.border) : null);
+    completeImage(plan.border);
+    assertCurrent();
+    renderLinkLayer(ctx, plan, new Map([...images].map(([id, handle]) => [id, handle.image])), makeCanvas);
+    completeImage(plan.donor?.assetId);
+    for (const marker of plan.markers) completeImage(marker.assetId);
+    completeImage(plan.digit?.assetId);
+    for (const ink of plan.linkProtection?.ink ?? []) completeImage(ink.assetId);
+    assertCurrent();
+    if (plan.attribute) {
+      const cfg = LAYOUT_CONFIG.attribute;
+      ctx.drawImage(image(plan.attribute.assetId), cfg.x, cfg.y, cfg.size, cfg.size);
+      completeImage(plan.attribute.assetId);
+    }
+    if (plan.stars) {
+      for (const rect of plan.stars.rects) ctx.drawImage(image(plan.stars.assetId), ...rect);
+      completeImage(plan.stars.assetId);
+    }
+    if (plan.spellTrapIcon) {
+      const icon = ordinary.headerIcon;
+      if (icon?.assetId !== plan.spellTrapIcon) throw new OrdinaryTextUnavailable('spellTrapHeader', 'unmeasurable');
+      ctx.drawImage(image(icon.assetId), icon.x, icon.y, icon.width, icon.height);
+      completeImage(icon.assetId);
+    } else if (ordinary.headerIcon) throw new OrdinaryTextUnavailable('spellTrapHeader', 'invalid-owner-material');
+    assertCurrent();
+    if (plan.logo) {
+      renderEffectBoxLogoLayer(ctx, image(plan.logo), { effectLogo: true });
+      completeImage(plan.logo);
+    }
+    if (styledStats && model.frameType !== 'legendary') {
+      ctx.fillStyle = '#111111';
+      ctx.fillRect(65, 1075, 684, 2);
+    }
+    assertCurrent();
+    if (title) {
+      // This private stage contains the checked artwork, frame and protected
+      // image passes just drawn from this exact material; the title's pattern
+      // sampler receives only that actual stage.
+      title.paintTo(stage, (actualFront, actualMaterial, canvas) => {
+        if (actualFront !== front || actualMaterial !== material || canvas !== stage) return false;
+        // The title calls this predicate from its own currentness check.
+        // Verify the private stage and all other handles here; the title
+        // independently checks its own face and material on this call.
+        assertOwnedCurrent(title);
+        return true;
+      });
+      assertCurrent();
+    }
+    ordinary.paintTo(stage);
+    assertCurrent();
+
+    const actualSources = new Map(drawnImages);
+    for (const result of [...(title?.sourceResults ?? []), ...ordinary.sourceResults]) {
+      if (!Object.isFrozen(result) || result.drawn !== VARIANT_SHARED || !Object.isFrozen(result.failures) ||
+          result.failures.length !== 0 || (actualSources.has(result.assetId) &&
+            actualSources.get(result.assetId).drawn !== result.drawn)) {
+        throw new OrdinaryTextUnavailable('front', 'invalid-source-result');
+      }
+      actualSources.set(result.assetId, result);
+    }
+    if (actualSources.size !== expectedIds.length ||
+        expectedIds.some((id) => actualSources.get(id)?.drawn !== selectedVariant(id))) {
+      throw new OrdinaryTextUnavailable('front', 'incomplete-source-result');
+    }
+    const completedResults = Object.freeze(expectedIds.map((id) => actualSources.get(id)));
+    assertCurrent();
+
+    return Object.freeze({
+      front, material, fits: ordinary.fits, assertCurrent, release,
+      ...(liveBinding === null ? {} : { selectedResult: liveBinding.selectedResult, attempt: liveBinding.attempt, signal }),
+      get sourceResults() {
+        if (selected) assertCurrent();
+        return sourceResults;
+      },
+      paintTo(canvas, isTargetCurrent) {
+        if (liveBinding !== null) {
+          if (startedLivePaint) throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+          startedLivePaint = true;
+        }
+        sourceResults = Object.freeze([]);
+        try {
+          assertCurrent();
+          if (!canvas || canvas === stage || (liveBinding !== null && canvas !== liveBinding.canvas) ||
+              canvas.width !== CARD_WIDTH || canvas.height !== CARD_HEIGHT ||
+              typeof isTargetCurrent !== 'function' || isTargetCurrent(front, material, canvas) !== true) {
+            throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
+          }
+          const targetCtx = canvas.getContext('2d');
+          if (!targetCtx) throw new OrdinaryTextUnavailable('front', 'unmeasurable');
+          targetWatch = { canvas, ctx: targetCtx, isCurrent: isTargetCurrent, events: new Set() };
+          for (const event of ['contextlost', 'contextrestored']) {
+            canvas.addEventListener(event, invalidate);
+            targetWatch.events.add(event);
+          }
+          assertCurrent();
+          targetCtx.save();
+          try {
+            targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+            targetCtx.globalAlpha = 1;
+            targetCtx.globalCompositeOperation = 'copy';
+            targetCtx.shadowColor = 'transparent';
+            targetCtx.filter = 'none';
+            targetCtx.drawImage(stage, 0, 0);
+            assertCurrent();
+          } finally {
+            targetCtx.restore();
+          }
+          assertCurrent();
+          // The live layer's temporary watch overlaps the independent App watch
+          // through receipt acceptance and retires with the layer.
+          if (liveBinding === null) retireTarget();
+          if (selected) {
+            if (targetCtx.isContextLost?.() || isTargetCurrent(front, material, canvas) !== true) {
+              throw new OrdinaryTextUnavailable('front', 'changed-owner-material');
+            }
+            assertCurrent();
+          }
+          sourceResults = completedResults;
+        } catch (error) {
+          fail(error);
+        }
+      },
+    });
+  } catch (error) {
+    fail(error);
+  }
 }

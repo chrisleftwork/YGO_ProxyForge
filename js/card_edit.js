@@ -1,54 +1,60 @@
 /**
- * Card edit dialog (✎ on each card) with a live preview: text, ATK/DEF, Attribute, Level/Rank,
- * Pendulum Scales, Link Arrows and Link Rating, the Spell/Trap icon, and the card's own choice of
- * the edition, set code, passcode and watermark text the sidebar sets for every card.
+ * Card edit dialog (✎ on each card) with a live preview: text, the card's composition (frame style,
+ * border, Attribute, Level/Rank, Pendulum Scales, Link markers and Rating, the Spell/Trap icon,
+ * ATK/DEF: see js/composition_controls.js) and the card's own choice of the edition, set code,
+ * passcode and watermark text the sidebar sets for every card.
  *
- * Edits are stored per card ID as only the model fields that differ from the generated model.
- * They apply to every copy of the card: the preview grid, the browser PDF and the server PDF
- * all render item.model. Fields that were not edited still follow errata and language changes.
- * Each field has its own Reset, which puts that field back in the form (Save applies it);
- * "Reset all edits" removes every edit on the card at once. The artwork has its own reset
- * (↺ on the card) and is never changed here.
+ * Edits are kept per edit group (C01 editGroupId, see editKeyOf) as one record: the text fields that
+ * differ from the generated model, and `composition`, the sparse C05 overrides (explicit choices,
+ * dormant ones included: see js/model.js). They apply to every copy in the group: the preview grid,
+ * the browser PDF and the server PDF all render item.model. Fields that were not edited still follow
+ * errata and language changes. Each field has its own Reset, which puts that field back in the
+ * draft (Save applies it); "Reset all edits" removes the text and composition edits on the group.
+ * A checked artwork opening keeps its own draft and submits it with Save in the same revision.
+ *
+ * The dialog edits a draft: Cancel, ×, Escape or a click outside discard it, Save commits it as one
+ * revision. A split copy (✂, P02) opens with a transaction: its Save commits the split and its edits
+ * together, its dismissal discards both, and Reset all only resets the draft (F6).
  *
  * Custom cards (js/custom_card.js) open in the card creator's mode: a card type picker under the
  * preview switches the frame, the fields and the type line slots' words, and edits are stored
- * against that type's defaults.
- * Beside the picker, the card's artwork can be uploaded or reset; Save makes it the card's own.
+ * against that type's defaults. Beside the picker, the card's artwork can be uploaded or reset; Save
+ * makes it the card's own.
  */
 
-import { t, translateAttribute, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
-import { renderCard, measureCardText, fitApprovalLayout, fitApprovals } from './renderer.js';
+import { t, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
+import { renderEditorCard, fitApprovalLayout, fitApprovals } from './renderer.js';
+import { normalizeEditionChoice, resolveEdition } from './typography.js';
 import {
-  LINK_ARROW_ORDER,
-  ASSET_MODE_LOSSLESS,
-  LosslessAssetError,
-  getAttributeAssetUrl,
-  getIconAssetUrl,
+  ASSET_MODE_STANDARD,
+  AssetSourceError,
+  resolveSource,
+  sourceUrl,
+  variantFor,
+  sourceGeneration,
+  retryAssetSources,
   releaseObjectUrl,
 } from './assets.js';
 import { CUSTOM_CARD_TYPES, isCustomCard, mapCustomCardToRenderModel } from './custom_card.js';
-
-const MONSTER_ATTRIBUTES = ['DARK', 'LIGHT', 'EARTH', 'WATER', 'FIRE', 'WIND', 'DIVINE'];
-
-// Icons that can sit in the "[ Spell Card ]" / "[ Trap Card ]" brackets ('' = Normal, no icon)
-const SPELL_TRAP_ICONS = {
-  spell: ['', 'quick-play', 'continuous', 'equip', 'field', 'ritual'],
-  trap: ['', 'continuous', 'counter'],
-};
-const ICON_LABEL_KEYS = {
-  '': 'editIconNormal',
-  'quick-play': 'editIconQuickPlay',
-  continuous: 'editIconContinuous',
-  equip: 'editIconEquip',
-  field: 'editIconField',
-  ritual: 'editIconRitual',
-  counter: 'editIconCounter',
-};
-
-const MAX_LEVEL = 12;
-const MAX_RANK = 13;
-const MAX_SCALE = 13;
-const MAX_LINK_RATING = LINK_ARROW_ORDER.length;
+import {
+  COMPOSITION_FIELDS,
+  COMPOSITION_TYPE_KEYS,
+  LINK_MARKER_ORDER,
+  LINK_UNIT_KEYS,
+  CompositionError,
+  applyComposition,
+  artRect,
+  compositionBase,
+  compositionFieldApplies,
+  compositionSources,
+  validateCompositionModel,
+  validateCompositionRow,
+  validateCompositionValue,
+  validateLinkUnit,
+} from './model.js';
+import { createCompositionDraft, mountCompositionControls } from './composition_controls.js';
+import { createArtEditor } from './art_editor.js';
+import { ArtStateError } from './art_placement.js';
 
 // The type line slots after the Type, in print order. A slot without a label key is named by
 // its own words. "Dark Synchro" has no translation, so it stays in English. In the card creator a
@@ -72,32 +78,61 @@ const TYPE_SLOTS = [
   { words: ['Effect', 'Normal'], prints: (word, b) => (word === 'Normal') === printsNormal(b) },
 ];
 
-// Link Arrow picker cells, row by row around the artwork (null = the centre cell)
-const ARROW_GRID = ['TL', 'T', 'TR', 'L', null, 'R', 'BL', 'B', 'BR'];
-
 const isMonster = (b) => b.cardCategory === 'monster';
-const isLink = (b) => b.frameType === 'link';
 const isPendulum = (b) => Boolean(b.isPendulum);
 const printsNormal = (b) => b.isNormalMonster || b.frameType === 'token';
-const isSpellTrap = (b) => b.cardCategory === 'spell' || b.cardCategory === 'trap';
-const maxLevel = (b) => (b.levelStyle === 'rank' ? MAX_RANK : MAX_LEVEL);
 
-// { overrides: Map<cardId, object>, getLang(), getWatermark(), getCardText(), getMagicWording(),
-//   getShowNormal(), getAssetMode(), onLosslessError(err, assetMode), onChange(cardId) }
+// The dialog's composition fields (data-edit-field ids), each shown, checked and reset by the
+// composition controls (js/composition_controls.js); the Link markers and Rating are one unit
+const COMPOSITION_FIELD_IDS = [
+  'frameStyle',
+  'border',
+  'attribute',
+  'level',
+  'levelSide',
+  'pendScale',
+  'linkArrows',
+  'linkRating',
+  'spellTrapIcon',
+  'atk',
+  'def',
+];
+
+// { overrides: Map<editGroupId, object>, getLang(), getWatermark(), getCardText(), getMagicWording(),
+//   getShowNormal(), getAssetMode(), onLosslessError(err, assetMode), keepFitApprovals(...),
+//   onChange(editGroupId), getEditScope?(item) }
 let host = null;
 const dom = {};
 let editingItem = null;
+let editingDeckInstance = null;
 // Counts the openings of the dialog: what an earlier one asked for is left behind, even when the
 // same card is opened again (see stillOpen)
 let openings = 0;
-let formArrows = new Set();
+let openRequests = 0;
+// The split copy's transaction (P02, C01 split) while the dialog edits one, else null:
+// { pending, overrides: Map, commit(edits) -> Promise<boolean>, discard() }
+let transaction = null;
+// The composition draft and its controls while the dialog is open: { draft, ui, lang }
+let composition = null;
+// C06 raw own-key choices for this opening only. Save merges them back into the
+// group's single combined edit record; closing the dialog discards the draft.
+const CHECKED_MANUAL_KEYS = Object.freeze(['name', 'typeLine', 'desc', 'pendDesc']);
+let manualDraft = null;
+// Counts the changes to the draft, so a preview, error or fit of an older draft never shows
+let draftRevision = 0;
+// A Save under way: a second Save (a double press) adds nothing
+let saving = false;
+// One persistent P07 view, with a separately qualified source for each dialog opening.
+let artEditor = null;
+let artOpening = null;
+let artCleanupFailure = null;
 // Card creator mode, for a custom card (null otherwise): { onCreate (what Save hands a card that
 // is not in the deck yet to), type, bases (the default model of every type), lastShown (field
 // id -> the type that last showed it), savedTypeLine and userTypeLine (the type line as saved
 // and as the user last left it, each { line, type } with the type it was made on), values (every
-// field's value, hidden ones included), untouched (what the fields would hold had the user not
-// touched them since the dialog opened: their Reset values), art (the artwork Save gives the
-// card: its custom art, a photo picked here, or null for the blank one or the artwork its card
+// text field's value, hidden ones included), untouched (what the text fields would hold had the
+// user not touched them since the dialog opened: their Reset values), art (the artwork Save gives
+// the card: its custom art, a photo picked here, or null for the blank one or the artwork its card
 // data holds), artIndex (which of the card data's artworks Save gives the card) }
 let custom = null;
 // The generated model a deck card's form was last filled from (see rebaseForm); null in the card
@@ -111,46 +146,17 @@ const fitChoices = {};
 let lastFit = {};
 
 /**
- * Value of a model field as the dialog sees it. Models made before the Pendulum Scale could
- * differ per side only have `pendScale`.
+ * Value of a model field as the dialog sees it.
  */
 function modelValue(model, key) {
-  if (key === 'pendScaleLeft' || key === 'pendScaleRight') return model[key] ?? model.pendScale ?? null;
   return model[key] ?? null;
-}
-
-function arrowKey(arrows) {
-  const lit = new Set(arrows || []);
-  return LINK_ARROW_ORDER.filter((c) => lit.has(c)).join('-');
 }
 
 // Text boxes turn the API's "\r\n" line breaks into "\n", so those alone are not an edit
 const asText = (v) => String(v ?? '').replace(/\r\n?/g, '\n');
 
 function sameValue(a, b) {
-  if (Array.isArray(a) || Array.isArray(b)) return arrowKey(a) === arrowKey(b);
   return asText(a) === asText(b);
-}
-
-/**
- * Whole number from a number box, clamped to [min, max]. An empty box keeps `fallback`.
- */
-function readInt(input, min, max, fallback) {
-  const raw = input.value.trim();
-  if (raw === '') return fallback;
-  const n = Math.round(Number(raw));
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, n));
-}
-
-function pickerValue(container) {
-  return container.querySelector('input:checked')?.value ?? '';
-}
-
-function setPickerValue(container, value) {
-  for (const input of container.querySelectorAll('input')) {
-    input.checked = input.value === value;
-  }
 }
 
 /**
@@ -197,8 +203,9 @@ function fitField(box, applies) {
 }
 
 /**
- * Every editable field: which cards print it (from the generated model), the model keys it
- * sets, and how it reads from / writes to the form.
+ * Every text field: which cards print it (from the generated model), the model keys it sets, and
+ * how it reads from / writes to the form. The composition fields are the draft's (see
+ * js/composition_controls.js).
  */
 const FIELDS = [
   {
@@ -222,79 +229,6 @@ const FIELDS = [
     },
   },
   {
-    id: 'attribute',
-    keys: ['attribute'],
-    applies: isMonster,
-    read: (b) => ({ attribute: pickerValue(dom.attributePicker) || modelValue(b, 'attribute') }),
-    write: (v) => setPickerValue(dom.attributePicker, v.attribute ?? ''),
-  },
-  {
-    id: 'level',
-    keys: ['level'],
-    applies: (b) => isMonster(b) && !isLink(b),
-    read: (b) => ({ level: readInt(dom.level, 0, maxLevel(b), modelValue(b, 'level')) }),
-    write: (v) => {
-      dom.level.value = v.level ?? '';
-    },
-  },
-  {
-    // Dark Synchro Level stars can run from either side
-    id: 'levelSide',
-    keys: ['levelSide'],
-    applies: (b) => b.frameType === 'dark-synchro',
-    read: (b) => ({ levelSide: pickerValue(dom.levelSidePicker) || modelValue(b, 'levelSide') }),
-    write: (v) => setPickerValue(dom.levelSidePicker, v.levelSide ?? ''),
-  },
-  {
-    // Left and right share one box unless "different scales" is ticked
-    id: 'pendScale',
-    keys: ['pendScaleLeft', 'pendScaleRight'],
-    applies: isPendulum,
-    read: (b) => {
-      if (dom.scaleSplit.checked) {
-        return {
-          pendScaleLeft: readInt(dom.scaleLeft, 0, MAX_SCALE, modelValue(b, 'pendScaleLeft')),
-          pendScaleRight: readInt(dom.scaleRight, 0, MAX_SCALE, modelValue(b, 'pendScaleRight')),
-        };
-      }
-      const both = readInt(dom.scaleBoth, 0, MAX_SCALE, modelValue(b, 'pendScaleLeft'));
-      return { pendScaleLeft: both, pendScaleRight: both };
-    },
-    write: (v) => {
-      dom.scaleSplit.checked = !sameValue(v.pendScaleLeft, v.pendScaleRight);
-      dom.scaleBoth.value = v.pendScaleLeft ?? '';
-      dom.scaleLeft.value = v.pendScaleLeft ?? '';
-      dom.scaleRight.value = v.pendScaleRight ?? '';
-      syncScaleSplit();
-    },
-  },
-  {
-    id: 'linkArrows',
-    keys: ['linkArrows'],
-    applies: isLink,
-    read: () => ({ linkArrows: LINK_ARROW_ORDER.filter((c) => formArrows.has(c)) }),
-    write: (v) => {
-      formArrows = new Set(v.linkArrows || []);
-      syncArrowButtons();
-    },
-  },
-  {
-    id: 'linkRating',
-    keys: ['linkRating'],
-    applies: isLink,
-    read: (b) => ({ linkRating: readInt(dom.linkRating, 1, MAX_LINK_RATING, modelValue(b, 'linkRating')) }),
-    write: (v) => {
-      dom.linkRating.value = v.linkRating ?? '';
-    },
-  },
-  {
-    id: 'spellTrapIcon',
-    keys: ['spellTrapIcon'],
-    applies: isSpellTrap,
-    read: () => ({ spellTrapIcon: pickerValue(dom.iconPicker) || null }),
-    write: (v) => setPickerValue(dom.iconPicker, v.spellTrapIcon || ''),
-  },
-  {
     id: 'pendDesc',
     keys: ['pendDesc'],
     applies: isPendulum,
@@ -314,24 +248,6 @@ const FIELDS = [
   },
   fitField('pendDesc', isPendulum),
   fitField('desc', () => true),
-  {
-    id: 'atk',
-    keys: ['atk'],
-    applies: (b) => b.atk !== null && b.atk !== undefined,
-    read: () => ({ atk: dom.atk.value.trim() }),
-    write: (v) => {
-      dom.atk.value = v.atk ?? '';
-    },
-  },
-  {
-    id: 'def',
-    keys: ['def'],
-    applies: (b) => b.def !== null && b.def !== undefined,
-    read: () => ({ def: dom.def.value.trim() }),
-    write: (v) => {
-      dom.def.value = v.def ?? '';
-    },
-  },
   cardTextField('edition', () => true),
   cardTextField('setCode', () => true),
   // Skill cards print no passcode
@@ -340,14 +256,144 @@ const FIELDS = [
 ];
 
 /**
- * Applies stored edits to a freshly generated model (the localized Attribute label follows an
- * edited Attribute).
+ * Applies a group's stored edits to a freshly generated model: its text edits, then its C05
+ * composition as the active projection only (a dormant choice never reaches the picture, the fit
+ * or the asset requests; see applyComposition in js/model.js). The localized Attribute label
+ * follows an edited Attribute. Mutates and returns model.
+ * @param {object} model the generated CardRenderModel
+ * @param {object | undefined} edits the group's record: text keys and `composition`
+ * @param {string} lang
+ * @param {{ magicWording?: boolean }} [opts]
  */
-export function applyCardEdits(model, edits, lang) {
-  if (!edits) return model;
-  Object.assign(model, edits);
-  if (edits.attribute) model.attributeLabel = translateAttribute(edits.attribute, lang);
-  return model;
+export function applyCardEdits(model, edits, lang, { magicWording = false } = {}) {
+  const base = compositionBase(model);
+  const compositionEdits = storedComposition(model, edits);
+  for (const [key, value] of Object.entries(edits ?? {})) {
+    // Composition keys only ever come from `composition`, through the projection
+    if (key === 'composition' || COMPOSITION_FIELDS.includes(key)) continue;
+    model[key] = value;
+  }
+  return applyComposition(model, base, compositionEdits, { lang, magicWording });
+}
+
+/** Normalize pre-C05 flat runtime edit records before projecting or opening an editor. */
+function storedComposition(model, edits) {
+  if (edits?.composition) return edits.composition;
+  const keys = COMPOSITION_FIELDS.filter((key) => Object.hasOwn(edits ?? {}, key));
+  if (!keys.length) return {};
+  const values = compositionBase({ ...model, ...edits });
+  const out = Object.fromEntries(keys.filter((key) => !LINK_UNIT_KEYS.includes(key)).map((key) => [key, values[key]]));
+  if (keys.some((key) => LINK_UNIT_KEYS.includes(key)) && values.frameType === 'link') {
+    for (const key of LINK_UNIT_KEYS) out[key] = values[key];
+  }
+  return out;
+}
+
+/**
+ * Capture C05 from the caller's accepted, pre-edit mapper result and the same
+ * group's committed combined edit record. Pass undefined explicitly for a
+ * checked absent edit-map entry. The caller owns publication and generation
+ * currency. The returned row and marker arrays belong to the caller.
+ */
+export function captureCompositionRow(editGroupId, generatedModel, committedEdits) {
+  if (typeof editGroupId !== 'string' || editGroupId === '') throw new CompositionError('editGroupId', 'type');
+  if (!isCheckedEditRecord(generatedModel)) throw new CompositionError('model', 'type');
+  if (arguments.length < 3 || (committedEdits !== undefined && !isCheckedEditRecord(committedEdits))) {
+    throw new CompositionError('overrides', 'type');
+  }
+  const edits = committedEdits ?? {};
+  for (const key of COMPOSITION_TYPE_KEYS) {
+    if (Object.hasOwn(edits, key)) throw new CompositionError(key, 'unknown-key');
+  }
+  const nested = Object.hasOwn(edits, 'composition');
+  if (nested && !isCheckedEditRecord(edits.composition)) throw new CompositionError('overrides', 'type');
+
+  // The real mappers provide these fields, including explicit nulls for
+  // absent values. Legacy Pendulum models have one shared scale.
+  for (const key of [...COMPOSITION_TYPE_KEYS, 'attribute', 'level', 'atk', 'def',
+    'spellTrapIcon', 'linkArrows', 'linkRating']) {
+    if (!Object.hasOwn(generatedModel, key) || generatedModel[key] === undefined ||
+        (COMPOSITION_TYPE_KEYS.includes(key) && generatedModel[key] === null)) {
+      throw new CompositionError(key, 'unavailable');
+    }
+  }
+  for (const key of ['pendScaleLeft', 'pendScaleRight']) {
+    if (!Object.hasOwn(generatedModel, key) && !Object.hasOwn(generatedModel, 'pendScale')) {
+      throw new CompositionError(key, 'unavailable');
+    }
+  }
+  if (generatedModel.frameType === 'dark-synchro' &&
+      (!Object.hasOwn(generatedModel, 'levelSide') || generatedModel.levelSide == null)) {
+    throw new CompositionError('levelSide', 'unavailable');
+  }
+  if (!Array.isArray(generatedModel.linkArrows)) throw new CompositionError('linkArrows', 'type');
+  if (Object.hasOwn(generatedModel, 'hiddenLinkArrows') &&
+      (!Array.isArray(generatedModel.hiddenLinkArrows) || generatedModel.hiddenLinkArrows.length)) {
+    throw new CompositionError('hiddenLinkArrows', 'range');
+  }
+  for (const [key, original] of [['frameStyle', 'auto'], ['border', 'normal']]) {
+    if (Object.hasOwn(generatedModel, key) && generatedModel[key] !== original) {
+      throw new CompositionError(key, 'range');
+    }
+  }
+
+  // Validate legacy value representations before the existing projection can
+  // turn bad values into defaults. These copies are for validation only.
+  const generated = { ...generatedModel };
+  const legacy = nested ? {} : Object.fromEntries(COMPOSITION_FIELDS
+    .filter((key) => Object.hasOwn(edits, key)).map((key) => [key, edits[key]]));
+  for (const input of [generated, legacy]) {
+    for (const key of ['level', 'pendScale', 'pendScaleLeft', 'pendScaleRight', 'linkRating']) {
+      if (!Object.hasOwn(input, key)) continue;
+      if (input[key] === undefined) throw new CompositionError(key, 'type');
+      if (typeof input[key] === 'string') input[key] = input[key] === '' ? null : Number(input[key].trim());
+    }
+    if (typeof input.attribute === 'string') input.attribute = input.attribute === '' ? null : input.attribute.toUpperCase();
+    if (input.spellTrapIcon === '') input.spellTrapIcon = null;
+    for (const key of ['atk', 'def']) {
+      if (typeof input[key] === 'number' && Number.isFinite(input[key])) input[key] = String(input[key]);
+    }
+    for (const key of ['linkArrows', 'hiddenLinkArrows']) {
+      // API marker order need not be canonical. Sorting retains bad codes and
+      // repeats so the existing validators can still reject them.
+      if (Array.isArray(input[key])) {
+        input[key] = [...input[key]].sort((a, b) => LINK_MARKER_ORDER.indexOf(a) - LINK_MARKER_ORDER.indexOf(b));
+      }
+    }
+  }
+  if (generated.frameType === 'link' && generated.linkRating === null) {
+    throw new CompositionError('linkRating', 'type');
+  }
+  validateCompositionModel(generated);
+  for (const [key, value] of Object.entries(legacy)) {
+    const problem = validateCompositionValue(key, value);
+    if (problem) throw new CompositionError(problem.field, problem.reason);
+  }
+  // The old flat format did not store hidden markers. Do not let the legacy
+  // projection discard an explicit hidden choice.
+  if (Object.hasOwn(legacy, 'hiddenLinkArrows') && legacy.hiddenLinkArrows.length) {
+    throw new CompositionError('hiddenLinkArrows', 'range');
+  }
+  // An arrows-only flat edit may use the existing legacy rating completion.
+  // An explicit rating must be valid with the actual lit list before projection.
+  if (Object.hasOwn(legacy, 'linkRating')) {
+    const [problem] = validateLinkUnit({
+      linkArrows: Object.hasOwn(legacy, 'linkArrows') ? legacy.linkArrows : generated.linkArrows,
+      hiddenLinkArrows: [],
+      linkRating: legacy.linkRating,
+    });
+    if (problem) throw new CompositionError(problem.field, problem.reason);
+  }
+
+  const row = {
+    editGroupId,
+    base: compositionBase(generatedModel),
+    overrides: Object.fromEntries(Object.entries(storedComposition(generatedModel, edits))
+      .map(([key, value]) => [key, Array.isArray(value) ? [...value] : value])),
+  };
+  const [problem] = validateCompositionRow(row);
+  if (problem) throw new CompositionError(problem.field, problem.reason);
+  return row;
 }
 
 // Model keys of the texts beside the card text box that are chosen rather than typed. The choice
@@ -385,19 +431,22 @@ function dialogBase() {
   return custom ? custom.bases[custom.type] : baseOf(editingItem);
 }
 
-// What each field's Reset puts back
+// What each text field's Reset puts back
 function untouchedValues() {
   return custom ? custom.untouched : dialogBase();
 }
 
 /**
- * The key a tile's edits are kept under. A card loaded by passcode keeps the passcode it was
- * loaded by, even when the API answers it as part of another card, so cards loaded by different
- * passcodes have their own edits. Tiles linked by ⧉ share their source's key; any other card uses
- * its card ID.
+ * The key a tile's edits are kept under: its C01 edit group (copies that share edits share it; a
+ * split copy has its own). A card from before edit groups falls back to its card ID.
  */
 export function editKeyOf(item) {
   return item.editKey ?? String(item.cardJson.id);
+}
+
+// Where the open dialog's group keeps its edits: a split's staged map until Save, else the deck's
+function editStore() {
+  return transaction?.overrides ?? host.overrides;
 }
 
 function fieldValues(model, field) {
@@ -419,33 +468,64 @@ function writeForm(base, values) {
 }
 
 /**
- * The model fields whose form value differs from the generated model.
+ * Active text choices for the preview and form rebase. C06 uses explicit
+ * presence; the other fields keep their existing value comparison. Creating
+ * a custom copy also starts from the source content explicitly supplied by
+ * the copy action, even for fields the source group had never edited.
  */
 function collectEdits(base, values) {
   const edits = {};
   for (const field of FIELDS) {
     if (!field.applies(base)) continue;
     for (const key of field.keys) {
+      if (CHECKED_MANUAL_KEYS.includes(key)) {
+        if (Object.hasOwn(manualDraft, key)) edits[key] = manualDraft[key];
+        else if (custom?.context === 'copy' && !sameValue(values[key], modelValue(base, key))) {
+          edits[key] = values[key];
+        }
+        continue;
+      }
       if (!sameValue(values[key], modelValue(base, key))) edits[key] = values[key];
     }
   }
   return edits;
 }
 
+/**
+ * The record Save stores for the group: the text edits and, when the draft holds any choice, its
+ * C05 overrides (valid values, dormant ones included).
+ */
+function editRecord(base) {
+  // The rendered fields omit dormant ones; the committed C06 record must not.
+  const record = { ...collectEdits(base, readForm(base)), ...manualDraft };
+  const overrides = composition.draft.commit();
+  if (Object.keys(overrides).length > 0) record.composition = overrides;
+  return record;
+}
+
 // The fields whose controls showFieldsFor builds again
-const REBUILT_FIELDS = new Set(['typeLine', 'attribute', 'spellTrapIcon']);
+const REBUILT_FIELDS = new Set(['typeLine']);
 
 /**
  * A deck card's tile can be drawn again while its dialog is open, from a new generated model (the
  * Token stats arrive, the language changes). The form then takes the new model's values in every
- * field it had left as generated, and keeps the rest: what was changed here and the card's own
- * edits, explicit zeroes included. A field the new model prints and the old one did not shows what
- * the tile shows. Save then stores only those edits, and the preview shows what Save will print. A
- * custom card's defaults do not change while its dialog is open.
+ * text field it had left as generated, and keeps the rest: what was changed here and the card's own
+ * edits. The composition draft keeps its explicit choices and follows the new generated values
+ * elsewhere (rebase). Save then stores only those edits, and the preview shows what Save will
+ * print. A custom card's defaults do not change while its dialog is open.
  */
 function rebaseForm() {
   const item = editingItem;
-  if (!item || custom || !formBase) return;
+  if (!item) return;
+  const lang = host.getLang();
+  if (composition && composition.lang !== lang) {
+    composition.lang = lang;
+    composition.ui.setLanguage(lang);
+    showHeading(lang);
+    showScope(item, lang);
+    if (artOpening?.ready) artEditor.retranslate();
+  }
+  if (custom || !formBase) return;
   const base = baseOf(item);
   if (base === formBase) return;
   // The tile drawn again from the same model (other card images, say): nothing to take, so the
@@ -454,18 +534,18 @@ function rebaseForm() {
     formBase = base;
     return;
   }
-  const lang = host.getLang();
   const edits = collectEdits(formBase, readForm(formBase));
-  const shown = applyCardEdits({ ...base }, edits, lang);
+  const shown = { ...base, ...edits };
+  const manualShown = { ...base, ...manualDraft };
   const tile = item.model || base;
-  // Rebuilds the pickers and the type slots, which drops what they hold, so those are written
-  // again. So is every other field, unless it holds an edit that already reads as it should: typed
-  // text stays as typed.
+  // Rebuilds the type slots, which drops what they hold, so the type line is written again. So is
+  // every other field, unless it holds an edit that already reads as it should: typed text stays
+  // as typed.
   showFieldsFor(base, lang);
   for (const field of FIELDS) {
     if (!field.applies(base)) continue;
     const was = field.applies(formBase);
-    const values = fieldValues(was ? shown : tile, field);
+    const values = fieldValues(CHECKED_MANUAL_KEYS.includes(field.id) ? manualShown : (was ? shown : tile), field);
     const read = field.read(base);
     const kept =
       was &&
@@ -474,6 +554,8 @@ function rebaseForm() {
       field.keys.every((k) => sameValue(read[k], values[k]));
     if (!kept) field.write(values);
   }
+  composition.draft.rebase(compositionBase(base));
+  composition.ui.render();
   formBase = base;
 }
 
@@ -489,73 +571,9 @@ function fieldEl(id) {
   return dom.form.querySelector(`[data-edit-field="${id}"]`);
 }
 
-function syncScaleSplit() {
-  const split = dom.scaleSplit.checked;
-  dom.scaleBothRow.hidden = split;
-  dom.scaleSidesRow.hidden = !split;
-  syncHiddenNumbers();
-}
-
-// A number box the card does not show is left out of the form's checks, so a number it kept from
-// another card type (Rank 13 after Xyz, then Spell or Link) cannot block Save. It keeps its value
-// for a switch back, and its checks return when it shows again
-function syncHiddenNumbers() {
-  for (const input of dom.form.querySelectorAll('input[type="number"]')) {
-    input.disabled = Boolean(input.closest('[hidden]'));
-  }
-}
-
 // A text box for Custom text shows only while Custom text is chosen
 function syncCardTextCustom(key) {
   dom[`${key}Custom`].hidden = dom[`${key}Choice`].value !== 'custom';
-}
-
-function syncArrowButtons() {
-  for (const btn of dom.arrowGrid.querySelectorAll('[data-arrow]')) {
-    const on = formArrows.has(btn.dataset.arrow);
-    btn.classList.toggle('is-on', on);
-    btn.setAttribute('aria-pressed', String(on));
-  }
-}
-
-function toggleArrow(code) {
-  if (formArrows.has(code)) {
-    // No Link frame has zero arrows, so the last one stays on
-    if (formArrows.size === 1) {
-      dom.arrowHint.textContent = t(host.getLang(), 'editLinkLastArrow');
-      dom.arrowHint.classList.add('is-warning');
-      return;
-    }
-    formArrows.delete(code);
-  } else {
-    formArrows.add(code);
-  }
-  dom.arrowHint.textContent = t(host.getLang(), 'editLinkArrowsHint');
-  dom.arrowHint.classList.remove('is-warning');
-  // The Link Rating follows the number of arrows (it can still be changed on its own after)
-  dom.linkRating.value = String(formArrows.size);
-  syncArrowButtons();
-  refreshEditState();
-}
-
-function buildArrowGrid() {
-  dom.arrowGrid.replaceChildren(
-    ...ARROW_GRID.map((code) => {
-      if (!code) {
-        const centre = document.createElement('span');
-        centre.className = 'link-arrow-centre';
-        centre.setAttribute('aria-hidden', 'true');
-        return centre;
-      }
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `link-arrow link-arrow-${code}`;
-      btn.dataset.arrow = code;
-      btn.setAttribute('aria-pressed', 'false');
-      btn.addEventListener('click', () => toggleArrow(code));
-      return btn;
-    })
-  );
 }
 
 // Each slot's words in the language: all of them, or in the card creator those its card type prints
@@ -673,7 +691,10 @@ export function buildPicker(container, name, options) {
       if (img) {
         const icon = document.createElement('img');
         icon.loading = 'lazy';
-        icon.src = img;
+        // Composition assets are loaded once through C04, including source validation and Retry.
+        // The independent artwork pickers keep their normal native image URLs.
+        if (Object.hasOwn(PICKER_SOURCE_FAMILY, container.id)) icon.dataset.sourceUrl = img;
+        else icon.src = img;
         icon.alt = '';
         chip.append(icon);
       } else {
@@ -692,67 +713,160 @@ export function buildPicker(container, name, options) {
   );
 }
 
-function buildPickersFor(base, lang) {
-  const mode = host.getAssetMode?.();
-  if (isMonster(base)) {
-    buildTypeSlots(base, lang);
-    const attrs = [...MONSTER_ATTRIBUTES];
-    const current = modelValue(base, 'attribute');
-    if (current && !attrs.includes(current)) attrs.push(current);
-    buildPicker(
-      dom.attributePicker,
-      'card-edit-attribute',
-      attrs.map((attr) => ({ value: attr, label: translateAttribute(attr, lang), img: getAttributeAssetUrl(attr, mode) }))
-    );
-    watchPickerImages(dom.attributePicker, mode);
-  }
-  if (isSpellTrap(base)) {
-    const icons = [...SPELL_TRAP_ICONS[base.cardCategory]];
-    const current = base.spellTrapIcon || '';
-    if (!icons.includes(current)) icons.push(current);
-    buildPicker(
-      dom.iconPicker,
-      'card-edit-icon',
-      icons.map((icon) => ({
-        value: icon,
-        label: t(lang, ICON_LABEL_KEYS[icon] || icon),
-        img: icon ? getIconAssetUrl(icon, mode) : null,
-      }))
-    );
-    watchPickerImages(dom.iconPicker, mode);
-  }
-}
-
-// The Attribute and Spell/Trap icon pickers, with the URL of each option's image in a mode
-const ASSET_PICKERS = [
-  ['attributePicker', getAttributeAssetUrl],
-  ['iconPicker', getIconAssetUrl],
-];
-
 // Whether the dialog is still open as it was opened at `opening` (see openings): not closed, nor
 // opened again since, for this card or another
 function stillOpen(opening) {
-  return Boolean(dom.modal.open && editingItem) && opening === openings;
+  return Boolean(dom.modal.open && editingItem) && opening === openings &&
+    editingDeckInstance === host.getDeckInstance?.();
+}
+
+// The composition source family of each image-bearing picker.
+const PICKER_SOURCE_FAMILY = {
+  'card-edit-attribute': 'attribute',
+  'card-edit-icon': 'icon',
+};
+const pickerQuality = new Map();
+let previewFailures = [];
+let previewFailureRevision = -1;
+
+function showQualityNotice(status, retry, results, lang, focusTarget) {
+  if (!status || !retry) return;
+  const unavailable = results.filter((r) => r.drawn === null);
+  const fallback = results.filter((r) => r.drawn === ASSET_MODE_STANDARD);
+  const message = (key, rows) => t(lang, key, {
+    parts: [...new Set(rows.map((r) => r.label))].join(', '),
+  });
+  const text = [
+    unavailable.length ? message('qualityTileUnavailable', unavailable) : '',
+    fallback.length ? message('qualityTileFallback', fallback) : '',
+  ].filter(Boolean).join(' ');
+  if (status.textContent !== text) status.textContent = text;
+  retry.textContent = t(lang, 'qualityRetry');
+  if (!results.length && document.activeElement === retry) focusTarget?.focus();
+  status.hidden = retry.hidden = !results.length;
+}
+
+function showPickerStatus(container) {
+  const results = [...(pickerQuality.get(container)?.failures.values() ?? [])];
+  const focusedOption = container.querySelector('input:checked') ?? container.querySelector('input');
+  showQualityNotice(
+    document.getElementById(`${container.id}-status`),
+    document.getElementById(`${container.id}-retry`),
+    results,
+    host.getLang(),
+    focusedOption
+  );
+}
+
+function pickerAssetId(container, value) {
+  return `${PICKER_SOURCE_FAMILY[container.id]}:${value}`;
+}
+
+// One option owns its display node and last resolved generation, separate from the shared decoded
+// image in C04's cache. Display that exact image without a second native URL request.
+function watchPickerOption(container, state, img) {
+  const chip = img.closest('.edit-chip');
+  const value = chip?.querySelector('input')?.value;
+  if (!value) return;
+  const assetId = pickerAssetId(container, value);
+  const image = img.cloneNode(false);
+  image.removeAttribute('src');
+  image.dataset.sourceUrl = sourceUrl(assetId, variantFor(assetId, state.mode)) ?? '';
+  image.dataset.assetMode = state.mode;
+  image.dataset.assetState = 'pending';
+  img.replaceWith(image);
+  state.options.set(assetId, { image, label: chip.title, generation: null });
+}
+
+async function loadPickerOption(container, state, assetId, option) {
+  const generation = sourceGeneration(assetId);
+  if (option.generation === generation) return;
+  option.generation = generation;
+  const current = () => stillOpen(state.opening) && pickerQuality.get(container) === state &&
+    container.contains(option.image) && host.getAssetMode?.() === state.mode &&
+    state.options.get(assetId) === option && option.generation === generation;
+  const publishable = () => current() && sourceGeneration(assetId) === generation;
+  const finish = (drawn, failed) => {
+    if (failed) state.failures.set(assetId, { assetId, label: option.label, drawn });
+    else state.failures.delete(assetId);
+    if (drawn === null) option.image.dataset.sourceUrl = sourceUrl(assetId, variantFor(assetId, state.mode)) ?? '';
+    option.image.dataset.assetMode = drawn ?? state.mode;
+    option.image.dataset.assetState = drawn === null ? 'unavailable' : 'ready';
+    showPickerStatus(container);
+  };
+  option.image.dataset.assetState = 'pending';
+  try {
+    const { image, result } = await resolveSource(assetId, state.mode, 'view');
+    if (!publishable()) return;
+    if (image) {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth || image.width;
+      canvas.height = image.naturalHeight || image.height;
+      canvas.getContext('2d').drawImage(image, 0, 0);
+      const decoded = option.image.cloneNode(false);
+      decoded.loading = 'eager';
+      decoded.src = canvas.toDataURL('image/png');
+      await decoded.decode();
+      if (!publishable()) return;
+      decoded.dataset.sourceUrl = sourceUrl(assetId, result.drawn) ?? '';
+      option.image.replaceWith(decoded);
+      option.image = decoded;
+    } else {
+      option.image.removeAttribute('src');
+    }
+    finish(result.drawn, result.failures.length > 0);
+  } catch (err) {
+    if (!publishable()) return;
+    console.error('[CardEdit] Picker source unavailable:', err);
+    option.image.removeAttribute('src');
+    finish(null, true);
+  } finally {
+    // A tile, preview or PDF Retry can retire the generation while this option is resolving.
+    // Join the current generation if the picker is still visible; an old result never publishes.
+    if (current() && sourceGeneration(assetId) !== generation) loadVisiblePickerImages();
+  }
+}
+
+function loadVisiblePickerImages() {
+  for (const [container, state] of pickerQuality) {
+    if (!stillOpen(state.opening) || state.mode !== host.getAssetMode?.() || container.closest('[hidden]')) continue;
+    for (const [assetId, option] of state.options) void loadPickerOption(container, state, assetId, option);
+  }
 }
 
 /**
- * Notes the mode a picker's images were made for, and has a lossless image that fails switch the
- * page to Lo-Fi (see host.onLosslessError), as a card that fails to draw does. The images are lazy:
- * only a picker that shows asks for them. An image of a dialog closed or opened again since, or
- * one a rebuilt picker no longer holds, was left behind: its failure changes nothing.
+ * Notes the mode a picker's images were made for. A Hi-Fi option image that fails is replaced by
+ * the same option's Lo-Fi image, on that option only (C04 views): the rest of the page keeps its
+ * quality. Only a visible picker asks for images. An image of a dialog closed
+ * or opened again since, or one a rebuilt picker no longer holds, was left behind.
  */
 function watchPickerImages(container, mode) {
-  const opening = openings;
-  for (const img of container.querySelectorAll('img')) {
-    img.dataset.assetMode = mode;
-    img.addEventListener('error', () => {
-      const shownMode = img.dataset.assetMode;
-      if (shownMode !== ASSET_MODE_LOSSLESS) return;
-      if (!stillOpen(opening) || !container.contains(img)) return;
-      const url = img.getAttribute('src');
-      host.onLosslessError?.(new LosslessAssetError(decodeURI(url), url), shownMode);
-    });
+  const previous = pickerQuality.get(container);
+  const failures = new Map();
+  if (previous?.opening === openings && previous.mode === mode) {
+    for (const chip of container.querySelectorAll('.edit-chip')) {
+      const value = chip.querySelector('input')?.value;
+      const assetId = pickerAssetId(container, value);
+      const failed = previous.failures.get(assetId);
+      if (failed) failures.set(assetId, { ...failed, label: chip.title });
+    }
   }
+  const state = { opening: openings, mode, failures, options: new Map() };
+  pickerQuality.set(container, state);
+  for (const img of container.querySelectorAll('img')) watchPickerOption(container, state, img);
+  showPickerStatus(container);
+  loadVisiblePickerImages();
+}
+
+function retryPicker(container) {
+  const state = pickerQuality.get(container);
+  if (!state || !stillOpen(state.opening) || state.mode !== host.getAssetMode?.()) return;
+  const ids = [...state.failures.keys()];
+  if (!ids.length) return;
+  retryAssetSources(ids);
+  host.refreshQualitySubscribers?.(ids);
+  loadVisiblePickerImages();
+  drawPreview();
 }
 
 /**
@@ -761,18 +875,30 @@ function watchPickerImages(container, mode) {
  * stay as they are; the preview keeps its last whole picture until the new one is drawn.
  */
 export function refreshCardEditAssets() {
-  if (!editingItem || !host) return;
+  if (!editingItem || !host || !composition) return;
+  if (editingDeckInstance !== host.getDeckInstance?.()) {
+    closeDialog('dismiss');
+    return;
+  }
+  if (custom?.prospective && !saving && !custom.prospective.current()) {
+    closeDialog('dismiss');
+    return;
+  }
+  if (artOpening?.ready && artEditor.blocked() === 'stale') {
+    if (!saving) closeDialog('dismiss');
+    return;
+  }
   const mode = host.getAssetMode?.();
-  for (const [name, urlOf] of ASSET_PICKERS) {
-    for (const chip of dom[name].querySelectorAll('.edit-chip')) {
-      const img = chip.querySelector('img');
-      const value = chip.querySelector('input')?.value;
-      const url = img && value ? urlOf(value, mode) : null;
-      if (!url) continue;
-      img.dataset.assetMode = mode;
-      if (img.getAttribute('src') !== url) img.src = url;
+  if (composition.assetMode !== mode) {
+    composition.assetMode = mode;
+    previewFailureRevision = -1;
+    if (dom.previewRetry) dom.previewRetry.disabled = true;
+    composition.ui.setAssetMode(mode);
+    for (const [container, state] of pickerQuality) {
+      if (state.mode !== mode) watchPickerImages(container, mode);
     }
   }
+  loadVisiblePickerImages();
   drawPreview();
 }
 
@@ -781,33 +907,118 @@ export function refreshCardEditAssets() {
  */
 function refreshEditState() {
   const item = editingItem;
-  if (!item) return;
+  if (!item || !composition) return;
+  // A replaced deck cannot rebase an editor still bound to the prior runtime instance.
+  if (editingDeckInstance !== host.getDeckInstance?.()) {
+    closeDialog('dismiss');
+    return;
+  }
+  if (custom?.prospective && !saving && !custom.prospective.current()) {
+    closeDialog('dismiss');
+    return;
+  }
+  if (custom?.prospective && (custom.prospective.pending || saving)) {
+    syncProspectiveControls();
+    return;
+  }
+  if (artOpening?.ready && artEditor.blocked() === 'stale') {
+    if (!saving) closeDialog('dismiss');
+    return;
+  }
+  draftRevision++;
+  if (dom.previewRetry) dom.previewRetry.disabled = true;
   rebaseForm();
   const base = dialogBase();
   const untouched = untouchedValues();
   const values = readForm(base);
-  let anyEdited = false;
+  let anyEdited = Object.keys(manualDraft).length > 0;
   for (const field of FIELDS) {
     const el = fieldEl(field.id);
     if (!el) continue;
-    const edited =
-      field.applies(base) && field.keys.some((k) => !sameValue(values[k], modelValue(untouched, k)));
+    const edited = field.applies(base) && (CHECKED_MANUAL_KEYS.includes(field.id)
+      ? Object.hasOwn(manualDraft, field.id)
+      : field.keys.some((k) => !sameValue(values[k], modelValue(untouched, k))));
     el.classList.toggle('is-edited', edited);
     anyEdited ||= edited;
   }
-  dom.resetAllBtn.disabled = !anyEdited && !host.overrides.has(editKeyOf(item));
+  const { draft } = composition;
+  for (const id of COMPOSITION_FIELD_IDS) {
+    const el = fieldEl(id);
+    if (!el) continue;
+    const edited = !el.hidden && draft.edited(id);
+    el.classList.toggle('is-edited', edited);
+    // A dormant choice counts too: Reset all clears it
+    anyEdited ||= edited || Object.keys(draft.overrides).length > 0;
+  }
+  dom.resetAllBtn.disabled = !anyEdited && !editStore().has(editKeyOf(item));
+  dom.saveBtn.disabled = Boolean(artOpening && (saving || !artOpening.ready || artEditor.blocked()));
+  if (artOpening && (saving || !artOpening.ready)) dom.resetAllBtn.disabled = true;
+  syncProspectiveControls();
+  loadVisiblePickerImages();
   drawPreview();
 }
 
 let previewBusy = false;
 let previewQueued = false;
 let previewCanvas = null;
+// Only a completed, requested-quality picture may be retained into a later opening, and only
+// when it describes that opening's restored model of the very same runtime card and deck.
+let publishedPreview = null;
+
+/**
+ * The model the draft prints now: the generated model, the text fields as typed, the composition's
+ * active choices (never a dormant one), the card's text choices and, in the card creator, the
+ * artwork Save gives the card.
+ */
+function draftModel(base, lang) {
+  const edits = collectEdits(base, readForm(base));
+  const model = { ...base };
+  for (const [key, value] of Object.entries(edits)) model[key] = value;
+  composition.draft.project(model, { lang, magicWording: host.getMagicWording?.() });
+  applyCardText(model, host.getCardText(), edits);
+  // A custom card type's defaults have the blank artwork; the card's own, or a photo picked
+  // here, goes on top
+  if (custom?.art) {
+    model.artworkUrl = custom.art;
+    model.artworkFallbackUrl = '';
+  }
+  if (custom?.prospective && !artOpening?.ready) {
+    throw new ArtStateError('unavailable', { reason: 'creator-art-owner' });
+  }
+  if (artOpening) {
+    if (!artOpening.ready || !artEditor.open) throw new ArtStateError('unavailable', { reason: 'editor-owner' });
+    const geometry = { normalRect: artRect(model), isPendulum: Boolean(model.isPendulum) };
+    const geometryKey = JSON.stringify(geometry);
+    if (geometryKey !== artOpening.geometryKey) {
+      artEditor.setGeometry(geometry);
+      artOpening.geometryKey = geometryKey;
+    }
+    artEditor.decorate(model);
+  }
+  return model;
+}
+
+function previewStateKey(model, watermark, assetMode, lang) {
+  return JSON.stringify([model, watermark, assetMode, lang]);
+}
+
+function clearPublishedPreview(lang) {
+  publishedPreview = null;
+  const ctx = dom.preview.getContext('2d');
+  ctx.fillStyle = '#2b2b2b';
+  ctx.fillRect(0, 0, dom.preview.width, dom.preview.height);
+  showTextFit([], lang);
+}
 
 /**
  * Renders the form's current state. Draws off-screen first so the preview never flashes blank;
- * calls that arrive while one is drawing collapse into one more redraw.
+ * calls that arrive while one is drawing collapse into one more redraw. A drawing shows only while
+ * the dialog is open as it was (no close or new opening since), the draft is the one it drew
+ * (draftRevision) and the images are the quality it drew in: an older preview, error or fit never
+ * replaces a newer one.
  */
 async function drawPreview() {
+  invalidateTextFit();
   if (previewBusy) {
     previewQueued = true;
     return;
@@ -817,47 +1028,90 @@ async function drawPreview() {
     do {
       previewQueued = false;
       const item = editingItem;
-      if (!item) break;
+      if (!item || !composition) break;
+      if (custom?.prospective && (custom.prospective.pending || !artOpening?.ready)) break;
       const opening = openings;
+      const revision = draftRevision;
+      const bound = artOpening;
       // Taken before anything is waited for: this drawing keeps to the images chosen now
       const assetMode = host.getAssetMode?.();
+      const currentDraft = () => editingItem === item && stillOpen(opening) &&
+        artOpening === bound &&
+        revision === draftRevision && !previewQueued;
+      const current = () => currentDraft() && host.getAssetMode?.() === assetMode;
+      let generations = [];
+      const currentGeneration = () => generations.every(([id, generation]) => sourceGeneration(id) === generation);
       try {
         rebaseForm();
-        const base = dialogBase();
         const lang = host.getLang();
-        const edits = collectEdits(base, readForm(base));
-        const model = applyCardEdits({ ...base }, edits, lang);
-        applyCardText(model, host.getCardText(), edits);
-        // A custom card type's defaults have the blank artwork; the card's own, or a photo picked
-        // here, goes on top
-        if (custom?.art) {
-          model.artworkUrl = custom.art;
-          model.artworkFallbackUrl = '';
-        }
+        const model = draftModel(dialogBase(), lang);
+        const watermark = host.getWatermark();
+        generations = compositionSources(model, watermark).map((assetId) => [assetId, sourceGeneration(assetId)]);
         previewCanvas ||= document.createElement('canvas');
-        await renderCard(previewCanvas, model, host.getWatermark(), assetMode);
-        const fit = await measureCardText(model);
+        // Every current source-bound draft shares the checked text layout,
+        // including implicit generated artwork and existing editor openings.
+        const sidebar = bound?.ready ? host.getCardText() : null;
+        const editionPlan = sidebar ? resolveEdition({
+          choice: normalizeEditionChoice(model.editionChoice, { group: true }), custom: model.editionCustom ?? '',
+        }, {
+          choice: normalizeEditionChoice(sidebar.editionChoice), custom: sidebar.editionCustom ?? '',
+        }) : null;
+        // A Hi-Fi file that fails is replaced by its own Lo-Fi file in this preview only (C04 view)
+        const { results, fit, assertCurrent } = await renderEditorCard(previewCanvas, model, watermark, assetMode, editionPlan);
         // Left behind meanwhile, its picture and fit are not shown: the dialog was closed or opened
         // again since (the same card can be opened again: see stillOpen), or the draft changed
-        // (previewQueued: the drawing that follows shows it)
-        if (editingItem !== item || !stillOpen(opening) || previewQueued) continue;
+        // (the drawing that follows shows it)
+        if (!currentDraft()) continue;
+        if (bound && artEditor.blocked() === 'stale') {
+          if (!saving) closeDialog('dismiss');
+          continue;
+        }
         // Switched to other images meanwhile: the preview keeps its picture until those are drawn
-        if (host.getAssetMode?.() !== assetMode) {
+        if (host.getAssetMode?.() !== assetMode || !currentGeneration()) {
           previewQueued = true;
           continue;
         }
+        assertCurrent?.();
         showTextFit(fit, lang);
+        showPreviewStatus(results, lang);
+        if (bound) setArtNotice(dom.artPreviewNotice, null);
         if (dom.preview.width !== previewCanvas.width) dom.preview.width = previewCanvas.width;
         if (dom.preview.height !== previewCanvas.height) dom.preview.height = previewCanvas.height;
         const pctx = dom.preview.getContext('2d');
         pctx.clearRect(0, 0, dom.preview.width, dom.preview.height);
         pctx.drawImage(previewCanvas, 0, 0);
+        publishedPreview = results.every((result) => !result.failures?.length)
+          ? { item, deckInstance: editingDeckInstance, key: previewStateKey(model, watermark, assetMode, lang) }
+          : null;
       } catch (err) {
-        if (!(err instanceof LosslessAssetError)) throw err;
-        // The preview keeps its last picture; the switch to Lo-Fi draws it again. Only for the
-        // draft as it is shown: not for a dialog closed or opened again since, nor a draft
-        // changed since (previewQueued: the drawing that follows asks for its own images)
-        if (stillOpen(opening) && !previewQueued) host.onLosslessError?.(err, assetMode);
+        if (bound?.ready && currentDraft() && artEditor.blocked() === 'stale') {
+          if (!saving) closeDialog('dismiss');
+          continue;
+        }
+        if (!(err instanceof AssetSourceError)) {
+          if (!bound) throw err;
+          if (current()) {
+            clearPublishedPreview(host.getLang());
+            showPreviewStatus([], host.getLang());
+            if (dom.artPreviewNotice) setArtNotice(dom.artPreviewNotice, 'artPreviewUnavailable');
+            console.warn('[CardEdit] Checked draft preview unavailable:', err);
+          }
+          continue;
+        }
+        if (currentDraft() && !currentGeneration()) {
+          previewQueued = true;
+          continue;
+        }
+        // A source this draft needs has no usable file, in either quality: the preview shows no
+        // earlier picture as if it were this draft, and says beside the card which part is
+        // missing. Only for the draft as it is shown: not for a dialog closed or opened again
+        // since, nor a draft changed since (the drawing that follows asks for its own images)
+        if (current()) {
+          clearPublishedPreview(host.getLang());
+          showPreviewStatus(err.results ?? [], host.getLang());
+          if (bound && dom.artPreviewNotice) setArtNotice(dom.artPreviewNotice, null);
+          host.onLosslessError?.(err, assetMode);
+        }
       }
     } while (previewQueued);
   } catch (err) {
@@ -866,6 +1120,46 @@ async function drawPreview() {
     previewBusy = false;
   }
 }
+
+/**
+ * Shows the current preview's failed source parts beside the canvas, with local Retry.
+ * A successful requested-quality draw clears the notice.
+ */
+function showPreviewStatus(results, lang) {
+  previewFailures = results.filter((r) => r.failures?.length);
+  previewFailureRevision = draftRevision;
+  if (dom.previewRetry) dom.previewRetry.disabled = false;
+  const unavailable = previewFailures.some((r) => r.drawn === null);
+  const rows = (unavailable ? previewFailures.filter((r) => r.drawn === null) : previewFailures)
+    .map((r) => ({ ...r, label: t(lang, PREVIEW_PART_KEYS[r.role] ?? 'qualityPartFrame') }));
+  showQualityNotice(dom.previewStatus, dom.previewRetry, rows, lang, dom.name);
+}
+
+function retryPreview() {
+  if (!stillOpen(openings) || !previewFailures.length || previewFailureRevision !== draftRevision) return;
+  const ids = previewFailures.map((r) => r.assetId);
+  retryAssetSources(ids);
+  host.refreshQualitySubscribers?.(ids);
+  loadVisiblePickerImages();
+  drawPreview();
+}
+
+// The word for each part of a card a source can be (the same words as the tile warnings)
+const PREVIEW_PART_KEYS = {
+  font: 'qualityPartFont',
+  'name-font': 'qualityPartFont',
+  'name-recipes': 'qualityPartNameRecipes',
+  'name-pattern': 'qualityPartNamePattern',
+  frame: 'qualityPartFrame',
+  donor: 'qualityPartLinkRating',
+  digit: 'qualityPartLinkRating',
+  marker: 'qualityPartLinkMarker',
+  border: 'qualityPartBorder',
+  attribute: 'qualityPartAttribute',
+  stars: 'qualityPartStars',
+  icon: 'qualityPartIcon',
+  logo: 'qualityPartLogo',
+};
 
 /**
  * Writes under the Effect and Pendulum boxes what fits in them (see measureCardText): the size the
@@ -904,9 +1198,18 @@ function showTextFit(boxes, lang) {
     hint.classList.toggle('is-warning', box.lost > 0 && !box.accepted);
     for (const btn of el.querySelectorAll('[data-fit-action]')) {
       const action = btn.dataset.fitAction;
+      btn.disabled = false;
       btn.hidden = action === 'undo' ? !undo : !actions.includes(action);
       if (action === 'undo') btn.dataset.undo = undo;
     }
+  }
+}
+
+/** Keep the last painted preview's fit information visible, but never authorize it for a new draft. */
+function invalidateTextFit() {
+  lastFit = {};
+  for (const el of [dom.pendDescFit, dom.descFit]) {
+    for (const btn of el.querySelectorAll('[data-fit-action]')) btn.disabled = true;
   }
 }
 
@@ -918,7 +1221,7 @@ function showTextFit(boxes, lang) {
  */
 function chooseTextFit(box, action, undo) {
   const fit = lastFit[box];
-  if (!editingItem || !fit) return;
+  if (!stillOpen(openings) || !fit) return;
   let accepted = fitApprovals(fitChoices, box);
   if (action === 'shrink') fitChoices[`${box}Shrink`] = true;
   if (action === 'accept') accepted.push(fit.approval);
@@ -930,36 +1233,58 @@ function chooseTextFit(box, action, undo) {
   refreshEditState();
 }
 
+/**
+ * A field's Reset: a composition field goes back in the draft (to the generated value, or in the
+ * card creator to what it held when the dialog opened), the Link markers and Rating together; a
+ * C06 field deletes its manual key and reveals the generated value. Other
+ * text fields take their untouched value. Nothing else changes.
+ */
 function resetField(id) {
-  const field = FIELDS.find((f) => f.id === id);
-  if (!editingItem || !field) return;
+  if (!editingItem || !composition) return;
   rebaseForm();
-  field.write(fieldValues(untouchedValues(), field));
-  // Putting the arrows back also puts the Link Rating in step with them
-  if (id === 'linkArrows') dom.linkRating.value = String(formArrows.size);
+  if (COMPOSITION_FIELD_IDS.includes(id)) {
+    composition.ui.resetField(id);
+  } else {
+    const field = FIELDS.find((f) => f.id === id);
+    if (!field) return;
+    if (CHECKED_MANUAL_KEYS.includes(id)) {
+      const base = dialogBase();
+      delete manualDraft[id];
+      field.write(fieldValues(base, field));
+      if (custom) {
+        custom.values[id] = modelValue(base, id);
+        custom.lastShown[id] = custom.type;
+        if (id === 'typeLine') custom.userTypeLine = { line: base.typeLine, type: custom.type };
+      }
+    } else {
+      field.write(fieldValues(untouchedValues(), field));
+    }
+  }
   refreshEditState();
 }
 
 /**
- * Shows only the fields a card prints, with the pickers, labels and ranges it needs.
+ * Shows only the text fields a card prints; the composition controls show their own (see
+ * js/composition_controls.js render).
  */
 function showFieldsFor(base, lang) {
-  buildPickersFor(base, lang);
+  if (isMonster(base)) buildTypeSlots(base, lang);
   // Spell, Trap and Skill type lines are edited as text only
   dom.typeSlotsBox.hidden = !isMonster(base);
-  dom.levelLabel.textContent = t(lang, base.levelStyle === 'rank' ? 'editRankLabel' : 'editLevelLabel');
-  dom.level.max = String(maxLevel(base));
   for (const field of FIELDS) {
     const el = fieldEl(field.id);
     if (el) el.hidden = !field.applies(base);
   }
   // A card's watermark text stays while the watermark is off, so Save keeps it
   fieldEl('watermarkText').hidden = host.getWatermark().mode === 'none';
-  // A row of fields disappears when none of its fields apply
+  syncRows();
+}
+
+// A row of fields disappears when none of its fields shows
+function syncRows() {
   for (const row of dom.form.querySelectorAll('[data-edit-row]')) {
     row.hidden = [...row.querySelectorAll('[data-edit-field]')].every((el) => el.hidden);
   }
-  syncHiddenNumbers();
 }
 
 // The type picked under the preview: Legendary prints ATK and DEF when its box is ticked
@@ -999,6 +1324,7 @@ function syncArtSwitch() {
  * and a photo picked here is dropped. Save makes the step the card's own.
  */
 async function stepCustomArt(delta) {
+  if (artOpening || !custom || custom.prospective) return;
   const opened = custom;
   const count = editingItem.cardJson.card_images.length;
   const artIndex = (opened.artIndex + delta + count) % count;
@@ -1016,10 +1342,11 @@ async function stepCustomArt(delta) {
  * (see releaseObjectUrl); the card's own artwork is only replaced on Save.
  */
 function setCustomArt(url) {
+  if (artOpening || !custom || custom.prospective) return;
   if (custom.art && custom.art !== editingItem.customArtUrl) releaseObjectUrl(custom.art);
   custom.art = url;
   dom.artResetBtn.hidden = !url;
-  drawPreview();
+  refreshEditState();
 }
 
 function buildCardTypeSelect(lang) {
@@ -1078,16 +1405,15 @@ function carryTypeLine({ line, type }, to) {
 }
 
 /**
- * Switches a custom card to another type. A field the new type prints keeps its value when that
- * value differs from the default of the type that last showed the field, clamped the way the
- * form clamps it; otherwise it takes the new type's default. The type line is built from the
- * line as the user last left it and the type it was on (see carryTypeLine), never from what an
- * earlier switch made of it. Fields the new type does not print keep their values while the
- * dialog is open. The values Reset puts back change by the same rules, from the saved type line.
+ * Switches a custom card to another type. A C06 manual value stays exact, even
+ * if the new type hides the field; an untouched field follows the generated
+ * base. For a new custom copy, its unedited source content keeps the existing
+ * carry rules (including the type slots). Other fields and composition keep
+ * their existing draft and last-valid-value rules.
  */
-function switchCustomType(type) {
+function applyCustomType(type, selectedBase = null) {
   const from = dialogBase();
-  const to = custom.bases[type];
+  const to = selectedBase ?? custom.bases[type];
   const shown = readForm(from);
   if ('typeLine' in shown && !sameValue(shown.typeLine, custom.values.typeLine)) {
     custom.userTypeLine = { line: shown.typeLine, type: custom.type };
@@ -1096,10 +1422,20 @@ function switchCustomType(type) {
   for (const field of FIELDS) {
     if (field.applies(from)) custom.lastShown[field.id] = custom.type;
   }
-  const carryOver = (values, typeLine) => {
+  const carryOver = (values, typeLine, useManual = false) => {
     const next = { ...values };
     for (const field of FIELDS) {
       if (!field.applies(to)) continue;
+      if (CHECKED_MANUAL_KEYS.includes(field.id)) {
+        if (useManual && Object.hasOwn(manualDraft, field.id)) {
+          next[field.id] = manualDraft[field.id];
+          continue;
+        }
+        if (custom.context !== 'copy') {
+          next[field.id] = modelValue(to, field.id);
+          continue;
+        }
+      }
       if (field.id === 'typeLine') {
         next.typeLine = carryTypeLine(typeLine, to);
         continue;
@@ -1108,22 +1444,166 @@ function switchCustomType(type) {
       const keeps = field.keys.some((k) => !sameValue(modelValue(values, k), modelValue(shownBy, k)));
       Object.assign(next, fieldValues(keeps ? values : to, field));
     }
-    // Written into the form and read back, so they come out clamped
-    writeForm(to, next);
-    return Object.assign(next, readForm(to));
+    return next;
   };
 
   custom.type = type;
   showFieldsFor(to, host.getLang());
   custom.untouched = carryOver(custom.untouched, custom.savedTypeLine);
-  custom.values = carryOver(custom.values, custom.userTypeLine);
+  custom.values = carryOver(custom.values, custom.userTypeLine, true);
+  custom.bases[type] = to;
   writeForm(to, custom.values);
+  composition.draft.switchType(compositionBase(to));
+  composition.ui.render();
+  syncRows();
+}
+
+function selectCustomType(type) {
+  dom.cardType.value = type === 'legendary-stats' ? 'legendary' : type;
+  dom.legendaryStats.checked = type === 'legendary-stats';
+  syncLegendaryStats();
+}
+
+function syncProspectiveControls() {
+  if (!custom?.prospective) return;
+  const busy = custom.prospective.pending || saving;
+  dom.cardType.disabled = busy;
+  dom.legendaryStats.disabled = busy;
+  dom.editFields.inert = busy;
+  dom.saveBtn.disabled = Boolean(busy || !artOpening?.ready || artEditor.blocked());
+  dom.resetAllBtn.disabled = true;
+}
+
+function switchCustomType(type) {
+  if (!custom || !Object.hasOwn(custom.bases, type)) return;
+  if (custom.prospective) return switchProspectiveType(type);
+  if (artOpening) return;
+  applyCustomType(type);
   refreshEditState();
+}
+
+// Prepare only through the real reservation. The request predicate is already
+// valid during preparation; the returned descriptor adds proposal/source
+// currentness once it exists. A later attempt revokes this one.
+async function prepareCreatorArt(state, card) {
+  const attempt = {};
+  state.attempt = attempt;
+  const isCurrent = () => state.attempt === attempt && state.current();
+  try {
+    if (typeof state.tx.prepareArt !== 'function' || typeof state.tx.acceptArtDraft !== 'function' ||
+        typeof host.commitArtEdits !== 'function') return { ok: false, reason: 'refused' };
+    if (!isCurrent()) return { ok: false, reason: 'stale' };
+    const result = await state.tx.prepareArt(card, { previousDraft: state.carry, isCurrent });
+    if (!isCurrent()) return { ok: false, reason: 'stale' };
+    if (result?.ok !== true) {
+      return { ok: false, reason: result?.ok === false &&
+        (result.reason === 'unavailable' || result.reason === 'stale')
+        ? result.reason : 'refused' };
+    }
+    const { proposal, artSource } = result;
+    const item = state.item;
+    if (!Object.isFrozen(result) || !proposal || !Object.isFrozen(proposal) ||
+        !artSource || !Object.isFrozen(artSource) ||
+        proposal.card?.id !== card.id || proposal.card.customCard !== card.customCard ||
+        proposal.base?.id !== card.id || !Object.isFrozen(proposal.base) || artSource.kind !== 'prospective' ||
+        artSource.operation !== proposal || artSource.doc !== proposal.doc ||
+        proposal.tileId !== item.tileId || proposal.editGroupId !== editKeyOf(item) ||
+        artSource.tileId !== proposal.tileId || artSource.editGroupId !== proposal.editGroupId ||
+        artSource.copyIds !== proposal.copyIds || proposal.copyIds.length !== 1 ||
+        proposal.copyIds[0] !== item.copyIds[0] || item.copyIds.length !== 1 ||
+        typeof result.isCurrent !== 'function' || typeof proposal.isCurrent !== 'function' ||
+        result.isCurrent() !== true || proposal.isCurrent() !== true || !isCurrent()) {
+      return { ok: false, reason: 'refused' };
+    }
+    return result;
+  } catch (error) {
+    console.warn('[CardEdit] Creator artwork preparation refused:', error);
+    return { ok: false, reason: isCurrent() ? 'refused' : 'stale' };
+  }
+}
+
+async function switchProspectiveType(type) {
+  const opened = custom;
+  const state = opened.prospective;
+  if (saving || state.pending || (type === opened.type && artOpening?.ready)) {
+    selectCustomType(opened.type);
+    return;
+  }
+  if (!state.current()) {
+    closeDialog('dismiss');
+    return;
+  }
+  if (artOpening?.ready) {
+    try {
+      const bound = artOpening;
+      const previous = artEditor.captureDraft();
+      const current = () => custom === opened && bound.current() && previous.source === bound.source &&
+        previous.isCurrent() === true;
+      // The old source must still be live when the reservation accepts the
+      // complete captured draft. Retiring the editor comes afterwards.
+      if (!current() || state.tx.acceptArtDraft(previous, current) !== true || !current()) {
+        throw new ArtStateError('changed', { reason: 'creator-draft' });
+      }
+      state.carry = previous;
+    } catch (error) {
+      selectCustomType(opened.type);
+      if (!state.current() || artEditor.blocked() === 'stale') closeDialog('dismiss');
+      else setArtNotice(dom.artCommitNotice, 'artCommitRefused');
+      return;
+    }
+  } else if (state.selected && !state.carry) {
+    selectCustomType(opened.type);
+    setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
+    return;
+  }
+
+  state.pending = true;
+  draftRevision++;
+  syncProspectiveControls();
+  clearPublishedPreview(host.getLang());
+  try {
+    // A failed independent editor cleanup still has its exact retry owner.
+    // Another explicit type choice may retry it before asking P02 to replace
+    // the source, never while the old independent holder is unsettled.
+    const retainedFailure = Boolean(artCleanupFailure);
+    const retired = artOpening ? retireArtOpening() : !retainedFailure;
+    if (!retired && !(retainedFailure && retryArtCleanup())) {
+      setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
+      return;
+    }
+    state.descriptor = null;
+    const card = { ...state.item.cardJson, customCard: type };
+    const result = await prepareCreatorArt(state, card);
+    if (custom !== opened) return;
+    if (!state.current() || result.reason === 'stale') {
+      closeDialog('dismiss');
+      return;
+    }
+    if (result.ok !== true) {
+      setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
+      return;
+    }
+    state.descriptor = result;
+    state.selected = true;
+    applyCustomType(type, result.proposal.base);
+    startArtOpening(result.artSource, state.item, result.proposal.base, result);
+    if (artOpening.ready) state.carry = null;
+  } catch (error) {
+    console.warn('[CardEdit] Creator artwork type switch refused:', error);
+    if (custom === opened) closeDialog('dismiss');
+  } finally {
+    if (custom === opened) {
+      state.pending = false;
+      selectCustomType(opened.type);
+      refreshEditState();
+    }
+  }
 }
 
 /**
  * The heading and the description under it, chosen on every open: an edit of a real card or a
- * blank Token, or a custom card that is new, a copy of a tile, or one opened again.
+ * blank Token, a split copy, or a custom card that is new, a copy of a tile, or one opened again.
+ * The scope line says how many copies on how many tiles the edits change (getEditScope, P02).
  */
 function showHeading(lang) {
   let title = 'editModalTitle';
@@ -1141,25 +1621,239 @@ function showHeading(lang) {
 }
 
 /**
- * Opens the dialog for a deck item, showing only the fields its card prints, filled from the
- * item's model. A custom card opens in the card creator's mode, from its type's defaults while it
- * has no model. `create` is given for a custom card that is not in the deck yet: Save hands the
- * card to `create.onCreate`, `create.context` says where it comes from ('new' or 'copy'), and
- * `create.art` is a photo it starts with, as if picked here.
+ * The composition choices a custom copy starts with (C05 "custom derivative clones
+ * presentation"): every choice of the source group (dormant ones included, when the host gives
+ * them as create.edits), and each active value the source prints that differs from the creator
+ * type's default, so the copy looks as the tile did. The Link markers and Rating go together.
  */
-export async function openCardEditDialog(item, create = null) {
+function seedComposition(sourceModel, typeBase, sourceOverrides = {}) {
+  const seed = { ...structuredClone(sourceOverrides) };
+  const sourceBase = compositionBase(sourceModel);
+  for (const key of COMPOSITION_FIELDS) {
+    if (LINK_UNIT_KEYS.includes(key) || !compositionFieldApplies(key, sourceBase)) continue;
+    const value = sourceModel[key] === undefined ? sourceBase[key] : sourceModel[key];
+    if (JSON.stringify(value) !== JSON.stringify(typeBase[key])) seed[key] = structuredClone(value);
+  }
+  if (compositionFieldApplies('linkArrows', sourceBase)) {
+    const unit = Object.fromEntries(LINK_UNIT_KEYS.map((k) => [k, structuredClone(sourceModel[k] ?? sourceBase[k])]));
+    if (LINK_UNIT_KEYS.some((k) => JSON.stringify(unit[k]) !== JSON.stringify(typeBase[k]))) Object.assign(seed, unit);
+  }
+  return seed;
+}
+
+function setArtNotice(element, key) {
+  element.hidden = !key;
+  if (key) {
+    element.dataset.i18n = key;
+    element.textContent = t(host.getLang(), key);
+  } else {
+    delete element.dataset.i18n;
+    element.textContent = '';
+  }
+}
+
+function mountArtEditor() {
+  if (artEditor) return;
+  if (dom.artSection) throw new ArtStateError('unavailable', { reason: 'editor-mount' });
+  const section = document.createElement('section');
+  section.className = 'form-group card-edit-art';
+  const container = document.createElement('div');
+  const notice = () => {
+    const element = document.createElement('p');
+    element.setAttribute('role', 'status');
+    element.hidden = true;
+    return element;
+  };
+  dom.artCommitNotice = notice();
+  dom.artPreviewNotice = notice();
+  dom.artSection = section;
+  dom.artEditorContainer = container;
+  section.append(dom.artCommitNotice, dom.artPreviewNotice, container);
+  dom.form.querySelector('.card-edit-fields').append(section);
+  artEditor = createArtEditor({
+    container,
+    t: (key, params) => t(host.getLang(), key, params),
+    previewSurface: dom.preview,
+    onChange() {
+      if (!artOpening?.ready || !artOpening.current()) return;
+      setArtNotice(dom.artCommitNotice, null);
+      refreshEditState();
+    },
+  });
+}
+
+function retryArtCleanup() {
+  if (!artCleanupFailure) return true;
+  try {
+    if (typeof artCleanupFailure.retryCleanup !== 'function' || !artCleanupFailure.retryCleanup()) return false;
+    artCleanupFailure = null;
+    return true;
+  } catch (error) {
+    artCleanupFailure = error;
+    return false;
+  }
+}
+
+function retireArtOpening() {
+  const bound = artOpening;
+  artOpening = null;
+  if (dom.artEditorContainer) dom.artEditorContainer.hidden = true;
+  if (artCleanupFailure) return false;
+  if (!bound) return true;
+  try {
+    artEditor?.discard();
+    return true;
+  } catch (error) {
+    artCleanupFailure = error;
+    console.warn('[CardEdit] Artwork draft cleanup retained:', error);
+    return false;
+  }
+}
+
+function startArtOpening(source, item, base, descriptor = null) {
+  const opening = openings;
+  const tx = transaction;
+  const bound = {
+    source,
+    ready: false,
+    geometryKey: null,
+    current: () => artOpening === bound && editingItem === item &&
+      stillOpen(opening) && transaction === tx && tx?.isCurrent?.() !== false &&
+      (!descriptor || (custom?.prospective?.descriptor === descriptor &&
+        descriptor.artSource === source && descriptor.proposal.card.customCard === custom.type &&
+        descriptor.proposal.base === dialogBase() &&
+        descriptor.isCurrent() === true && descriptor.proposal.isCurrent() === true)),
+  };
+  artOpening = bound;
+  try {
+    mountArtEditor();
+    dom.artSection.hidden = false;
+    dom.artEditorContainer.hidden = true;
+    setArtNotice(dom.artCommitNotice, null);
+    setArtNotice(dom.artPreviewNotice, null);
+    if (!source) throw new ArtStateError('unavailable', { reason: 'editor-owner' });
+    // A retained failed close is the only cleanup retried on a later explicit opening.
+    if (!retryArtCleanup()) throw artCleanupFailure;
+    const scope = tx ? { copies: 1, tiles: 1 } : host.getEditScope?.(item);
+    const geometry = { normalRect: artRect(base), isPendulum: Boolean(base.isPendulum) };
+    artEditor.start({
+      artSource: source,
+      tileId: source.tileId,
+      editGroupId: source.editGroupId,
+      binding: { doc: source.doc, operation: source.operation, tileId: source.tileId,
+        editGroupId: source.editGroupId, copyIds: source.copyIds },
+      isCurrent: bound.current,
+      ...geometry,
+      copies: scope?.copies ?? source.copyIds.length,
+      shared: Boolean(scope && (scope.copies > 1 || scope.tiles > 1)),
+    });
+    bound.geometryKey = JSON.stringify(geometry);
+    bound.ready = true;
+    dom.artEditorContainer.hidden = false;
+  } catch (error) {
+    if (artEditor?.open && !artCleanupFailure) artCleanupFailure = error;
+    if (dom.artCommitNotice) setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
+    console.warn('[CardEdit] Checked artwork opening unavailable:', error);
+  }
+}
+
+/**
+ * Opens the dialog for a deck item, showing only the fields its card prints, filled from the
+ * item's model and its group's saved edits. A custom card opens in the card creator's mode, from
+ * its type's defaults while it has no model. `options`:
+ * - for a custom card that is not in the deck yet: `onCreate` (what Save hands the new card to),
+ *   `context` ('new' or 'copy'), `art` (a photo it starts with, as if picked here) and, for a copy,
+ *   `edits` (the source group's record, whose choices it clones);
+ * - for a split copy (P02): `transaction`, see the top of this file.
+ */
+export async function openCardEditDialog(item, options = null) {
   if (!dom.modal) return;
-  const lang = host.getLang();
+  // A delayed split can arrive after its host has retired the transaction. It must not dismiss
+  // a newer editor or claim its draft, photo or focus. Discard is scoped to that split by the host.
+  if (options?.transaction?.isCurrent?.() === false) {
+    options.transaction.discard();
+    return;
+  }
+  if (editingItem) closeDialog('dismiss');
+  const request = ++openRequests;
+  const deckInstance = host.getDeckInstance?.();
+  const create = options?.onCreate ? options : null;
+  const tx = options?.transaction ?? null;
+  let artSource = null;
+  let requiresArt = false;
+  let initialArtUnavailable = false;
+  if (!create) {
+    try {
+      requiresArt = host.requiresArtSource?.(item) === true;
+      if (typeof host.commitArtEdits === 'function' && typeof host.getArtSource === 'function') {
+        artSource = host.getArtSource(item);
+      }
+    } catch (error) {
+      requiresArt = true;
+      console.warn('[CardEdit] Artwork source lookup failed:', error);
+    }
+  }
+  let checkedArt = Boolean(artSource || requiresArt);
+  // Existing ordinary tiles publish their generated base and effective model
+  // together. An effective model alone cannot supply the original for Reset.
+  if (!isCustomCard(item.cardJson) && !item.baseModel) return;
   let base = baseOf(item);
   let current = item.model || base;
+  let resetTo = 'base';
+  let customState = null;
+  let compositionBaseModel = base;
   if (isCustomCard(item.cardJson)) {
     const type = item.cardJson.customCard;
-    const bases = await mapCustomBases(item.cardJson, item.artIndex);
+    // A committed source-bound opening is tied to the actual accepted type
+    // and selected base. The prospective creator supplies a fresh source on
+    // each accepted type transition below.
+    const bases = checkedArt ? { [type]: item.baseModel } : await mapCustomBases(item.cardJson, item.artIndex);
+    if (request !== openRequests || deckInstance !== host.getDeckInstance?.() ||
+        options?.transaction?.isCurrent?.() === false) {
+      if (create?.art && create.art !== item.customArtUrl) releaseObjectUrl(create.art);
+      options?.transaction?.discard();
+      return;
+    }
+    let prospective = null;
+    // Only a new, unsourced card with the prospective reservation capability
+    // may enter this path. The ordinary creator and sourced Copy stay intact.
+    if (create?.context === 'new' && item.cardJson.sourceId == null && !item.cardJson.card_images && tx &&
+        ('prepareArt' in tx || 'acceptArtDraft' in tx)) {
+      prospective = { tx, item, attempt: null, descriptor: null, selected: false, carry: null, pending: false,
+        current: () => request === openRequests && deckInstance === host.getDeckInstance?.() && tx.isCurrent?.() === true };
+      const prepared = retryArtCleanup() ? await prepareCreatorArt(prospective, item.cardJson)
+        : { ok: false, reason: 'refused' };
+      if (!prospective.current() || prepared.reason === 'stale') {
+        tx.discard();
+        return;
+      }
+      if (prepared.ok === true) {
+        prospective.descriptor = prepared;
+        prospective.selected = true;
+        artSource = prepared.artSource;
+        bases[type] = prepared.proposal.base;
+        checkedArt = true;
+      } else if (prepared.reason === 'unavailable') {
+        // An explicitly unavailable initial source has never been selected.
+        // Preserve ordinary Add, but make artwork unavailability visible.
+        prospective = null;
+        initialArtUnavailable = true;
+      } else {
+        // A refused/malformed checked preparation cannot authorize legacy Add.
+        checkedArt = true;
+      }
+    }
     base = bases[type];
-    current = item.model || base;
+    current = { ...(prospective?.descriptor ? base : item.model || base) };
+    if (options?.transaction || create?.context === 'copy') {
+      delete current.descAccepted;
+      delete current.pendDescAccepted;
+    }
+    compositionBaseModel = base;
+    resetTo = 'saved';
     // Opened again before the last open showed (a quick double click): drop that one's photo
     if (custom?.art && custom.art !== editingItem?.customArtUrl) releaseObjectUrl(custom.art);
-    custom = {
+    customState = {
       onCreate: create?.onCreate,
       context: create?.context,
       type,
@@ -1169,30 +1863,90 @@ export async function openCardEditDialog(item, create = null) {
       userTypeLine: { line: current.typeLine, type },
       values: { ...current },
       untouched: { ...current },
-      art: create?.art ?? item.customArtUrl,
+      art: checkedArt ? null : create?.art ?? item.customArtUrl,
       artIndex: item.artIndex,
+      prospective,
     };
-    buildCardTypeSelect(lang);
-    dom.cardType.value = type === 'legendary-stats' ? 'legendary' : type;
-    dom.legendaryStats.checked = type === 'legendary-stats';
-    syncLegendaryStats();
-  } else {
-    custom = null;
   }
-  if (!base) return;
+  if (!base) {
+    options?.transaction?.discard();
+    return;
+  }
+  const lang = host.getLang();
+  if (options?.transaction && !customState) {
+    current = { ...current };
+    delete current.descAccepted;
+    delete current.pendDescAccepted;
+  }
+  // Read the actual committed group (or the split's detached copy) once the
+  // opening has survived its awaits. Copy creation has its own source record.
+  const record = (options?.transaction?.overrides ?? host.overrides).get(editKeyOf(item));
+  const seed = create?.context === 'copy' ? create.edits : record;
+  const nextManual = seed === undefined || isCheckedEditRecord(seed)
+    ? Object.fromEntries(CHECKED_MANUAL_KEYS
+      .filter((key) => Object.hasOwn(seed ?? {}, key)).map((key) => [key, seed[key]]))
+    : null;
+  if (!nextManual || Object.values(nextManual).some((value) => typeof value !== 'string')) {
+    if (create?.art && create.art !== item.customArtUrl) releaseObjectUrl(create.art);
+    options?.transaction?.discard();
+    throw new TypeError('Invalid raw manual text');
+  }
+  current = { ...current };
+  for (const key of CHECKED_MANUAL_KEYS) {
+    if (Object.hasOwn(nextManual, key)) current[key] = nextManual[key];
+    else if (create?.context !== 'copy') current[key] = modelValue(base, key);
+  }
+  if (customState) {
+    customState.values = { ...current };
+    customState.untouched = { ...current };
+    customState.savedTypeLine = { line: current.typeLine, type: customState.type };
+    customState.userTypeLine = { ...customState.savedTypeLine };
+  }
+  manualDraft = nextManual;
+  custom = customState;
+  transaction = tx;
   editingItem = item;
+  editingDeckInstance = deckInstance;
   openings++;
+  draftRevision++;
+  saving = false;
+  pickerQuality.clear();
+  showPreviewStatus([], lang);
+  invalidateTextFit();
+  for (const id of Object.keys(PICKER_SOURCE_FAMILY)) {
+    showPickerStatus(document.getElementById(id));
+  }
 
+  // The group's saved choices; a custom copy starts from those of the tile it copies
+  let saved = storedComposition(base, record);
+  if (custom && create?.context === 'copy') {
+    saved = seedComposition(current, compositionBase(base), storedComposition(current, create.edits));
+  }
+  composition?.ui.destroy();
+  const draft = createCompositionDraft({ base: compositionBase(compositionBaseModel), saved, resetTo });
+  composition = {
+    draft,
+    lang,
+    assetMode: host.getAssetMode?.(),
+    ui: mountCompositionControls(dom.form, {
+      draft,
+      lang,
+      assetMode: host.getAssetMode?.(),
+      t,
+      onChange: refreshEditState,
+      buildPicker,
+      watchImages: watchPickerImages,
+    }),
+  };
+
+  if (custom) {
+    buildCardTypeSelect(lang);
+    selectCustomType(custom.type);
+  }
   showHeading(lang);
   dom.customBox.hidden = !custom;
-  dom.resetAllBtn.hidden = Boolean(custom);
+  dom.resetAllBtn.hidden = Boolean(custom && !transaction?.pending);
   showFieldsFor(base, lang);
-  dom.arrowHint.textContent = t(lang, 'editLinkArrowsHint');
-  dom.arrowHint.classList.remove('is-warning');
-  for (const btn of dom.arrowGrid.querySelectorAll('[data-arrow]')) {
-    btn.title = t(lang, `editArrow${btn.dataset.arrow}`);
-    btn.setAttribute('aria-label', btn.title);
-  }
   for (const btn of dom.form.querySelectorAll('[data-reset-field]')) {
     btn.title = t(lang, 'editFieldResetTooltip');
   }
@@ -1204,33 +1958,209 @@ export async function openCardEditDialog(item, create = null) {
   for (const btn of [dom.artUploadBtn, dom.artResetBtn]) btn.setAttribute('aria-label', btn.title);
   dom.artResetBtn.hidden = !custom?.art;
   if (custom) syncArtSwitch();
+  dom.cardType.disabled = checkedArt && !custom?.prospective;
+  dom.legendaryStats.disabled = checkedArt && !custom?.prospective;
+  dom.artUploadBtn.hidden = checkedArt;
+  if (checkedArt) {
+    dom.artResetBtn.hidden = true;
+    dom.artSwitch.hidden = true;
+  }
   writeForm(base, current);
   formBase = custom ? null : base;
+  composition.ui.render();
+  syncRows();
+  showScope(item, lang);
+
+  if (checkedArt) {
+    clearPublishedPreview(lang);
+    if (!dom.modal.open) dom.modal.showModal();
+    startArtOpening(artSource, item, base, custom?.prospective?.descriptor);
+  } else if (initialArtUnavailable) {
+    mountArtEditor();
+    dom.artSection.hidden = false;
+    dom.artEditorContainer.hidden = true;
+    setArtNotice(dom.artPreviewNotice, null);
+    setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
+  }
+  // The shared canvas belongs to its last completed draw, not to whichever form is about to open.
+  // Keep the old picture and fit only for a matching restored same-card model; a discarded edit,
+  // different tile, deck, language, artwork or quality must start with an empty preview instead.
+  if (!checkedArt && (publishedPreview?.item !== item || publishedPreview.deckInstance !== deckInstance ||
+      publishedPreview.key !== previewStateKey(draftModel(base, lang), host.getWatermark(), host.getAssetMode?.(), lang))) {
+    clearPublishedPreview(lang);
+  }
 
   refreshEditState();
   if (!dom.modal.open) dom.modal.showModal();
+  loadVisiblePickerImages();
 }
 
-function closeDialog() {
+/**
+ * The line under the heading that says how far the edits reach (P02 getEditScope): this copy alone,
+ * or every copy on every tile sharing the group. Absent markup or host leaves it out.
+ */
+function showScope(item, lang) {
+  const el = dom.scope;
+  if (!el) return;
+  // A split copy is edited alone; any other tile shares its group's edits with every copy in it
+  const scope = transaction ? { copies: 1, tiles: 1 } : host.getEditScope?.(item);
+  if (!scope || custom?.onCreate) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.textContent = t(lang, scope.copies > 1 ? 'editScopeShared' : 'editScopeOne', scope);
+}
+
+/**
+ * Closes the dialog. `reason` is 'save' (the draft was committed), or 'dismiss' (Cancel, ×, Escape, a
+ * click outside, another opening): a dismissed split draft is discarded through its transaction,
+ * once, and nothing in the deck's edits changes. A photo picked here and not saved is dropped.
+ */
+function closeDialog(reason = 'dismiss') {
+  openRequests++;
+  const tx = transaction;
+  const item = editingItem;
+  transaction = null;
+  retireArtOpening();
+  if (dom.artSection) dom.artSection.hidden = true;
+  dom.editFields.inert = false;
+  dom.closeBtn.disabled = false;
+  dom.cancelBtn.disabled = false;
   if (dom.modal.open) dom.modal.close();
-  // A photo picked here and not saved is dropped
-  if (custom?.art && custom.art !== editingItem.customArtUrl) releaseObjectUrl(custom.art);
+  if (custom?.art && custom.art !== item?.customArtUrl) releaseObjectUrl(custom.art);
+  composition?.ui.destroy();
+  composition = null;
+  manualDraft = null;
+  pickerQuality.clear();
+  previewFailures = [];
   editingItem = null;
+  editingDeckInstance = null;
   custom = null;
   formBase = null;
+  draftRevision++;
+  if (tx && reason !== 'save') tx.discard();
 }
 
+/**
+ * The host owns the actual atomic transition. Keep the exact opening and its
+ * artwork holders live until the host finishes validating the submitted draft.
+ */
+async function commitBoundArt(edits, artDraft) {
+  const bound = artOpening;
+  const item = editingItem;
+  const tx = transaction;
+  const opening = openings;
+  const revision = draftRevision;
+  const sameOpening = () => artOpening === bound && editingItem === item &&
+    openings === opening && transaction === tx;
+  const isCurrent = () => bound.current() && revision === draftRevision &&
+    artEditor.blocked() !== 'stale' &&
+    (artDraft === null || artDraft.isCurrent() === true);
+  if (!bound.ready) return;
+  if (!isCurrent()) {
+    if (sameOpening()) closeDialog('dismiss');
+    return;
+  }
+  saving = true;
+  syncProspectiveControls();
+  if (custom?.prospective) {
+    dom.closeBtn.disabled = true;
+    dom.cancelBtn.disabled = true;
+  }
+  dom.saveBtn.disabled = true;
+  dom.resetAllBtn.disabled = true;
+  setArtNotice(dom.artCommitNotice, null);
+  let result;
+  try {
+    result = await host.commitArtEdits({
+      item,
+      transaction: tx,
+      edits: structuredClone(edits),
+      artSource: bound.source,
+      artDraft,
+      isCurrent,
+    });
+  } catch (error) {
+    console.warn('[CardEdit] Artwork commit refused:', error);
+  }
+  if (!sameOpening()) return;
+  saving = false;
+  if (custom?.prospective) {
+    dom.closeBtn.disabled = false;
+    dom.cancelBtn.disabled = false;
+  }
+  // The old root can be deliberately retired by an accepted commit. Close
+  // that exact opening on success without querying that old root again.
+  if (result?.ok === true) {
+    closeDialog('save');
+  } else if (result?.reason === 'stale' || !bound.current() || artEditor.blocked() === 'stale') {
+    closeDialog('dismiss');
+  } else {
+    refreshEditState();
+    if (sameOpening()) setArtNotice(dom.artCommitNotice, 'artCommitRefused');
+  }
+}
+
+/**
+ * Save: one coherent revision of the group's edits (text and composition, dormant choices
+ * included), or, for a new custom card, exactly one new copy. A visible number the form refuses
+ * blocks it, with the focus on that box and its explanation (a hidden one never does). A split copy
+ * commits its split and edits together through its transaction.
+ */
 async function saveEdits() {
   const item = editingItem;
-  if (!item) return;
+  if (!item || saving || !composition ||
+      (custom?.prospective && (custom.prospective.pending || !artOpening?.ready))) return;
+  if (!stillOpen(openings)) {
+    closeDialog('dismiss');
+    return;
+  }
+  if (artOpening) {
+    if (!artOpening.ready) return;
+    const blocked = artEditor.blocked();
+    if (blocked === 'stale' || !artOpening.current()) {
+      closeDialog('dismiss');
+      return;
+    }
+    if (blocked) return;
+  } else if (!custom?.onCreate && host.requiresArtSource?.(item) === true) {
+    closeDialog('dismiss');
+    return;
+  }
   rebaseForm();
+  if (!composition.draft.validity().ok) {
+    composition.ui.focusFirstInvalid();
+    return;
+  }
   const base = dialogBase();
-  const cardId = editKeyOf(item);
+  const key = editKeyOf(item);
   // A choice to print a box without its last lines that the card held stays only while its layout
   // stays as it was: a change asks again, even one back to the layout it was made for
-  const saved = host.overrides.get(cardId);
-  const edits = host.keepFitApprovals(cardId, saved, collectEdits(base, readForm(base)), { item, base });
+  const saved = editStore().get(key);
+  const edits = host.keepFitApprovals(key, saved, editRecord(base), { item, base });
+  if (artOpening) {
+    let artDraft;
+    try {
+      artDraft = artEditor.captureDraft();
+      if (artDraft.source !== artOpening.source || !artDraft.isCurrent()) {
+        closeDialog('dismiss');
+        return;
+      }
+    } catch (error) {
+      if (!artOpening.current() || artEditor.blocked() === 'stale') closeDialog('dismiss');
+      else {
+        setArtNotice(dom.artCommitNotice, 'artCommitRefused');
+        console.warn('[CardEdit] Artwork draft capture refused:', error);
+      }
+      return;
+    }
+    await commitBoundArt(edits, artDraft);
+    return;
+  }
+  saving = true;
   const onCreate = custom?.onCreate;
+  const tx = transaction;
   if (custom) {
     item.cardJson = { ...item.cardJson, customCard: custom.type };
     item.artIndex = custom.artIndex;
@@ -1239,22 +2169,64 @@ async function saveEdits() {
       item.customArtUrl = custom.art;
     }
   }
-  if (Object.keys(edits).length > 0) {
-    host.overrides.set(cardId, edits);
-  } else {
-    host.overrides.delete(cardId);
+  if (tx) {
+    closeDialog('save');
+    await tx.commit(edits);
+    return;
   }
-  closeDialog();
-  await (onCreate ? onCreate(item) : host.onChange(cardId));
+  if (Object.keys(edits).length > 0) host.overrides.set(key, edits);
+  else host.overrides.delete(key);
+  closeDialog('save');
+  await (onCreate ? onCreate(item) : host.onChange(key));
 }
 
+/**
+ * Reset all edits. An ordinary group commits at once with no edits left (text, composition with its
+ * dormant choices, fit choices, card text choices) and the dialog closes; the copies' identities,
+ * art, type and every other group stay. On a split copy still being made (F6) the same resets go
+ * to the draft only and the dialog stays open: nothing is committed until Save.
+ */
 async function resetAllEdits() {
   const item = editingItem;
-  if (!item) return;
-  const cardId = editKeyOf(item);
-  host.overrides.delete(cardId);
-  closeDialog();
-  await host.onChange(cardId);
+  if (!item || !composition || (artOpening && saving) || custom?.prospective) return;
+  if (!stillOpen(openings)) {
+    closeDialog('dismiss');
+    return;
+  }
+  if (artOpening && (!artOpening.ready || !artOpening.current() || artEditor.blocked() === 'stale')) {
+    closeDialog('dismiss');
+    return;
+  }
+  if (!artOpening && !custom?.onCreate && host.requiresArtSource?.(item) === true) {
+    closeDialog('dismiss');
+    return;
+  }
+  if (transaction?.pending) {
+    const base = dialogBase();
+    manualDraft = {};
+    for (const field of FIELDS) {
+      if (field.applies(base)) field.write(fieldValues(base, field));
+    }
+    composition.draft.resetAll();
+    if (custom) {
+      custom.values = { ...base };
+      custom.untouched = { ...base };
+      custom.lastShown = Object.fromEntries(FIELDS.map((field) => [field.id, custom.type]));
+      custom.savedTypeLine = { line: base.typeLine, type: custom.type };
+      custom.userTypeLine = { ...custom.savedTypeLine };
+    }
+    composition.ui.render();
+    refreshEditState();
+    return;
+  }
+  if (artOpening) {
+    await commitBoundArt({}, null);
+    return;
+  }
+  const key = editKeyOf(item);
+  host.overrides.delete(key);
+  closeDialog('save');
+  await host.onChange(key);
 }
 
 /**
@@ -1264,10 +2236,14 @@ async function resetAllEdits() {
  *   getAssetMode: () => string, onLosslessError: (err: Error, assetMode: string) => void,
  *   keepFitApprovals: (cardId: string, before: object, after: object,
  *   editing: { item: object, base: object }) => object,
- *   onChange: (cardId: string) => Promise<void> }} options overrides, keepFitApprovals (what
- *   Save keeps of the card's choices to print a box without its last lines) and onChange take the
- *   key of editKeyOf; getAssetMode gives the card images (Lo-Fi 'standard' or Hi-Fi 'lossless')
- *   the pickers and the preview show, and onLosslessError is told when a lossless one fails
+ *   onChange: (cardId: string) => Promise<void>,
+ *   getArtSource?: (item: object) => object|null,
+ *   requiresArtSource?: (item: object) => boolean,
+ *   commitArtEdits?: (submission: object) => Promise<{ok: boolean, reason?: string}>,
+ *   getEditScope?: (item: object) => { copies: number, tiles: number } }} options overrides,
+ *   keepFitApprovals and onChange take the key of editKeyOf (the edit group); getAssetMode gives
+ *   the card images (Lo-Fi 'standard' or Hi-Fi 'lossless') the pickers and the preview show, and
+ *   onLosslessError is told when a lossless one fails
  */
 export function initCardEditDialog(options) {
   host = options;
@@ -1275,12 +2251,17 @@ export function initCardEditDialog(options) {
   dom.modal = $('card-edit-modal');
   if (!dom.modal) return;
   dom.form = $('card-edit-form');
+  dom.editFields = dom.form.querySelector('.card-edit-fields');
   dom.title = $('card-edit-title');
   dom.intro = $('card-edit-intro');
+  dom.scope = $('card-edit-scope');
   dom.closeBtn = $('card-edit-close-btn');
   dom.cancelBtn = $('card-edit-cancel-btn');
+  dom.saveBtn = $('card-edit-save-btn');
   dom.resetAllBtn = $('card-edit-restore-btn');
   dom.preview = $('card-edit-preview-canvas');
+  dom.previewStatus = $('card-edit-preview-status');
+  dom.previewRetry = $('card-edit-preview-retry');
   dom.customBox = $('card-edit-custom');
   dom.cardType = $('card-edit-card-type');
   dom.legendaryStatsBox = $('card-edit-legendary-stats-box');
@@ -1299,26 +2280,10 @@ export function initCardEditDialog(options) {
   dom.typeRaces = $('card-edit-type-races');
   dom.typeSlots = [...dom.typeSlotsBox.querySelectorAll('select')];
   dom.typeCustom = $('card-edit-type-custom');
-  dom.attributePicker = $('card-edit-attribute');
-  dom.levelLabel = $('card-edit-level-label');
-  dom.level = $('card-edit-level');
-  dom.levelSidePicker = $('card-edit-level-side');
-  dom.iconPicker = $('card-edit-icon');
-  dom.scaleBothRow = $('card-edit-scale-both');
-  dom.scaleBoth = $('card-edit-scale');
-  dom.scaleSplit = $('card-edit-scale-split');
-  dom.scaleSidesRow = $('card-edit-scale-sides');
-  dom.scaleLeft = $('card-edit-scale-left');
-  dom.scaleRight = $('card-edit-scale-right');
-  dom.arrowGrid = $('card-edit-arrows');
-  dom.arrowHint = $('card-edit-arrows-hint');
-  dom.linkRating = $('card-edit-link-rating');
   dom.pendDesc = $('card-edit-pend');
   dom.desc = $('card-edit-desc');
   dom.descFit = $('card-edit-desc-fit');
   dom.pendDescFit = $('card-edit-pend-fit');
-  dom.atk = $('card-edit-atk');
-  dom.def = $('card-edit-def');
   dom.editionChoice = $('card-edit-edition');
   dom.editionCustom = $('card-edit-edition-custom');
   dom.setCodeChoice = $('card-edit-set-code');
@@ -1328,7 +2293,25 @@ export function initCardEditDialog(options) {
   dom.watermarkTextChoice = $('card-edit-watermark');
   dom.watermarkTextCustom = $('card-edit-watermark-custom');
 
-  buildArrowGrid();
+  // The P07 preview pan target is outside the inert editor fields. Capture
+  // before its own listeners, including moves from a captured pointer that
+  // started before Add. Leave pointerup/cancel alone to settle the gesture.
+  for (const eventName of ['pointerdown', 'pointermove']) {
+    dom.form.addEventListener(eventName, (event) => {
+      if (custom?.prospective && saving) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+  // Install before P07 is mounted: its document capture listener otherwise
+  // undoes an active gesture on Escape, changing the submitted snapshot.
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && custom?.prospective && saving) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
 
   for (const control of [dom.cardType, dom.legendaryStats]) {
     control.addEventListener('change', () => {
@@ -1339,7 +2322,10 @@ export function initCardEditDialog(options) {
   dom.artUploadBtn.addEventListener('click', () => dom.artInput.click());
   dom.artInput.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || artOpening || !custom || custom.prospective) {
+      e.target.value = '';
+      return;
+    }
     setCustomArt(URL.createObjectURL(file));
     // Clear the input so picking the same file again after a reset still fires 'change'
     e.target.value = '';
@@ -1349,38 +2335,34 @@ export function initCardEditDialog(options) {
   $('card-edit-art-next').addEventListener('click', () => stepCustomArt(1));
 
   // The slots and the type line text follow each other; the text is what gets saved
-  dom.typeSlotsBox.addEventListener('input', composeTypeLine);
+  dom.typeSlotsBox.addEventListener('input', () => {
+    if (!manualDraft || !stillOpen(openings) || !isMonster(dialogBase())) return;
+    composeTypeLine();
+    manualDraft.typeLine = dom.typeLine.value;
+  });
   dom.typeLine.addEventListener('input', fillTypeSlots);
+  // Programmatic writes and focus/change events do not create manual keys.
+  for (const key of CHECKED_MANUAL_KEYS) {
+    const field = FIELDS.find((f) => f.id === key);
+    dom[key].addEventListener('input', () => {
+      if (manualDraft && stillOpen(openings) && field.applies(dialogBase())) {
+        manualDraft[key] = dom[key].value;
+      }
+    });
+  }
 
-  // Any typing, picking or ticking updates the edited marks and the preview
-  dom.form.addEventListener('input', refreshEditState);
+  // Any typing, picking or ticking updates the edited marks and the preview (the composition
+  // controls tell refreshEditState of their own changes)
+  dom.form.addEventListener('input', (e) => {
+    if (!isCompositionControl(e.target) && !dom.artEditorContainer?.contains(e.target)) refreshEditState();
+  });
   dom.form.addEventListener('change', (e) => {
-    // Once the user leaves a number box, show the number actually used (clamped, or the
-    // original one if the box was emptied)
-    const input = e.target;
-    if (input instanceof HTMLInputElement && input.dataset.editKey && editingItem) {
-      rebaseForm();
-      const base = dialogBase();
-      const field = FIELDS.find((f) => f.keys.includes(input.dataset.editKey));
-      if (field) input.value = field.read(base)[input.dataset.editKey] ?? '';
-    }
-    refreshEditState();
+    if (!isCompositionControl(e.target) && !dom.artEditorContainer?.contains(e.target)) refreshEditState();
   });
 
   for (const key of CARD_TEXT_KEYS) {
     dom[`${key}Choice`].addEventListener('change', () => syncCardTextCustom(key));
   }
-
-  dom.scaleSplit.addEventListener('change', () => {
-    // Splitting starts both sides from the shared value; joining keeps the left one
-    if (dom.scaleSplit.checked) {
-      dom.scaleLeft.value = dom.scaleBoth.value;
-      dom.scaleRight.value = dom.scaleBoth.value;
-    } else {
-      dom.scaleBoth.value = dom.scaleLeft.value;
-    }
-    syncScaleSplit();
-  });
 
   for (const btn of dom.form.querySelectorAll('[data-reset-field]')) {
     btn.addEventListener('click', () => resetField(btn.dataset.resetField));
@@ -1392,21 +2374,155 @@ export function initCardEditDialog(options) {
     });
   }
 
-  dom.closeBtn.addEventListener('click', closeDialog);
-  dom.cancelBtn.addEventListener('click', closeDialog);
+  dom.closeBtn.addEventListener('click', () => closeDialog('dismiss'));
+  dom.cancelBtn.addEventListener('click', () => closeDialog('dismiss'));
   dom.modal.addEventListener('click', (e) => {
     // The second click of a double click on a card (which opened the dialog) is not meant for it
-    if (e.target === dom.modal && e.detail < 2) closeDialog();
+    if (e.target === dom.modal && e.detail < 2 && !(custom?.prospective && saving)) closeDialog('dismiss');
+  });
+  dom.modal.addEventListener('cancel', (e) => {
+    if (custom?.prospective && saving) e.preventDefault();
   });
   // Escape closes the dialog without closeDialog(). close() also fires this event, a task later:
   // by then the dialog may be open again (for another card), so only an event that still finds
   // it closed clears the state.
   dom.modal.addEventListener('close', () => {
-    if (!dom.modal.open) closeDialog();
+    if (!dom.modal.open && editingItem) closeDialog('dismiss');
   });
   dom.form.addEventListener('submit', async (e) => {
     e.preventDefault();
     await saveEdits();
   });
   dom.resetAllBtn.addEventListener('click', resetAllEdits);
+  dom.previewRetry?.addEventListener('click', retryPreview);
+  for (const id of Object.keys(PICKER_SOURCE_FAMILY)) {
+    $(`${id}-retry`)?.addEventListener('click', () => retryPicker($(id)));
+  }
+}
+
+// Whether an event comes from a composition control (which reports its own changes)
+function isCompositionControl(target) {
+  return Boolean(
+    target?.closest?.(COMPOSITION_FIELD_IDS.map((id) => `[data-edit-field="${id}"]`).join(', '))
+  );
+}
+
+
+// Proposed checked editor contribution. The host owns root/instance/operation stamps, staged
+// originals, other owner drafts and commit/rollback. Existing legacy dialog does not enter this
+// path until a checked host supplies and reviews the complete binding.
+// The host supplies an owned per-group plain data record, never CardEdits or a
+// live object with accessor-backed state. Other owners' enumerable keys remain.
+function isCheckedEditRecord(value) {
+  if (value === null || typeof value !== 'object' ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return false;
+  return Reflect.ownKeys(value).every((key) => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return typeof key === 'string' && descriptor?.enumerable === true && Object.hasOwn(descriptor, 'value');
+  });
+}
+
+/** Sparse C06 own-key draft and one current source-selection attempt. Owner inputs and the
+ * accepted source tuple are immutable in this scope; no live document or URL is mutated here.
+ * isCurrent checks the exact captured owner stamp. acceptsSource validates exact accepted
+ * source/content/number/provenance and matching owner request; both are synchronous predicates.
+ */
+export function createCheckedEditorDraft({ stamp, isCurrent, acceptsSource, source, edits }) {
+  if (typeof isCurrent !== 'function' || typeof acceptsSource !== 'function' ||
+      !isCheckedEditRecord(edits) ||
+      isCurrent(stamp) !== true || acceptsSource(source, null, stamp) !== true || isCurrent(stamp) !== true) {
+    throw new TypeError('Checked editor owner input is unavailable');
+  }
+  const manual = {};
+  for (const key of CHECKED_MANUAL_KEYS) {
+    if (!Object.hasOwn(edits, key)) continue;
+    if (typeof edits[key] !== 'string') throw new TypeError('Invalid raw manual text');
+    manual[key] = edits[key];
+  }
+  let acceptedSource = source;
+  let acceptedTicket = null;
+  let pending = null;
+  let revision = 0;
+  let retired = false;
+  const current = () => !retired && isCurrent(stamp) === true;
+  const requireCurrent = () => {
+    if (!current()) throw new Error('Checked editor owner changed');
+  };
+  return {
+    get revision() { return revision; },
+    get pending() { return pending !== null; },
+    manualValues: () => ({ ...manual }),
+    acceptedSource: () => acceptedSource,
+    setManual(key, value) {
+      requireCurrent();
+      if (!CHECKED_MANUAL_KEYS.includes(key) || typeof value !== 'string') {
+        throw new TypeError('Invalid raw manual field');
+      }
+      manual[key] = value;
+      revision++;
+    },
+    resetManual(key) {
+      requireCurrent();
+      if (!CHECKED_MANUAL_KEYS.includes(key)) throw new TypeError('Invalid raw manual field');
+      delete manual[key];
+      revision++;
+    },
+    resetAllManual() {
+      requireCurrent();
+      for (const key of CHECKED_MANUAL_KEYS) delete manual[key];
+      revision++;
+    },
+    // Other active draft changes must also invalidate preview and fit attempts. A change
+    // that invalidates source inputs must retire/restart the selection, not just call this.
+    changed() {
+      requireCurrent();
+      revision++;
+    },
+    retireSourceSelection(ticket) {
+      if (!current() || ticket !== pending || pending === null) return false;
+      pending = null;
+      revision++;
+      return true;
+    },
+    beginSourceSelection() {
+      requireCurrent();
+      // The new token has unique object identity, even when the gallery index repeats.
+      pending = Object.freeze({ revision: ++revision });
+      return pending;
+    },
+    acceptSourceSelection(ticket, next) {
+      if (!current() || ticket !== pending || pending === null) return false;
+      if (acceptsSource(next, ticket, stamp) !== true) return false;
+      if (!current() || ticket !== pending) return false;
+      acceptedSource = next;
+      acceptedTicket = ticket;
+      pending = null;
+      revision++;
+      return true;
+    },
+    // Seal only for the current coherent owner root; the caller supplies the same revision's
+    // complete other-owner edit values. Group commit/application belongs to P02.
+    seal(expectedRevision, otherEdits) {
+      requireCurrent();
+      if (pending !== null) throw new Error('Original source selection is pending');
+      if (!isCheckedEditRecord(otherEdits)) {
+        throw new TypeError('Checked combined edits are unavailable');
+      }
+      if (expectedRevision !== revision || acceptsSource(acceptedSource, acceptedTicket, stamp) !== true) {
+        throw new Error('Checked source or draft changed');
+      }
+      requireCurrent();
+      if (pending !== null || expectedRevision !== revision) throw new Error('Checked draft changed');
+      const merged = { ...otherEdits };
+      for (const key of CHECKED_MANUAL_KEYS) delete merged[key];
+      Object.assign(merged, manual);
+      retired = true;
+      return Object.freeze({ stamp, revision, source: acceptedSource, edits: Object.freeze(merged) });
+    },
+    discard() {
+      retired = true;
+      pending = null;
+      revision++;
+    },
+  };
 }

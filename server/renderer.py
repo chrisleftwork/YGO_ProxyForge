@@ -3,17 +3,28 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import math
 import threading
 import unicodedata
 from collections import deque
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageColor, ImageFilter
 
+from . import assets
+from .art_placement import (
+    IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS, OVERFRAME_RECT,
+    anchor_for, draw_layer, is_image_source, is_layer_values, is_opacity,
+)
+from .typography import (
+    OrdinaryTextUnavailable, layout_planned_effect_box, ordinary_face_policy,
+    parse_effect_text, plan_ordinary_roles, resolve_edition,
+)
 from .config import (
     ARTWORK_CACHE_DIR,
     ASSETS_DIR,
@@ -27,8 +38,6 @@ from .config import (
     ICON_FILES,
     LINK_ARROW_ORDER,
     LosslessAssetsUnavailableError,
-    link_frame_path,
-    lossless_assets_available,
     normalize_asset_mode,
     resolve_asset_path,
 )
@@ -46,11 +55,20 @@ _FRAME_STYLES = {
     "skill": ("#111111", "#f0f0f0", "#f0f0f0"),
 }
 _DEFAULT_STYLE = ("#111111", "#111111", "#111111")
+# A styled monster's title background is independent of its semantic frame color.
+_COMPOSITION_TITLE_COLORS = {
+    "raviel": "#ffffff",
+    "uria": "#ffffff",
+    "hamon": "#ffffff",
+    "zarc": "#111111",
+    "rebirth": "#111111",
+}
 
 # Attribute orb and its label, matched to real card scans (mirrors LAYOUT_CONFIG.attribute in js/renderer.js)
 ATTR_X, ATTR_Y, ATTR_SIZE = 680, 53, 77
 ATTR_LABEL_OFFSET_Y = 14  # label centre below the orb's top edge
 ATTR_LABEL_FONT_SIZE = 12
+ATTR_LABEL_MAX_WIDTH = 80
 
 # Pendulum layout (813x1185 space), matching LAYOUT_CONFIG.pendulum in js/renderer.js
 _PEND_ART = (48, 210, 717, 533)  # top matched to real Pendulum scans
@@ -65,6 +83,350 @@ _PEND_EFFECT_MAX_H = 160
 # Every Link frame is identical there apart from the digit (mirrors LAYOUT_CONFIG.linkRating in js/renderer.js)
 _LINK_RATING_BOX = (710, 1074, 46, 42)
 
+# ---------------------------------------------------------------------------------------------
+# C05 v1 card composition, as the local server needs it: the composition fields of a model a page
+# sends (validate_composition_model), the C04 sources a front needs (composition_sources) and the
+# star geometry. Mirrors the C05 section of js/model.js; the two must give the same answers.
+# ---------------------------------------------------------------------------------------------
+
+LINK_MARKER_ORDER = LINK_ARROW_ORDER
+FRAME_STYLE_KEYS = ("auto", "raviel", "uria", "hamon", "zarc", "rebirth")
+BORDER_KEYS = ("normal", "foil", "platinum")
+EXTRA_ATTRIBUTE_KEYS = ("LAUGH", "MAGIC", "BOSS-1", "BOSS-2", "BOSS-3", "BOSS-START")
+ATTRIBUTE_KEYS = ("DARK", "LIGHT", "EARTH", "WATER", "FIRE", "WIND", "DIVINE", "SPELL", "TRAP") + EXTRA_ATTRIBUTE_KEYS
+SPELL_TRAP_ICON_KEYS = ("quick-play", "continuous", "equip", "field", "ritual", "counter")
+# The icons each category can print (SPELL_TRAP_ICONS_BY_CATEGORY in js/model.js): an icon its
+# category cannot take (a Field Trap) is a dormant choice and draws nothing
+SPELL_TRAP_ICONS_BY_CATEGORY = {
+    "spell": ("quick-play", "continuous", "equip", "field", "ritual"),
+    "trap": ("continuous", "counter"),
+}
+PENDULUM_SIZES = ("large", "medium", "small")
+PENDULUM_SIZE_OFFSETS = {"large": 0, "medium": 24, "small": 48}
+MAX_LEVEL = 13
+MAX_MANUAL_LINK_RATING = 8
+LINK_MARKER_RECTS = {
+    "TL": (55, 175, 100, 100),
+    "T": (323, 165, 170, 80),
+    "TR": (655, 175, 100, 100),
+    "L": (45, 442, 70, 170),
+    "R": (700, 442, 70, 170),
+    "BL": (55, 775, 100, 100),
+    "B": (323, 810, 170, 80),
+    "BR": (655, 775, 100, 100),
+}
+REQUIRED_ASSET_UNAVAILABLE = "required_asset_unavailable"
+
+
+class CompositionModelError(ValueError):
+    """A model whose composition fields break C05 (a bad request): field is the model key, reason one
+    of 'type', 'range', 'not-integer', 'duplicate', 'order', 'overlap', 'rating-zero-lit',
+    'rating-with-lit'."""
+
+    def __init__(self, field: str, reason: str, message: str | None = None):
+        super().__init__(message or f"Invalid composition value for {field}: {reason}")
+        self.field = field
+        self.reason = reason
+
+
+class RequiredSourceUnavailableError(RuntimeError):
+    """A source a front needs (C04 assetId) is not in the installed inventory or cannot be used. The
+    card is not drawn: nothing (no Effect frame, blank frame or other finish) stands in for it."""
+
+    code = REQUIRED_ASSET_UNAVAILABLE
+
+    def __init__(self, asset_id: str, reason: str = "missing"):
+        super().__init__(f"Required card image {asset_id} is unavailable ({reason}).")
+        self.asset_id = asset_id
+        self.reason = reason
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _markers(value: Any, field: str) -> list[str]:
+    """A marker array of a model: known codes, no repeats, in C05 order (legacy None is empty)."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)) or any(c not in LINK_MARKER_ORDER for c in value):
+        raise CompositionModelError(field, "type")
+    if len(set(value)) != len(value):
+        raise CompositionModelError(field, "duplicate")
+    ordered = [c for c in LINK_MARKER_ORDER if c in value]
+    if ordered != list(value):
+        raise CompositionModelError(field, "order")
+    return ordered
+
+
+def _check_choice(model: dict[str, Any], key: str, allowed) -> None:
+    """A choice field: absent or null keeps its legacy default, anything else must be allowed."""
+    value = model.get(key)
+    if value is not None and value not in allowed:
+        raise CompositionModelError(key, "range")
+
+
+def validate_composition_model(model: dict[str, Any]) -> None:
+    """Checks the composition fields of a rendered model (C05 v1) before anything is drawn. A field a
+    model leaves out keeps its legacy meaning (Auto style, normal border, no hidden markers, large
+    Pendulum box), so models from older pages draw as before. Level, Rank and Pendulum Scales are
+    integers 0..13 or absent; Link markers are known codes in order, lit and hidden disjoint; with no
+    lit marker the rating is 0, with any it is 1..8.
+
+    Raises CompositionModelError (a ValueError) naming the field."""
+    if not isinstance(model, dict):
+        raise CompositionModelError("model", "type")
+    frame = model.get("frameType")
+    category = model.get("cardCategory")
+    if category is not None and category not in ("monster", "spell", "trap", "skill", "token"):
+        raise CompositionModelError("cardCategory", "range")
+    if frame is not None:
+        if not isinstance(frame, str):
+            raise CompositionModelError("frameType", "type")
+        if frame != "link" and (frame not in FRAME_FILES or "/" in frame):
+            raise CompositionModelError("frameType", "range")
+        expected_category = (
+            "spell" if frame in ("spell", "spell-icon") else
+            "trap" if frame in ("trap", "trap-icon") else
+            "skill" if frame == "skill" else
+            "token" if frame == "token-no-stats" else "monster"
+        )
+        if category is not None and category != expected_category:
+            raise CompositionModelError("cardCategory", "range")
+    for key in ("isPendulum", "isNormalMonster"):
+        if model.get(key) is not None and not isinstance(model[key], bool):
+            raise CompositionModelError(key, "type")
+    if frame is not None:
+        if model.get("isPendulum") is not None and model["isPendulum"] != frame.startswith("pendulum-"):
+            raise CompositionModelError("isPendulum", "range")
+        if model.get("isNormalMonster") is True and frame not in ("normal", "pendulum-normal"):
+            raise CompositionModelError("isNormalMonster", "range")
+    _check_choice(model, "levelStyle", ("level", "rank"))
+    if frame is not None and model.get("levelStyle") is not None:
+        expected_level = "rank" if frame in ("xyz", "pendulum-xyz") else "level"
+        if model["levelStyle"] != expected_level:
+            raise CompositionModelError("levelStyle", "range")
+    _check_choice(model, "frameStyle", FRAME_STYLE_KEYS)
+    _check_choice(model, "border", BORDER_KEYS)
+    _check_choice(model, "levelSide", ("left", "right"))
+    _check_choice(model, "pendulumSize", PENDULUM_SIZES)
+    attribute = model.get("attribute")
+    if attribute not in (None, ""):
+        if not isinstance(attribute, str):
+            raise CompositionModelError("attribute", "type")
+        if attribute.upper() not in ATTRIBUTE_KEYS:
+            raise CompositionModelError("attribute", "range")
+    for key in ("level", "pendScaleLeft", "pendScaleRight", "pendScale"):
+        value = model.get(key)
+        if value is None:
+            continue
+        if not _is_int(value):
+            raise CompositionModelError(key, "not-integer" if isinstance(value, float) else "type")
+        if not 0 <= value <= MAX_LEVEL:
+            raise CompositionModelError(key, "range")
+    icon = model.get("spellTrapIcon")
+    if icon not in (None, "") and icon not in SPELL_TRAP_ICON_KEYS:
+        raise CompositionModelError("spellTrapIcon", "range")
+    for key in ("atk", "def"):
+        value = model.get(key)
+        if value is not None and not isinstance(value, str) and not _is_int(value) and not (
+            isinstance(value, float) and math.isfinite(value)
+        ):
+            raise CompositionModelError(key, "type")
+    lit = _markers(model.get("linkArrows"), "linkArrows")
+    hidden = _markers(model.get("hiddenLinkArrows"), "hiddenLinkArrows")
+    if frame != "link":
+        if lit or hidden or model.get("linkRating") is not None:
+            field = "linkArrows" if lit else "hiddenLinkArrows" if hidden else "linkRating"
+            raise CompositionModelError(field, "range")
+        return
+    if set(lit) & set(hidden):
+        raise CompositionModelError("hiddenLinkArrows", "overlap")
+    rating = model.get("linkRating")
+    if rating is None and lit and not hidden:
+        return  # legacy model: the frame prints its own count
+    if not _is_int(rating):
+        raise CompositionModelError("linkRating", "not-integer")
+    if not lit and rating != 0:
+        raise CompositionModelError("linkRating", "rating-zero-lit")
+    if lit and rating == 0:
+        raise CompositionModelError("linkRating", "rating-with-lit")
+    if lit and not 1 <= rating <= MAX_MANUAL_LINK_RATING:
+        raise CompositionModelError("linkRating", "range")
+
+
+def pendulum_geometry(size: str | None = None) -> dict[str, tuple[int, int, int, int]]:
+    """The C05 art and Pendulum Effect boxes, matching pendulumGeometry in js/model.js."""
+    d = PENDULUM_SIZE_OFFSETS.get(size, 0)
+    ax, ay, aw, ah = _PEND_ART
+    tx, ty, tw, th = _PEND_TEXT
+    return {"art": (ax, ay, aw, ah + d), "pendDesc": (tx, ty + d, tw, th - d)}
+
+
+def star_rects(model: dict[str, Any]) -> list[tuple[int, int, int, int]]:
+    """The Level/Rank star rectangles a model prints (C05): none for null or 0, at most 13, right to
+    left from x=684, or left to right from x=83 for Rank and a left Dark Synchro (starRects in
+    js/model.js)."""
+    if model.get("cardCategory") != "monster" or model.get("frameType") == "link":
+        return []
+    level = model.get("level")
+    if not _is_int(level) or level < 1:
+        return []
+    n = min(level, MAX_LEVEL)
+    from_left = model.get("levelStyle") == "rank" or (
+        model.get("frameType") == "dark-synchro" and model.get("levelSide") == "left"
+    )
+    return [((83 + 51 * i) if from_left else (684 - 51 * i), 148, 46, 46) for i in range(n)]
+
+
+def link_draw_mode(model: dict[str, Any]) -> str | None:
+    """'baked' (stock frame for the lit set, donor for a manual rating), 'layered' (marker-free base,
+    a sprite per visible marker and the independent digit: hidden markers, zero lit or a frame style),
+    or None for other frames (linkDrawMode in js/model.js)."""
+    if model.get("frameType") != "link":
+        return None
+    lit = [c for c in LINK_MARKER_ORDER if c in (model.get("linkArrows") or ())]
+    hidden = [c for c in LINK_MARKER_ORDER if c in (model.get("hiddenLinkArrows") or ())]
+    style = model.get("frameStyle") or "auto"
+    return "baked" if lit and not hidden and style == "auto" else "layered"
+
+
+def _link_rating_of(model: dict[str, Any], lit: list[str]) -> int:
+    rating = model.get("linkRating")
+    if not lit:
+        return 0
+    return rating if _is_int(rating) and 1 <= rating <= MAX_MANUAL_LINK_RATING else len(lit)
+
+
+def link_rating_donor_codes(model: dict[str, Any]) -> list[str] | None:
+    """The marker codes of the stock frame whose digit a baked Link with a manual rating borrows."""
+    if link_draw_mode(model) != "baked":
+        return None
+    lit = [c for c in LINK_MARKER_ORDER if c in (model.get("linkArrows") or ())]
+    rating = _link_rating_of(model, lit)
+    return None if rating == len(lit) else list(LINK_MARKER_ORDER[:rating])
+
+
+def frame_source_id(model: dict[str, Any]) -> str:
+    """The frame surface source of a model (frameSourceId in js/model.js)."""
+    frame_type = model.get("frameType") or "effect"
+    category = model.get("cardCategory")
+    style = (model.get("frameStyle") or "auto") if category == "monster" else "auto"
+    link = link_draw_mode(model)
+    size = model.get("pendulumSize") or "large"
+    is_pendulum = bool(model.get("isPendulum"))
+    if style != "auto":
+        layout = "link" if link else "pendulum" if is_pendulum else "monster"
+        suffix = f"/{size}" if is_pendulum and size != "large" else ""
+        return f"frame:style/{style}/{layout}{suffix}"
+    if link == "baked":
+        return "frame:link/" + "-".join(c for c in LINK_MARKER_ORDER if c in model.get("linkArrows"))
+    if link == "layered":
+        return "frame:link/base"
+    if is_pendulum and size != "large":
+        return f"frame:{frame_type}/{size}"
+    return f"frame:{frame_type}"
+
+
+def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | None = None,
+                          frame_opacity: float = 1) -> dict[str, Any]:
+    """The draw plan of a model (compositionDrawPlan in js/model.js): the source of every pass and
+    where it goes. Hidden markers, zero stars, no attribute and the normal border draw nothing."""
+    validate_composition_model(model)
+    if not is_opacity(frame_opacity):
+        raise CompositionModelError("frameOpacity", "range")
+    protected_link = model.get("frameType") == "link" and frame_opacity < 1
+    style = model.get("frameStyle") or "auto"
+    link = "layered" if protected_link else link_draw_mode(model)
+    lit = [c for c in LINK_MARKER_ORDER if c in (model.get("linkArrows") or ())]
+    hidden = [c for c in LINK_MARKER_ORDER if c in (model.get("hiddenLinkArrows") or ())]
+    markers = []
+    digit = None
+    if link == "layered":
+        for code in LINK_MARKER_ORDER:
+            if code in hidden:
+                continue
+            state = "on" if code in lit else "off"
+            family = "link-protected-reference" if protected_link else "link"
+            markers.append({"code": code, "state": state, "assetId": f"marker:{family}/{code}/{state}",
+                            "rect": LINK_MARKER_RECTS[code]})
+        family = "link-rating-glyph" if protected_link else "link-rating"
+        digit = {"assetId": f"icon:{family}/{_link_rating_of(model, lit)}", "rect": _LINK_RATING_BOX}
+    donor = None if protected_link else link_rating_donor_codes(model)
+    attribute = str(model.get("attribute") or "").upper()
+    stars = star_rects(model)
+    if not stars:
+        star_id = None
+    elif model.get("frameType") == "dark-synchro":
+        star_id = "icon:dark-synchro"
+    else:
+        star_id = "icon:rank" if model.get("levelStyle") == "rank" else "icon:level"
+    icon = model.get("spellTrapIcon")
+    fits = icon in SPELL_TRAP_ICONS_BY_CATEGORY.get(model.get("cardCategory"), ())
+    border = model.get("border") or "normal"
+    plan = {
+        "frame": ("frame:link/protected-base" if style == "auto" else f"frame:style/{style}/monster")
+        if protected_link else frame_source_id(model),
+        "donor": {"assetId": "frame:link/" + "-".join(donor), "rect": _LINK_RATING_BOX} if donor else None,
+        "markers": markers,
+        "digit": digit,
+        "border": f"border:{border}" if protected_link or border != "normal" else None,
+        "attribute": {"assetId": f"attribute:{attribute}", "rect": (ATTR_X, ATTR_Y, ATTR_SIZE, ATTR_SIZE)}
+        if attribute in ATTRIBUTE_KEYS
+        else None,
+        "stars": {"assetId": star_id, "rects": stars} if star_id else None,
+        "spellTrapIcon": f"icon:{icon}" if fits else None,
+        "logo": "logo:effect" if (watermark or {}).get("effectLogo") else None,
+    }
+    if protected_link:
+        # The frame surface alone fades; these independent ink sources are
+        # requested by the same owner plan as its visible markers and rim.
+        link_label = ({"assetId": "icon:link-protected/auto-link-label", "rect": (598, 1080, 118, 30)}
+                      if style == "auto" else
+                      {"assetId": "icon:link-protected/styled-link-label", "rect": (600, 1080, 120, 30)})
+        plan["linkProtection"] = {
+            "frameClip": (28, 28, 757, 1129),
+            "ink": [
+                {"assetId": "icon:link-protected/styled-divider", "rect": (0, 1070, 813, 20)},
+                {"assetId": "icon:link-protected/atk-label", "rect": (426, 1080, 82, 30)},
+                link_label,
+            ],
+        }
+    return plan
+
+
+def composition_source_entries(model: dict[str, Any], watermark: dict[str, Any] | None = None,
+                               frame_opacity: float = 1) -> list[tuple[str, str]]:
+    """The C04 sources a front needs with the part each one is, (asset ID, role), in requirement
+    order, each once (compositionSourceEntries in js/model.js). Roles: frame, donor, marker, digit,
+    border, attribute, stars, icon (Spell/Trap) and logo."""
+    plan = composition_draw_plan(model, watermark, frame_opacity)
+    entries = [
+        (plan["frame"], "frame"),
+        (plan["donor"] and plan["donor"]["assetId"], "donor"),
+        *((m["assetId"], "marker") for m in plan["markers"]),
+        (plan["digit"] and plan["digit"]["assetId"], "digit"),
+        (plan["border"], "border"),
+        *((ink["assetId"], "icon") for ink in plan.get("linkProtection", {}).get("ink", ())),
+        (plan["attribute"] and plan["attribute"]["assetId"], "attribute"),
+        (plan["stars"] and plan["stars"]["assetId"], "stars"),
+        (plan["spellTrapIcon"], "icon"),
+        (plan["logo"], "logo"),
+    ]
+    out: dict[str, str] = {}
+    for asset_id, role in entries:
+        if asset_id and asset_id not in out:
+            out[asset_id] = role
+    return list(out.items())
+
+
+def composition_sources(model: dict[str, Any], watermark: dict[str, Any] | None = None,
+                        frame_opacity: float = 1) -> list[str]:
+    """The C04 source IDs a front needs, in requirement order, each once (compositionSources in
+    js/model.js)."""
+    return [asset_id for asset_id, _ in composition_source_entries(model, watermark, frame_opacity)]
+
+
 _LOCK = threading.Lock()
 _HTTP_SESSION = requests.Session()
 _HTTP_SESSION.headers.update({"User-Agent": "YGO-ProxyForge-Local/1.0"})
@@ -72,17 +434,6 @@ _HTTP_SESSION.headers.update({"User-Agent": "YGO-ProxyForge-Local/1.0"})
 
 def _asset_path(rel_path: str) -> Path:
     return ASSETS_DIR / rel_path
-
-
-def checked_asset_mode(mode: Any) -> str:
-    """The validated asset mode of a request (normalize_asset_mode). A "lossless" request first
-    checks the whole pack anew, before any cached image is used.
-
-    Raises AssetModeError for an unknown mode, LosslessAssetsUnavailableError if the pack is not complete."""
-    mode = normalize_asset_mode(mode)
-    if mode == "lossless" and not lossless_assets_available():
-        raise LosslessAssetsUnavailableError("The lossless asset pack is not complete.")
-    return mode
 
 
 def _load_in_mode(loader, rel: str, asset_mode: str):
@@ -194,43 +545,108 @@ def _ensure_frame_transparency(img: Image.Image) -> Image.Image:
     return rgba
 
 
-def get_frame_image(frame_type: str, link_arrows=None, asset_mode: str = "standard") -> Image.Image:
-    rel = FRAME_FILES.get(frame_type, FRAME_FILES["effect"])
-    if frame_type == "link":
-        rel = link_frame_path(link_arrows) or FRAME_FILES["effect"]
-    return _load_in_mode(_load_frame, rel, asset_mode)
+def prepare_source(kind: str, native: Image.Image) -> Image.Image:
+    """A pack image as assets.decode read it, made ready to draw: a frame at card size with its artwork
+    window cleared, a back at card size, anything else as it is."""
+    if kind == "frame":
+        return _ensure_frame_transparency(native.resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS))
+    if kind == "back":
+        return native.convert("RGB").resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS)
+    return native
 
 
-def _paste_link_rating(canvas: Image.Image, model: dict[str, Any], asset_mode: str = "standard") -> None:
-    """A Link Rating other than the number of lit arrows (the rating the frame prints): the digit
-    is part of the frame art, so the digit box is copied from a frame that prints that rating."""
-    lit = set(model.get("linkArrows") or ())
-    arrow_count = sum(1 for code in LINK_ARROW_ORDER if code in lit)
-    try:
-        rating = int(model.get("linkRating"))
-    except (TypeError, ValueError):
-        return
-    if arrow_count == 0 or rating == arrow_count or not 1 <= rating <= len(LINK_ARROW_ORDER):
-        return
-    donor = _load_in_mode(_load_frame, link_frame_path(LINK_ARROW_ORDER[:rating]), asset_mode)
-    x, y, w, h = _LINK_RATING_BOX
-    patch = donor.crop((x, y, x + w, y + h))
-    canvas.paste(patch, (x, y), patch)
+def load_composition_source(asset_id: str, asset_mode: str = "standard") -> Image.Image:
+    """The image of a C04 source in asset_mode: frames (a Link base and frame style surfaces too) at
+    card size with the artwork window cleared; attributes, icons, Link markers, rating digits and
+    border finishes as they are. A source the installed inventory does not have raises
+    RequiredSourceUnavailableError; a lossless master that fails to open raises
+    LosslessAssetsUnavailableError (as before). Nothing stands in for a missing source."""
+    family = asset_id.partition(":")[0]
+    known = family in ("frame", "attribute", "icon", "marker", "border")
+    rel = assets.source_rel(asset_id) if known else None
+    if not rel:
+        raise RequiredSourceUnavailableError(asset_id, "missing")
+    return _load_in_mode(_load_frame if family == "frame" else _load_rgba, rel, asset_mode)
+
+
+def _paste_in_rect(canvas: Image.Image, img: Image.Image, rect) -> None:
+    """Draws img over rect ([x, y, w, h]) with source-over alpha, resized to the rect."""
+    x, y, w, h = (int(v) for v in rect)
+    layer = img if img.size == (w, h) else img.resize((w, h), Image.Resampling.LANCZOS)
+    canvas.paste(layer, (x, y), layer)
+
+
+_INK_CONTRAST_RADIUS = 2
+
+
+def _ink_contrast_halo(image, own, close_image):
+    """Derive a two-pixel contrasting edge from the already painted RGBA ink."""
+    alpha = own(image.getchannel("A"))
+    luminance = own(image.convert("L"))
+    dark_mask = own(luminance.point([255 if value < 128 else 0 for value in range(256)]))
+    light_mask = own(ImageChops.invert(dark_mask))
+    dark_ink = own(ImageChops.multiply(alpha, dark_mask))
+    light_ink = own(ImageChops.multiply(alpha, light_mask))
+    edge_filter = ImageFilter.MaxFilter(2 * _INK_CONTRAST_RADIUS + 1)
+    dark_edge = own(dark_ink.filter(edge_filter))
+    light_edge = own(light_ink.filter(edge_filter))
+    edge_alpha = own(ImageChops.lighter(dark_edge, light_edge))
+    light_wins = own(ImageChops.subtract(light_edge, dark_edge))
+    black_edge = own(light_wins.point([0] + [255] * 255))
+    halo = own(Image.new("RGBA", image.size, (255, 255, 255, 255)))
+    halo.paste((0, 0, 0, 255), (0, 0, *image.size), black_edge)
+    halo.putalpha(edge_alpha)
+    for temporary in (black_edge, light_wins, edge_alpha, light_edge, dark_edge,
+                      light_ink, dark_ink, light_mask, dark_mask, luminance, alpha):
+        close_image(temporary)
+    return halo
+
+
+def _protect_ordinary_ink(layer, box, own, close_image):
+    # As in the browser, retain the measured effect box as a separate clip
+    # so no protective edge extends its visible text outside that rectangle.
+    x, y, width, height = (box[key] for key in ("x", "y", "width", "maxHeight"))
+    for rect in (
+        (0, 0, CARD_WIDTH, y),
+        (0, y, x, y + height),
+        (x, y, x + width, y + height),
+        (x + width, y, CARD_WIDTH, y + height),
+        (0, y + height, CARD_WIDTH, CARD_HEIGHT),
+    ):
+        if rect[2] <= rect[0] or rect[3] <= rect[1]:
+            continue
+        ink = own(layer.crop(rect))
+        halo = _ink_contrast_halo(ink, own, close_image)
+        halo.alpha_composite(ink)
+        layer.paste(halo, rect[:2])
+        close_image(halo)
+        close_image(ink)
+
+
+def _styled_link_rating(img: Image.Image) -> Image.Image:
+    """Extract dark rating ink, excluding the approved stock box's panel and printed edges."""
+    source = img.convert("RGBA")
+    if source.size != (46, 42):
+        source = source.resize((46, 42), Image.Resampling.LANCZOS)
+    ink = Image.new("RGBA", (46, 42))
+    for y in range(8, 33):
+        for x in range(8, 38):
+            brightest = max(source.getpixel((x, y))[:3])
+            alpha = max(0, int((180 - brightest) * 255 / 180 + 0.5))
+            ink.putpixel((x, y), (17, 17, 17, alpha))
+    return ink
 
 
 @lru_cache(maxsize=64)
 def _load_frame(rel: str) -> Image.Image:
-    """The frame at the resolved path rel, at card size with its artwork window cleared."""
-    with Image.open(_asset_path(rel)) as im:
-        resized = im.convert("RGBA").resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS)
-        return _ensure_frame_transparency(resized)
+    """The checked frame at the resolved path rel, at card size with its artwork window cleared."""
+    return prepare_source("frame", assets.decode(rel, "frame"))
 
 
 @lru_cache(maxsize=48)
 def _load_rgba(rel: str) -> Image.Image:
     """The attribute or icon at the resolved path rel."""
-    with Image.open(_asset_path(rel)) as im:
-        return im.convert("RGBA")
+    return assets.decode(rel, "image")
 
 
 def get_attribute_image(attr: str, asset_mode: str = "standard") -> Image.Image | None:
@@ -266,8 +682,7 @@ def get_back_image(back_mode: str, asset_mode: str = "standard") -> Image.Image 
 @lru_cache(maxsize=4)
 def _load_back(rel: str) -> Image.Image:
     """The back at the resolved path rel, at card size."""
-    with Image.open(_asset_path(rel)) as im:
-        return im.convert("RGB").resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS)
+    return prepare_source("back", assets.decode(rel, "back"))
 
 
 def decode_data_url_image(data_url: str) -> Image.Image | None:
@@ -597,7 +1012,7 @@ def _fitted_text_boxes(model: dict[str, Any]) -> list[dict[str, Any]]:
         )
     ]
     if is_pendulum:
-        px_, py_, pw_, ph_ = _PEND_TEXT
+        px_, py_, pw_, ph_ = pendulum_geometry(model.get("pendulumSize"))["pendDesc"]
         boxes.insert(
             0,
             dict(key="pendDesc", text=model.get("pendDesc") or "", x=px_, y=py_, width=pw_, max_h=ph_,
@@ -613,6 +1028,7 @@ def measure_card_text(model: dict[str, Any]) -> list[dict[str, Any]]:
     spaces aside (omitted), and how many lines the box holds at its largest size and at its
     smallest (mirrors measureCardText in js/renderer.js, which the app checks before it exports:
     Pillow's metrics are close to the browser's, not the same)."""
+    validate_composition_model(model)
     draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     result = []
     for box in _fitted_text_boxes(model):
@@ -735,76 +1151,124 @@ def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, head
 
 
 def render_card_image(
-    model: dict[str, Any], watermark: dict[str, Any] | None = None, asset_mode: str = "standard"
+    model: dict[str, Any],
+    watermark: dict[str, Any] | None = None,
+    asset_mode: str = "standard",
+    load=None,
+    artwork: Image.Image | None = None,
 ) -> Image.Image:
     """Renders a CardRenderModel dict into an 813x1185 RGBA Pillow Image. asset_mode picks the frame,
     attribute and icon files (resolve_asset_path); it does not change the text layout.
 
-    Raises AssetModeError for an unknown asset_mode, LosslessAssetsUnavailableError if a lossless
-    master fails to open."""
+    Raises AssetModeError for an unknown asset_mode, CompositionModelError for composition fields
+    that break C05, RequiredSourceUnavailableError for a source the inventory lacks and
+    LosslessAssetsUnavailableError if a lossless master fails to open. Every source is loaded before
+    anything is drawn (C05 draw order, composition_draw_plan).
+
+    A job passes load, which gives the image it already verified for an asset ID (every one of
+    composition_sources, the logo too), and the artwork it has loaded; asset_mode then picks nothing."""
     asset_mode = normalize_asset_mode(asset_mode)
     watermark = watermark or {}
+    validate_composition_model(model)
+    art = model.get("art")
+    if art is not None:
+        # The ordinary v1 raster has no retained C07 material or protected
+        # opacity plan. Even identity geometry may select a replacement
+        # foreground; legacy artwork URLs cannot authenticate that reference.
+        values = art.get("values") if isinstance(art, dict) else None
+        if (not isinstance(values, dict) or art.get("mode") != "normal" or art.get("identity") is not True
+                or not {"foreground", "background"}.issubset(art)
+                or art["foreground"] is not None or art["background"] is not None
+                or not is_opacity(values.get("frameOpacity"))
+                or values["frameOpacity"] != 1 or not is_layer_values(values.get("foreground"))
+                or values["foreground"] != {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1}):
+            raise CompositionModelError("art", "checked-material-unavailable",
+                                        "C07 artwork requires the checked front owner")
+    plan = composition_draw_plan(model, watermark)
+    sources = {
+        sid: load(sid) if load else load_composition_source(sid, asset_mode)
+        for sid in composition_sources(model, watermark)
+        if load or sid != "logo:effect"
+    }
     frame_type = model.get("frameType", "effect")
     category = model.get("cardCategory")
-    is_monster = category == "monster"
     is_skill = category == "skill"
     is_pendulum = bool(model.get("isPendulum"))
     title_color, passcode_color, set_code_color = _FRAME_STYLES.get(frame_type, _DEFAULT_STYLE)
+    composition_title = _COMPOSITION_TITLE_COLORS.get(model.get("frameStyle")) if category == "monster" else None
+    if composition_title is not None:
+        title_color = composition_title
+        # Style bodies replace the footer background too. Pendulum's set code remains on its
+        # light main effect panel rather than on the styled body.
+        passcode_color = "#f0f0f0" if composition_title == "#ffffff" else "#111111"
+        set_code_color = "#111111" if is_pendulum else passcode_color
 
     canvas = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (18, 18, 18, 255))
 
     # 1. Artwork layer (x=92, y=214, w=629, h=622)
-    artwork = load_artwork_image(model.get("artworkUrl", ""), model.get("artworkFallbackUrl", ""))
+    if artwork is None:
+        artwork = load_artwork_image(model.get("artworkUrl", ""), model.get("artworkFallbackUrl", ""))
     if artwork is not None:
         # Pendulum artwork also covers the Pendulum box, so the window shows its top part, as on real cards
-        _draw_cover_image(
-            canvas, artwork, *(_PEND_ART if is_pendulum else (92, 214, 629, 622)), align_top=is_pendulum
-        )
+        art = pendulum_geometry(model.get("pendulumSize"))["art"] if is_pendulum else (92, 214, 629, 622)
+        _draw_cover_image(canvas, artwork, *art, align_top=is_pendulum)
 
-    # 2. Frame layer
-    frame_img = get_frame_image(frame_type, model.get("linkArrows"), asset_mode)
+    # 2. Frame layer: the stock frame, a Link lit set, the marker-free Link base or a frame style
+    frame_img = sources[plan["frame"]]
     canvas.paste(frame_img, (0, 0), frame_img)
-    if frame_type == "link":
-        _paste_link_rating(canvas, model, asset_mode)
 
-    # 3. Attribute & Level / Spell-Trap icons
-    attr_img = get_attribute_image(model.get("attribute", ""), asset_mode)
-    if attr_img is not None:
-        attr_resized = attr_img.resize((ATTR_SIZE, ATTR_SIZE), Image.Resampling.LANCZOS)
-        canvas.paste(attr_resized, (ATTR_X, ATTR_Y), attr_resized)
+    # 3. Outer border finish (the normal border is the frame's own), Link markers and rating, the
+    # Attribute and its label, then the stars or the Spell/Trap header and icon
+    if plan["border"]:
+        canvas.paste(sources[plan["border"]], (0, 0), sources[plan["border"]])
+    if plan["donor"]:
+        # A baked Link with a manual rating: the digit box comes from a frame that prints that rating
+        x, y, w, h = plan["donor"]["rect"]
+        patch = sources[plan["donor"]["assetId"]].crop((x, y, x + w, y + h))
+        canvas.paste(patch, (x, y), patch)
+    for marker in plan["markers"]:
+        _paste_in_rect(canvas, sources[marker["assetId"]], marker["rect"])
+    if plan["digit"]:
+        digit = sources[plan["digit"]["assetId"]]
+        if plan["frame"].startswith("frame:style/"):
+            digit = _styled_link_rating(digit)
+        _paste_in_rect(canvas, digit, plan["digit"]["rect"])
 
     draw = ImageDraw.Draw(canvas)
-    attr_label = model.get("attributeLabel") or model.get("attribute") or ""
-    if attr_label:
-        attr_font = get_font("attribute", ATTR_LABEL_FONT_SIZE)
-        draw.text((ATTR_X + ATTR_SIZE / 2, ATTR_Y + ATTR_LABEL_OFFSET_Y), str(attr_label).strip().upper(), font=attr_font, fill="#ffffff", anchor="mm")
+    if plan["attribute"]:
+        attr_img = sources[plan["attribute"]["assetId"]]
+        attr_resized = attr_img.resize((ATTR_SIZE, ATTR_SIZE), Image.Resampling.LANCZOS)
+        canvas.paste(attr_resized, (ATTR_X, ATTR_Y), attr_resized)
+        # The label goes with its orb only, once; a prelettered badge carries its own word
+        attribute = str(model.get("attribute") or "").upper()
+        attr_label = "" if attribute in EXTRA_ATTRIBUTE_KEYS else (model.get("attributeLabel") or attribute)
+        if attr_label:
+            attr_font = get_font("attribute", ATTR_LABEL_FONT_SIZE)
+            label_xy = (ATTR_X + ATTR_SIZE / 2, ATTR_Y + ATTR_LABEL_OFFSET_Y)
+            label = str(attr_label).strip().upper()
+            # Narrowed to 80 px like the browser's label (C05 max width when separate)
+            if draw.textlength(label, font=attr_font) > ATTR_LABEL_MAX_WIDTH:
+                _draw_compressed_text(canvas, label, *label_xy, ATTR_LABEL_MAX_WIDTH, attr_font, "#ffffff", anchor="mm")
+            else:
+                draw.text(label_xy, label, font=attr_font, fill="#ffffff", anchor="mm")
 
-    if is_monster:
-        level = int(model.get("level") or 0)
-        is_rank = model.get("levelStyle") == "rank"
-        star_img = get_icon_image(
-            "dark-synchro" if frame_type == "dark-synchro" else "rank" if is_rank else "level", asset_mode
-        )
-        from_left = is_rank or model.get("levelSide") == "left"
-        if star_img is not None and level > 0:
-            star_resized = star_img.resize((46, 46), Image.Resampling.LANCZOS)
-            for i in range(min(level, 13 if is_rank else 12)):
-                # Rank stars, and a Dark Synchro's Level stars on the left, run left to right from the
-                # left edge; other Level stars right to left
-                sx = 83 + i * (46 + 5) if from_left else 730 - 46 - i * (46 + 5)
-                canvas.paste(star_resized, (sx, 148), star_resized)
-    elif is_skill or category == "token":
-        pass  # no attribute, Level or header (Skill: the type line goes in the text box; non-monster Token: none)
-    else:
+    if plan["stars"]:
+        # Rank stars, and a Dark Synchro's Level stars on the left, run left to right from the left
+        # edge; other Level stars right to left; up to 13 either way (star_rects)
+        star_resized = sources[plan["stars"]["assetId"]].resize((46, 46), Image.Resampling.LANCZOS)
+        for sx, sy, _, _ in plan["stars"]["rects"]:
+            canvas.paste(star_resized, (sx, sy), star_resized)
+    if category in ("spell", "trap"):
         header_text = model.get("typeLine") or model.get("spellTrapHeader") or ""
-        icon_key = model.get("spellTrapIcon")
-        icon_img = get_icon_image(icon_key, asset_mode) if icon_key else None
+        icon_img = sources[plan["spellTrapIcon"]] if plan["spellTrapIcon"] else None
         # Empty words keep the brackets around a chosen icon; with no icon either, nothing prints
         _draw_spell_trap_header(canvas, draw, header_text, icon_img)
+    # Skill cards and non-monster Tokens print no attribute, Level or header (Skill: the type line goes
+    # in the text box)
 
     # 4. Optional subtle effect-box watermark logo
     if watermark.get("effectLogo"):
-        logo = get_effect_logo_image()
+        logo = sources["logo:effect"] if load else get_effect_logo_image()
         if logo is not None:
             size = 185
             logo_resized = logo.resize((size, size), Image.Resampling.LANCZOS)
@@ -814,13 +1278,11 @@ def render_card_image(
 
     # 4b. Pendulum box: scales in the side columns, Pendulum Effect in the middle
     if is_pendulum:
-        # Left and right Scales can be edited apart; models without them use the shared pendScale
+        # An omitted side uses the legacy shared scale; None explicitly leaves that side blank.
         shared_scale = model.get("pendScale")
         scale_font = get_font("pendulum_scale", _PEND_SCALE_SIZE)
         for sx, key in zip(_PEND_SCALE_X, ("pendScaleLeft", "pendScaleRight")):
-            scale = model.get(key)
-            if scale is None:
-                scale = shared_scale
+            scale = model.get(key, shared_scale)
             if scale is not None:
                 draw.text((sx, _PEND_SCALE_Y), str(scale), font=scale_font, fill="#111111", anchor="ms")
         if model.get("pendDesc"):
@@ -842,12 +1304,25 @@ def render_card_image(
         )
     _draw_fitted_text(draw, box)
 
-    if is_monster:
+    if category == "monster":
         stats_font = get_font("type_bold", 30)
+        # Styled non-Link panels leave stat ink to the semantic layout, including Legendary's
+        # statless variant. Link's styled surface already carries the ATK and LINK- labels.
+        if composition_title is not None and frame_type not in ("link", "legendary"):
+            draw.rectangle((65, 1075, 748, 1076), fill="#111111")
+            draw.text((506, 1106), "ATK/", font=stats_font, fill="#111111", anchor="rs")
+            draw.text((672, 1106), "DEF/", font=stats_font, fill="#111111", anchor="rs")
         if model.get("atk") is not None:
-            draw.text((510, 1106), str(model["atk"]), font=stats_font, fill="#111111", anchor="ls")
+            if composition_title is not None:
+                width = 84 if frame_type == "link" else 75
+                _draw_compressed_text(canvas, str(model["atk"]), 510, 1106, width, stats_font, "#111111", anchor="ls")
+            else:
+                draw.text((510, 1106), str(model["atk"]), font=stats_font, fill="#111111", anchor="ls")
         if model.get("def") is not None:
-            draw.text((676, 1106), str(model["def"]), font=stats_font, fill="#111111", anchor="ls")
+            if composition_title is not None:
+                _draw_compressed_text(canvas, str(model["def"]), 676, 1106, 68, stats_font, "#111111", anchor="ls")
+            else:
+                draw.text((676, 1106), str(model["def"]), font=stats_font, fill="#111111", anchor="ls")
 
     # Bottom row from the left: the passcode (Skill cards have none), then on Pendulum frames the
     # edition, each narrowed to its width, 24 px apart (mirrors renderTextLayer in js/renderer.js)
@@ -938,3 +1413,2510 @@ def apply_bleed(img: Image.Image, bleed_px: int) -> Image.Image:
     # Center card
     out.paste(src, (bleed_px, bleed_px))
     return out
+
+
+# Prospective checked ordinary projection; keep raw checked records and actual existing legacy
+# render path separate. All geometry/role inputs mirror P05 projectOrdinaryRoles.
+_ORDINARY_SPACE = frozenset("\u0009\u000A\u000B\u000C\u000D\u0020\u00A0\u1680"
+                            "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A"
+                            "\u2028\u2029\u202F\u205F\u3000\uFEFF")
+_ORDINARY_EFFECT_SPACE = _ORDINARY_SPACE - {"\uFEFF"} | {"\u0085"}
+_ORDINARY_TRIM = "".join(_ORDINARY_SPACE)
+
+
+def _ordinary_scalar_string(text: Any) -> bool:
+    return isinstance(text, str) and not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _ordinary_words(text: str) -> list[str]:
+    words = []
+    start = None
+    for i, ch in enumerate(text):
+        if ch in _ORDINARY_SPACE:
+            if start is not None:
+                words.append(text[start:i])
+                start = None
+        elif start is None:
+            start = i
+    if start is not None:
+        words.append(text[start:])
+    return words
+
+
+def _checked_edition_parts(model: dict, plan: dict) -> list[dict]:
+    if (not isinstance(plan, dict) or set(plan) != {"choice", "text", "isCustom", "stretch", "parts"}
+            or not _ordinary_scalar_string(plan["text"]) or type(plan["isCustom"]) is not bool
+            or plan["text"] != model["edition"] or plan["isCustom"] != model["editionIsCustom"]
+            or not isinstance(plan["parts"], list)):
+        raise CompositionModelError("edition", "type", "Missing or mismatched checked edition plan")
+    expected = resolve_edition({"choice": plan["choice"], "custom": plan["text"] if plan["isCustom"] else ""},
+                               {"choice": "none", "custom": ""})
+    if (expected != plan or type(plan["stretch"]) not in (int, float)
+            or any(not isinstance(part, dict) or type(part.get("size")) is not int or type(part.get("rise")) is not int
+                   for part in plan["parts"])):
+        raise CompositionModelError("edition", "type", "Mismatched checked edition parts")
+    return expected["parts"]
+
+
+def project_ordinary_roles(model: dict, watermark: dict, edition_plan: dict,
+                           draw_plan: dict, title_plan: dict | None) -> list[dict]:
+    """Pure paired role projection. Draw/title plans are from the exact checked model.
+    Every row input has the exact five P06 keys; P05 field/ordinal/part/geometry are external.
+    """
+    validate_composition_model(model)
+    for key in ("name", "typeLine", "desc", "pendDesc", "passcode", "setCode", "edition", "watermarkText"):
+        if key not in model or not _ordinary_scalar_string(model[key]):
+            raise CompositionModelError(key, "type")
+    for key in ("isPendulum", "isNormalMonster", "editionIsCustom", "descSyntax", "pendDescSyntax",
+                "descShrink", "pendDescShrink"):
+        if key not in model or type(model[key]) is not bool:
+            raise CompositionModelError(key, "type")
+    if model.get("frameStyle") not in FRAME_STYLE_KEYS or model.get("pendulumSize") not in PENDULUM_SIZES:
+        raise CompositionModelError("model", "type", "Checked display choices unavailable")
+    for key in ("atk", "def"):
+        if key not in model or (model[key] is not None and not _ordinary_scalar_string(model[key])):
+            raise CompositionModelError(key, "type")
+    for key in ("pendScaleLeft", "pendScaleRight"):
+        if key not in model or (model[key] is not None and (not _is_int(model[key]) or not 0 <= model[key] <= 13)):
+            raise CompositionModelError(key, "type")
+    if (not isinstance(watermark, dict) or watermark.get("mode") not in ("none", "bottom", "diagonal")
+            or not isinstance(draw_plan, dict) or "attribute" not in draw_plan or "spellTrapIcon" not in draw_plan
+            or (draw_plan["spellTrapIcon"] is not None and not isinstance(draw_plan["spellTrapIcon"], str))
+            or (title_plan is not None and (not isinstance(title_plan, dict) or "recipeProvider" not in title_plan))):
+        raise CompositionModelError("model", "type", "Missing checked draw/title/watermark plan")
+    parts = _checked_edition_parts(model, edition_plan)
+    roles = []
+
+    def add(role, field, part, text, geometry, *, syntax=False, italic=False, metric_font_ids=()):
+        roles.append({"ordinal": len(roles), "field": field, "part": part, "input": {
+            "role": role, "text": text, "syntax": syntax, "italic": italic, "metricFontIds": list(metric_font_ids),
+        }, "geometry": geometry})
+
+    def literal(role, field, part, text, geometry, metric_font_ids=()):
+        displayed = _single_line(text)
+        if displayed != "":
+            add(role, field, part, displayed, geometry, metric_font_ids=metric_font_ids)
+
+    def fixed(x, y, size, anchor, max_width=None, small_caps_ratio=None):
+        return {"kind": "literal", "x": x, "y": y, "size": size, "anchor": anchor,
+                "maxWidth": max_width, "smallCapsRatio": small_caps_ratio, "baselineRule": "fixed"}
+
+    def effect(key, rect, min_size, max_size, italic):
+        text, syntax, shrink = model[key], model[f"{key}Syntax"], model[f"{key}Shrink"]
+        parsed = parse_effect_text(text, syntax=syntax, italic=italic)
+        measures = any(line["text"] != "" if line["grouped"] else any(ch not in _ORDINARY_EFFECT_SPACE for ch in line["text"])
+                       for line in parsed["lines"])
+        baseline_font_id = "font:lore_italic" if italic else "font:effect"
+        x, y, width, max_height = rect
+        add(key, key, 0, text, {"kind": "effect", "x": x, "y": y, "width": width, "maxHeight": max_height,
+                               "minSize": min_size, "maxSize": max_size, "shrink": shrink,
+                               "baselineRule": "row-ascent", "baselineFontId": baseline_font_id},
+            syntax=syntax, italic=italic, metric_font_ids=[baseline_font_id] if measures else [])
+
+    if draw_plan["attribute"] is not None:
+        baked = model.get("attribute") in EXTRA_ATTRIBUTE_KEYS
+        label = "" if baked else model.get("attributeLabel")
+        if (not _ordinary_scalar_string(label) or (not baked and label == "")
+                or label != label.strip(_ORDINARY_TRIM) or label != label.upper()):
+            raise CompositionModelError("attributeLabel", "type")
+        literal("attributeLabel", "attributeLabel", 0, label,
+                dict(fixed(718.5, 67, 12, "center-middle", 80), baselineRule="middle-primary"), ["font:attribute"])
+    if model["cardCategory"] in ("spell", "trap"):
+        header = _single_line(model["typeLine"]).strip(_ORDINARY_TRIM)
+        if header.startswith("["):
+            header = header[1:]
+        if header.endswith("]"):
+            header = header[:-1]
+        words = _ordinary_words(header)
+        if words or draw_plan["spellTrapIcon"] is not None:
+            shared = {"kind": "header", "leftX": 80, "rightX": 733, "y": 184, "size": 40, "smallCapsRatio": 0.785,
+                      "tracking": 1, "wordGap": 16, "bracketGap": 8, "iconId": draw_plan["spellTrapIcon"], "iconSize": 42,
+                      "iconGap": 6, "closingGap": 3, "iconY": 151, "baselineRule": "fixed"}
+            literal("spellTrapHeader", "typeLine", 0, "[", dict(shared, partKind="open"))
+            for i, word in enumerate(words):
+                literal("spellTrapHeader", "typeLine", i + 1, word, dict(shared, partKind="word"))
+            literal("spellTrapHeader", "typeLine", len(words) + 1, "]", dict(shared, partKind="close"))
+    if model["isPendulum"]:
+        if model["pendScaleLeft"] is not None:
+            literal("pendScaleLeft", "pendScaleLeft", 0, str(model["pendScaleLeft"]), fixed(84.5, 862, 50, "center-baseline"))
+        if model["pendScaleRight"] is not None:
+            literal("pendScaleRight", "pendScaleRight", 0, str(model["pendScaleRight"]), fixed(728.5, 862, 50, "center-baseline"))
+        effect("pendDesc", pendulum_geometry(model["pendulumSize"])["pendDesc"], 11, 21, False)
+    if title_plan is None:
+        literal("legacyTitle", "name", 0, model["name"], fixed(60, 114, 80, "left-baseline", 618, 0.76))
+    printed_type = model["cardCategory"] in ("monster", "skill") and model["typeLine"].strip(_ORDINARY_TRIM) != ""
+    box_top = 899 if model["isPendulum"] else 893
+    if printed_type:
+        literal("typeLine", "typeLine", 0, model["typeLine"], fixed(62, box_top + 23, 30, "left-baseline", 689, 0.785))
+    height = (160 if model["isPendulum"] else 166) if model["cardCategory"] == "monster" else 218
+    effect("desc", (62, box_top + (33 if printed_type else 0), 689, height - (33 if printed_type else 0)),
+           13, 25, model["isNormalMonster"])
+
+    is_link = model["frameType"] == "link"
+    if model["cardCategory"] == "monster":
+        styled = model["frameStyle"] != "auto"
+        if styled and not is_link and model["frameType"] != "legendary":
+            literal("statLabel", "atk", 0, "ATK/", fixed(506, 1106, 30, "right-baseline"))
+            literal("statLabel", "def", 0, "DEF/", fixed(672, 1106, 30, "right-baseline"))
+        if model["atk"] is not None:
+            literal("statValue", "atk", 1, model["atk"], fixed(510, 1106, 30, "left-baseline", (84 if is_link else 75) if styled else None))
+        if model["def"] is not None:
+            literal("statValue", "def", 1, model["def"], fixed(676, 1106, 30, "left-baseline", 68 if styled else None))
+
+    def edition(bottom):
+        x = 44 if bottom else (150 if is_link else 85)
+        y = 1150 if bottom else 872
+        max_width = 240 if bottom else (205 if is_link else 300)
+        for i, part in enumerate(parts):
+            literal("editionWide" if part["font"] == "edition_wide" else "edition", "edition", i, part["text"],
+                    {"kind": "edition", "x": x, "y": y, "size": part["size"], "rise": part["rise"],
+                     "stretch": edition_plan["stretch"], "maxWidth": max_width, "bottomFlow": bottom, "baselineRule": "fixed"})
+
+    if model["cardCategory"] != "skill":
+        literal("passcode", "passcode", 0, model["passcode"],
+                dict(fixed(44, 1150, 23, "left-baseline", 150 if model["isPendulum"] else 240), bottomFlow=True, gapAfter=24))
+    if model["isPendulum"]:
+        edition(True)
+    literal("setCode", "setCode", 0, model["setCode"], fixed(66, 1106, 22, "left-baseline", 300) if model["isPendulum"]
+            else fixed(664 if is_link else 728, 872, 22, "right-baseline", 209 if is_link else 300))
+    if not model["isPendulum"]:
+        edition(False)
+    if watermark["mode"] == "bottom":
+        literal("bottomWatermark", "watermarkText", 0, model["watermarkText"],
+                dict(fixed(772, 1150, 19, "right-baseline", 460), limitFromBottomRow=True))
+    elif watermark["mode"] == "diagonal":
+        literal("diagonalWatermark", "watermarkText", 0, model["watermarkText"],
+                dict(fixed(406.5, 525, 34, "center-middle", 680), baselineRule="middle-primary", angle=-35), ["font:type_bold"])
+    return roles
+
+
+def plan_ordinary_projection(roles: list, policy) -> dict:
+    """Pass the checked ordered inputs to the applied P06 pure selector.
+
+    The caller supplies the independently trusted immutable face policy.
+    Returned source entries are expectations, pending actual face verification.
+    """
+    if not isinstance(roles, list):
+        raise TypeError("Invalid ordinary role projection")
+    plan = plan_ordinary_roles([row["input"] for row in roles], policy)
+    if (not isinstance(plan, dict) or not isinstance(plan.get("roles"), (list, tuple))
+            or len(plan["roles"]) != len(roles) or not isinstance(plan.get("faces"), (list, tuple))
+            or plan.get("policyRevision") != policy.revision):
+        raise TypeError("Incomplete ordinary plan")
+    required = {}
+    for index, row in enumerate(roles):
+        selected = plan["roles"][index]
+        if (row["ordinal"] != index or not isinstance(selected, dict)
+                or not isinstance(selected.get("faces"), (list, tuple)) or not isinstance(selected.get("clusters"), (list, tuple))
+                or any(selected.get(key) != row["input"][key] for key in ("role", "text", "syntax", "italic"))
+                or list(selected["metricFontIds"]) != row["input"]["metricFontIds"]
+                or selected.get("policyRevision") != plan["policyRevision"]):
+            raise TypeError("Mismatched ordinary role plan")
+        expected_ids = list(dict.fromkeys([*row["input"]["metricFontIds"], *[cluster["fontId"] for cluster in selected["clusters"]]]))
+        if (len(expected_ids) != len(selected["faces"]) or any(
+                not isinstance(face, dict) or set(face) != {"fontId", "version", "path", "sha256"}
+                or face["fontId"] != expected_ids[i]
+                or not isinstance(face["version"], str) or not face["version"] or not isinstance(face["path"], str) or not face["path"]
+                or not isinstance(face["sha256"], str) or len(face["sha256"]) != 64
+                or any(ch not in "0123456789abcdef" for ch in face["sha256"])
+                for i, face in enumerate(selected["faces"]))):
+            raise TypeError("Incomplete or invalid ordinary role face list")
+        for face in selected["faces"]:
+            font_id = face["fontId"]
+            if font_id in required:
+                prior = required[font_id]
+                if prior["identity"] != face:
+                    raise TypeError("Conflicting ordinary face identity")
+                prior["roleIndices"].append(index)
+            else:
+                required[font_id] = {"assetId": font_id, "variants": "shared", "identity": dict(face), "roleIndices": [index]}
+    entries = list(required.values())
+    if [entry["identity"] for entry in entries] != list(plan["faces"]):
+        raise TypeError("Mismatched ordinary face closure")
+    return {"roles": roles, "plan": plan, "sourceEntries": entries}
+
+
+def _ordinary_paint_stroke_radius(cluster, role, policy):
+    """Resolve checked paint treatment for exactly the installed face and style."""
+    if cluster["fontId"] != cluster["primaryId"]:
+        return None
+    if cluster["styleId"] == "intrinsic" and not cluster["bold"] and cluster["paintText"] == cluster["text"]:
+        return 0
+    if (
+        policy is not ordinary_face_policy or policy.revision != "p06-ordinary-face-policy-v4"
+        or cluster["role"] != role or role not in ("desc", "pendDesc")
+        or type(cluster["start"]) is not int or type(cluster["end"]) is not int
+        or not 0 <= cluster["start"] < cluster["end"] <= 2**53 - 1
+    ):
+        return None
+    if (
+        cluster["styleId"] == "intrinsic" and cluster["bold"] is False and cluster["italic"] is False
+        and cluster["fontId"] == "font:effect" and cluster["text"] == "e\u0301" and cluster["paintText"] == "é"
+        and cluster["end"] - cluster["start"] == 2
+    ):
+        return 0
+    if (
+        cluster["styleId"] == "effect-bold-stroke-1px" and cluster["bold"] is True
+        and type(cluster["italic"]) is bool
+        and cluster["fontId"] == ("font:lore_italic" if cluster["italic"] else "font:effect")
+        and cluster["paintText"] == cluster["text"] and len(cluster["text"]) == 1
+        and cluster["end"] - cluster["start"] == 1
+    ):
+        return 1
+    return None
+
+
+def plan_checked_ordinary_front(model: dict, watermark: dict, edition_plan: dict,
+                                policy, *, title_plan: dict | None, frame_opacity: float = 1) -> dict:
+    """Plan the ordinary text contribution of one owner-checked effective model.
+
+    The caller provides its verified same-model edition and title plans, including
+    explicit legacy-title absence, and the accepted face policy. Geometry comes
+    from this model's native draw plan. Actual font loading, metric measurement
+    and painting require the checked source and engine context after this step.
+    """
+    draw_plan = composition_draw_plan(model, watermark, frame_opacity)
+    has_selected_title = any(key in model for key in ("namePreset", "namePattern", "nameFont"))
+    if has_selected_title != (title_plan is not None):
+        raise CompositionModelError("name", "unavailable", "Checked title plan does not match model selection")
+    roles = project_ordinary_roles(model, watermark, edition_plan, draw_plan, title_plan)
+    ordinary = plan_ordinary_projection(roles, policy)
+    for role_index, row in enumerate(roles):
+        # Use the same checked primary-face styles and native small-caps subset as JS.
+        small_caps = row["geometry"].get("smallCapsRatio") is not None
+        for cluster in ordinary["plan"]["roles"][role_index]["clusters"]:
+            if (_ordinary_paint_stroke_radius(cluster, row["input"]["role"], policy) is None
+                    or (small_caps and not all(" " <= ch <= "~" for ch in cluster["text"]))):
+                raise OrdinaryTextUnavailable(row["input"]["role"], "unsupported-paint-style",
+                                              start=cluster["start"], end=cluster["end"],
+                                              font_id=cluster["fontId"], role_index=role_index)
+    return {"drawPlan": draw_plan, "titlePlan": title_plan, "ordinary": ordinary}
+
+
+def _checked_native_snapshot(value):
+    """Read a privately owned, recursively immutable JSON record."""
+    if type(value) is MappingProxyType and all(type(key) is str for key in value):
+        return {key: _checked_native_snapshot(item) for key, item in value.items()}
+    if type(value) is tuple:
+        return [_checked_native_snapshot(item) for item in value]
+    if value is None or type(value) in (str, bool, int):
+        return value
+    if type(value) is float and math.isfinite(value):
+        return value
+    raise OrdinaryTextUnavailable("ordinary", "invalid-owner-material")
+
+
+def _place_checked_native_roles(measured_roles):
+    """The paired browser role geometry, applied to Pillow's measured tokens."""
+    placements = []
+    header_icon = None
+    bottom_row_x = 44
+
+    def limited_scale(extent, width, stretch=1):
+        if width is None:
+            return stretch
+        if not math.isfinite(width) or width <= 0:
+            raise OrdinaryTextUnavailable("ordinary", "unmeasurable")
+        return min(stretch, width / extent) if extent > 0 else stretch
+
+    def left_ink(result):
+        return min(0, result["measure"]["left"])
+
+    def place(result, x, baseline_y, scale, gap_shifts=()):
+        placements.append({"result": result, "x": x, "baselineY": baseline_y,
+                           "scaleX": scale, "gapShifts": gap_shifts})
+
+    at = 0
+    while at < len(measured_roles):
+        result = measured_roles[at]
+        g = result["row"]["geometry"]
+        if g["kind"] == "effect":
+            placements.append({"result": result, "paintRows": result["paintRows"]})
+            at += 1
+            continue
+        if g["kind"] in ("header", "edition"):
+            group = []
+            while at < len(measured_roles) and measured_roles[at]["row"]["geometry"]["kind"] == g["kind"]:
+                group.append(measured_roles[at])
+                at += 1
+            if g["kind"] == "header":
+                opening, closing, words = group[0], group[-1], group[1:-1]
+                if (len(group) < 2 or opening["row"]["geometry"]["partKind"] != "open"
+                        or closing["row"]["geometry"]["partKind"] != "close"
+                        or any(word["row"]["geometry"]["partKind"] != "word" for word in words)):
+                    raise OrdinaryTextUnavailable("spellTrapHeader", "unmeasurable")
+                widths = [word["measure"]["extent"] + len(word["trackingCuts"]) * g["tracking"] for word in words]
+                words_width = sum(widths) + (g["wordGap"] + g["tracking"]) * max(0, len(words) - 1)
+                has_icon = g["iconId"] is not None
+                tail = g["iconGap"] + g["iconSize"] + g["closingGap"] if has_icon else g["bracketGap"]
+                fixed = opening["measure"]["extent"] + g["bracketGap"] + tail + closing["measure"]["extent"]
+                room = g["rightX"] - g["leftX"] - fixed
+                if room < 0 or (words_width > 0 and room <= 0):
+                    raise OrdinaryTextUnavailable("spellTrapHeader", "unmeasurable")
+                scale = min(1, room / words_width) if words_width > 0 else 1
+                x = g["rightX"] - fixed - words_width * scale
+                place(opening, x - left_ink(opening), g["y"], 1)
+                x += opening["measure"]["extent"] + g["bracketGap"]
+                for i, (word, width) in enumerate(zip(words, widths)):
+                    if i:
+                        x += (g["wordGap"] + g["tracking"]) * scale
+                    place(word, x - left_ink(word) * scale, g["y"], scale,
+                          [(cut, g["tracking"]) for cut in word["trackingCuts"]])
+                    x += width * scale
+                if has_icon:
+                    x += g["iconGap"]
+                    header_icon = {"assetId": g["iconId"], "x": x, "y": g["iconY"],
+                                   "width": g["iconSize"], "height": g["iconSize"]}
+                    x += g["iconSize"] + g["closingGap"]
+                else:
+                    x += g["bracketGap"]
+                place(closing, x - left_ink(closing), g["y"], 1)
+            else:
+                advance = left = right = 0
+                offsets = []
+                for part in group:
+                    measure = part["measure"]
+                    offsets.append(advance)
+                    left = min(left, advance + measure["left"])
+                    right = max(right, advance + measure["right"])
+                    advance += measure["advance"]
+                extent = max(advance, right) - left
+                scale = limited_scale(extent, g["maxWidth"], g["stretch"])
+                anchor_x = bottom_row_x if g["bottomFlow"] else g["x"]
+                for part, offset in zip(group, offsets):
+                    place(part, anchor_x + (offset - left) * scale,
+                          g["y"] - part["row"]["geometry"]["rise"], scale)
+                if g["bottomFlow"]:
+                    bottom_row_x += extent * scale + 24
+            continue
+        if g["kind"] != "literal":
+            raise OrdinaryTextUnavailable("ordinary", "unmeasurable")
+        width = min(g["maxWidth"], g["x"] - bottom_row_x) if g.get("limitFromBottomRow") else g["maxWidth"]
+        scale = limited_scale(result["measure"]["extent"], width)
+        occupied = result["measure"]["extent"] * scale
+        start = g["x"]
+        if g["anchor"] == "right-baseline":
+            start -= occupied
+        elif g["anchor"] in ("center-baseline", "center-middle"):
+            start -= occupied / 2
+        place(result, start - left_ink(result) * scale, g["y"] + result["measure"]["baselineOffset"], scale)
+        if g.get("bottomFlow"):
+            bottom_row_x = g["x"] + occupied + g["gapAfter"]
+        at += 1
+    return placements, header_icon, bottom_row_x
+
+
+def prepare_checked_ordinary_text(job, front, *, operation, generation, is_current, frame_opacity=1):
+    """Prepare one native ordinary layer for an actual checked request attempt.
+
+    The P04/P02 owner must bind this exact recursively immutable front and its
+    complete ordered copies to the accepted operation, actual Job and generation.
+    is_current(operation, job, generation, front, copy_ids) verifies that association.
+    P04 prepare_job_face supplies the retained registered bytes and size-specific
+    decoded face. An image-only Job cannot establish the owner association.
+    """
+    # pdf_builder imports this renderer. Resolve its actual producer only at
+    # the checked entry point, after both modules have been initialized.
+    from .pdf_builder import Job, prepare_job_face
+
+    if (type(job) is not Job or type(job.job_id) is not str or not job.job_id
+            or type(job.attempt) is not int or job.attempt < 0 or operation is None
+            or type(generation) is not int or generation < 0 or not callable(is_current)
+            or type(front) is not MappingProxyType
+            or set(front) != {"tileId", "editGroupId", "copyIds", "model", "watermark", "editionPlan",
+                              "titlePlan", "drawPlan", "ordinary"}
+            or any(type(front[key]) is not str or not front[key] for key in ("tileId", "editGroupId"))
+            or type(front["copyIds"]) is not tuple or not front["copyIds"]
+            or any(type(copy_id) is not str or not copy_id for copy_id in front["copyIds"])
+            or len(set(front["copyIds"])) != len(front["copyIds"])):
+        raise OrdinaryTextUnavailable("ordinary", "invalid-owner-material")
+    accepted_copy_ids = front["copyIds"]
+    accepted_job_id, accepted_attempt = job.job_id, job.attempt
+    lock = threading.RLock()
+    released = False
+    layer = None
+    scratch = []
+    leases = {}
+    faces = {}
+    snapshot = None
+    snapshot_json = None
+    source_results = ()
+
+    def own(image):
+        scratch.append(image)
+        return image
+
+    def close_image(image):
+        image.close()
+        scratch[:] = [item for item in scratch if item is not image]
+
+    def face_owner_current(current_operation, current_job, current_generation, current_copies):
+        return (current_operation is operation and current_job is job and current_generation == generation
+                and current_copies == accepted_copy_ids
+                and is_current(operation, job, generation, front, accepted_copy_ids) is True)
+
+    def assert_current(*, check_snapshot=False):
+        with lock:
+            if (released or job.job_id != accepted_job_id or job.attempt != accepted_attempt
+                    or front["copyIds"] is not accepted_copy_ids
+                    or not face_owner_current(operation, job, generation, accepted_copy_ids)):
+                raise OrdinaryTextUnavailable("ordinary", "changed-owner-material")
+            if (check_snapshot and json.dumps(_checked_native_snapshot(front), sort_keys=True,
+                                             allow_nan=False) != snapshot_json):
+                raise OrdinaryTextUnavailable("ordinary", "changed-owner-material")
+            for lease in leases.values():
+                lease.assert_current()
+
+    def release():
+        nonlocal released, layer, source_results
+        with lock:
+            released = True
+            source_results = ()
+            failure = None
+            for image in list(scratch):
+                try:
+                    close_image(image)
+                except BaseException as error:
+                    if failure is None:
+                        failure = error
+            try:
+                if layer is not None:
+                    layer.close()
+                    layer = None
+            except BaseException as error:
+                if failure is None:
+                    failure = error
+            finally:
+                faces.clear()
+            for font_id, lease in list(leases.items()):
+                try:
+                    lease.revoke()
+                    del leases[font_id]
+                except BaseException as error:
+                    if failure is None:
+                        failure = error
+            if failure is not None:
+                raise failure
+
+    def source_failure(font_id, reason):
+        return assets.RequiredAssetUnavailableError(
+            "The checked card font could not be used.",
+            [{"assetId": font_id, "copyIds": list(accepted_copy_ids),
+              "failures": [{"variant": "shared", "reason": reason}], "standardUsable": None}],
+        )
+
+    def role_failure(row, reason, **detail):
+        return OrdinaryTextUnavailable(row["input"]["role"], reason, role_index=row["ordinal"], **detail)
+
+    try:
+        assert_current()
+        snapshot = _checked_native_snapshot(front)
+        snapshot_json = json.dumps(snapshot, sort_keys=True, allow_nan=False)
+        model = snapshot["model"]
+        # Authenticate the complete accepted projection against the native P05
+        # projector and installed reviewed P06 policy, using this same snapshot.
+        expected = plan_checked_ordinary_front(
+            model, snapshot["watermark"], snapshot["editionPlan"], ordinary_face_policy,
+            title_plan=snapshot["titlePlan"], frame_opacity=frame_opacity,
+        )
+        supplied = {key: snapshot[key] for key in ("drawPlan", "titlePlan", "ordinary")}
+        if json.dumps(expected, sort_keys=True, allow_nan=False) != json.dumps(supplied, sort_keys=True, allow_nan=False):
+            raise OrdinaryTextUnavailable("ordinary", "invalid-owner-material")
+        projection = expected["ordinary"]
+        assert_current(check_snapshot=True)
+        for entry in projection["sourceEntries"]:
+            font_id, identity = entry["assetId"], entry["identity"]
+            if (font_id in leases or identity != ordinary_face_policy.identity(font_id)
+                    or entry["variants"] != "shared"):
+                raise source_failure(font_id, "invalid")
+            assert_current()
+            try:
+                lease = prepare_job_face(job, identity, style_id="intrinsic", operation=operation,
+                                         generation=generation, copy_ids=accepted_copy_ids, is_current=face_owner_current)
+            except assets.NativeFaceStaleError:
+                raise
+            except assets.SourceError as error:
+                raise source_failure(font_id, error.reason) from error
+            if type(lease) is not assets.NativeFaceLease:
+                raise source_failure(font_id, "invalid")
+            leases[font_id] = lease
+            if lease.identity != identity or lease.style_id != "intrinsic" or lease.copy_ids != accepted_copy_ids:
+                raise source_failure(font_id, "invalid")
+            assert_current()
+
+        def face_for(font_id, size):
+            assert_current()
+            if font_id not in leases or type(size) is not int or size <= 0:
+                raise source_failure(font_id, "invalid")
+            key = (font_id, size)
+            # P04 retains verified bytes and the actual binary-stream face. Use
+            # its size-specific handle for every metric and paint operation.
+            try:
+                face = leases[font_id].font_for(size)
+            except assets.NativeFaceStaleError:
+                raise
+            except assets.SourceError as error:
+                raise source_failure(font_id, error.reason) from error
+            if (not isinstance(face, ImageFont.FreeTypeFont) or face.size != size
+                    or (key in faces and faces[key] is not face)):
+                raise source_failure(font_id, "invalid")
+            faces[key] = face
+            assert_current()
+            return face
+
+        def measure_span(row, clusters, size, metric_ids):
+            g = row["geometry"]
+            if not clusters or list(metric_ids) != row["input"]["metricFontIds"]:
+                raise role_failure(row, "unmeasurable")
+            runs = []
+            advance = left = right = 0
+            at = 0
+            tracked = g["kind"] == "header" and g["partKind"] == "word"
+            effect = g["kind"] == "effect"
+            while at < len(clusters):
+                first = clusters[at]
+                end = at + 1
+                # Retain a measured paint boundary after each effect-text gap,
+                # so justification moves the following word without reshaping.
+                while (not tracked and end < len(clusters) and clusters[end]["fontId"] == first["fontId"]
+                       and clusters[end]["styleId"] == first["styleId"]
+                       and not (effect and all(ch in _ORDINARY_EFFECT_SPACE for ch in clusters[end - 1]["text"])
+                                and not all(ch in _ORDINARY_EFFECT_SPACE for ch in clusters[end]["text"]))):
+                    end += 1
+                span = clusters[at:end]
+                role = row["input"]["role"]
+                style_radius = _ordinary_paint_stroke_radius(first, role, ordinary_face_policy)
+                if style_radius is None or any(
+                    _ordinary_paint_stroke_radius(cluster, role, ordinary_face_policy) != style_radius
+                    for cluster in span
+                ):
+                    raise role_failure(row, "unsupported-paint-style")
+                text = "".join(cluster["paintText"] for cluster in span)
+                stroke_radius = style_radius if any(ch not in _ORDINARY_EFFECT_SPACE for ch in text) else 0
+                font = face_for(first["fontId"], size)
+                try:
+                    length = font.getlength(text)
+                    run_left, top, run_right, bottom = font.getbbox(text, anchor="ls", stroke_width=stroke_radius)
+                except MemoryError as error:
+                    raise role_failure(row, "raster-budget", font_id=first["fontId"]) from error
+                except (OSError, ValueError) as error:
+                    raise role_failure(row, "unmeasurable", font_id=first["fontId"]) from error
+                assert_current()
+                if (not all(math.isfinite(value) for value in (length, run_left, run_right, top, bottom))
+                        or length < 0 or run_left > run_right or top > bottom):
+                    raise role_failure(row, "unmeasurable", font_id=first["fontId"])
+                runs.append({"start": first["start"], "end": span[-1]["end"], "fontId": first["fontId"],
+                             "paintText": text, "font": font, "size": size, "offsetX": advance,
+                             "advance": length, "left": run_left, "right": run_right, "top": top, "bottom": bottom,
+                             "strokeRadius": stroke_radius})
+                left = min(left, advance + run_left)
+                right = max(right, advance + run_right)
+                advance += length
+                at = end
+            baseline_offset = 0
+            if g["baselineRule"] != "fixed":
+                if len(metric_ids) != 1 or (g["baselineRule"] == "row-ascent" and metric_ids[0] != g["baselineFontId"]):
+                    raise role_failure(row, "unmeasurable")
+                ascent, descent = face_for(metric_ids[0], size).getmetrics()
+                assert_current()
+                if not all(math.isfinite(v) and v >= 0 for v in (ascent, descent)) or ascent + descent <= 0:
+                    raise role_failure(row, "unmeasurable", font_id=metric_ids[0])
+                baseline_offset = ascent if g["baselineRule"] == "row-ascent" else (ascent - descent) / 2
+            gaps = []
+            inside = False
+            gap_start = None
+            for cluster in clusters:
+                if all(ch in _ORDINARY_EFFECT_SPACE for ch in cluster["text"]):
+                    if inside and gap_start is None:
+                        gap_start = cluster["start"]
+                else:
+                    if gap_start is not None:
+                        gaps.append((gap_start, cluster["start"]))
+                    inside, gap_start = True, None
+            extent = max(advance, right) - min(0, left)
+            if not math.isfinite(extent):
+                raise role_failure(row, "unmeasurable")
+            assert_current()
+            return {"advance": advance, "left": left, "right": right, "extent": extent,
+                    "baselineOffset": baseline_offset, "paintRuns": runs, "gaps": gaps,
+                    "positionableCuts": {run["start"] for run in runs[1:]}}
+
+        measured_roles = []
+        fits = []
+        for row, plan in zip(projection["roles"], projection["plan"]["roles"]):
+            g = row["geometry"]
+            result = {"row": row, "rolePlan": plan}
+            if g["kind"] == "effect":
+                box = {key: g[key] for key in ("width", "maxHeight", "minSize", "maxSize", "shrink")}
+                box.update(key=row["input"]["role"], text=row["input"]["text"],
+                           syntax=row["input"]["syntax"], italic=row["input"]["italic"])
+                try:
+                    layout = layout_planned_effect_box(
+                        box, plan, lambda clusters, size, ids: measure_span(row, clusters, size, ids),
+                    )
+                except OrdinaryTextUnavailable:
+                    raise
+                except MemoryError as error:
+                    raise role_failure(row, "raster-budget") from error
+                except (ValueError, OverflowError) as error:
+                    assert_current()
+                    raise role_failure(row, "unmeasurable") from error
+                if layout["fit"]["lost"]:
+                    raise role_failure(row, "fit-approval-required")
+                paint_rows = []
+                for measured in layout["rows"][:layout["fit"]["shown"]]:
+                    if not measured["runs"]:
+                        continue
+                    metric = measured["measure"]
+                    gaps = metric["gaps"] if not measured["grouped"] and not measured["isLastInParagraph"] else []
+                    extra = max(0, g["width"] - measured["extent"]) / len(gaps) if gaps else 0
+                    if extra and any(end not in metric["positionableCuts"] for _, end in gaps):
+                        raise role_failure(row, "unmeasurable")
+                    paint_rows.append({"row": measured, "x": g["x"] + measured["xOffset"],
+                                       "baselineY": g["y"] + measured["yOffset"] + metric["baselineOffset"],
+                                       "scaleX": measured["ratio"],
+                                       "gapShifts": [(end, extra) for _, end in gaps] if extra else []})
+                result.update(layout=layout, paintRows=paint_rows)
+                fits.append(MappingProxyType({
+                    "fit": MappingProxyType(dict(layout["fit"], omittedRanges=tuple(
+                        tuple(span) for span in layout["fit"]["omittedRanges"]))),
+                    "rowSpans": tuple(MappingProxyType(dict(span)) for span in layout["rowSpans"]),
+                    "display": layout["display"],
+                }))
+            else:
+                try:
+                    metric = measure_span(row, plan["clusters"], g["size"], plan["metricFontIds"])
+                except MemoryError as error:
+                    raise role_failure(row, "raster-budget") from error
+                cuts = ([cluster["start"] for cluster in plan["clusters"][1:]]
+                        if g["kind"] == "header" and g["partKind"] == "word" else [])
+                if any(cut not in metric["positionableCuts"] for cut in cuts):
+                    raise role_failure(row, "unmeasurable")
+                result.update(measure=metric, trackingCuts=cuts)
+            measured_roles.append(result)
+
+        placements, header_icon, bottom_row_x = _place_checked_native_roles(measured_roles)
+        title_color, passcode_color, set_code_color = _FRAME_STYLES.get(model["frameType"], _DEFAULT_STYLE)
+        composition_title = _COMPOSITION_TITLE_COLORS.get(model["frameStyle"]) if model["cardCategory"] == "monster" else None
+        if composition_title:
+            title_color = composition_title
+            passcode_color = "#f0f0f0" if composition_title == "#ffffff" else "#111111"
+            set_code_color = "#111111" if model["isPendulum"] else passcode_color
+        try:
+            layer = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT), (0, 0, 0, 0))
+        except MemoryError as error:
+            raise OrdinaryTextUnavailable("ordinary", "raster-budget") from error
+
+        def paint(result, placement, runs):
+            row, g = result["row"], result["row"]["geometry"]
+            role = row["input"]["role"]
+            x, baseline, scale = placement["x"], placement["baselineY"], placement["scaleX"]
+            if not all(math.isfinite(v) for v in (x, baseline, scale)) or scale <= 0:
+                raise role_failure(row, "unmeasurable")
+            color = "#111111"
+            if role == "attributeLabel":
+                color = "#ffffff"
+            elif role == "legacyTitle":
+                color = title_color
+            elif role == "passcode" or (g["kind"] == "edition" and g["bottomFlow"]):
+                color = passcode_color
+            elif role == "setCode" or (g["kind"] == "edition" and not g["bottomFlow"]):
+                color = set_code_color
+            elif role == "bottomWatermark":
+                color = (255, 255, 255, 224) if passcode_color != "#111111" else (20, 20, 20, 224)
+            elif role == "diagonalWatermark":
+                color = (255, 255, 255, 122)
+            positioned = []
+            for run in runs:
+                offset = run["offsetX"] + sum(extra for cut, extra in placement["gapShifts"] if cut <= run["start"])
+                if g["kind"] == "effect" and (
+                    baseline + run["top"] < g["y"] or baseline + run["bottom"] > g["y"] + g["maxHeight"]
+                    or x + (offset + run["left"]) * scale < g["x"] - 1e-8
+                    or x + (offset + run["right"]) * scale > g["x"] + g["width"] + 1e-8
+                ):
+                    raise role_failure(row, "ink-outside-box", start=run["start"], end=run["end"], font_id=run["fontId"])
+                positioned.append((run, offset))
+            # Keep measured ink plus transparent raster padding; use one affine
+            # placement for the complete tokens, with rounding only at raster bounds.
+            left = math.floor(min(offset + run["left"] for run, offset in positioned)) - 2
+            right = math.ceil(max(offset + run["right"] for run, offset in positioned)) + 2
+            top = math.floor(min(run["top"] for run, _ in positioned)) - 2
+            bottom = math.ceil(max(run["bottom"] for run, _ in positioned)) + 2
+            dx = math.floor(x + left * scale) - 2
+            dy = math.floor(baseline + top) - 2
+            dw = math.ceil(x + right * scale) + 2 - dx
+            dh = math.ceil(baseline + bottom) + 2 - dy
+            # Bound native text scratch using the existing 64 MiB per-source
+            # byte envelope. Charge 16 bytes per source/destination/card pixel
+            # for RGBA, masks, alpha extraction and resampling/crop buffers.
+            # The diagonal path also holds two additional full-card rasters.
+            # Use the unscaled measured bounds, before any Pillow mask or
+            # temporary raster allocation; squeezing cannot evade this budget.
+            sw, sh = right - left, bottom - top
+            card_pixels = CARD_WIDTH * CARD_HEIGHT * (3 if role == "diagonalWatermark" else 1)
+            if min(sw, sh, dw, dh) <= 0 or 16 * (sw * sh + dw * dh + card_pixels) > MAX_SOURCE_BYTES:
+                raise role_failure(row, "raster-budget")
+            assert_current()
+            with Image.new("RGBA", (sw, sh), (0, 0, 0, 0)) as strip:
+                draw = ImageDraw.Draw(strip)
+                for run, offset in positioned:
+                    assert_current()
+                    if face_for(run["fontId"], run["size"]) is not run["font"]:
+                        raise source_failure(run["fontId"], "invalid")
+                    draw.text((offset - left, -top), run["paintText"], font=run["font"], fill=color, anchor="ls",
+                              stroke_width=run["strokeRadius"], stroke_fill=color)
+                    assert_current()
+                raw_ink = strip.getchannel("A").getbbox()
+                if raw_ink and (raw_ink[0] == 0 or raw_ink[1] == 0
+                                or raw_ink[2] == strip.width or raw_ink[3] == strip.height):
+                    raise role_failure(row, "ink-outside-box")
+                with strip.transform((dw, dh), Image.Transform.AFFINE,
+                                     (1 / scale, 0, (dx - x) / scale - left, 0, 1, dy - baseline - top),
+                                     resample=Image.Resampling.BICUBIC) as raster:
+                    ink = raster.getchannel("A").getbbox()
+                    if ink is None:
+                        if any(any(ch not in _ORDINARY_EFFECT_SPACE for ch in run["paintText"]) for run, _ in positioned):
+                            raise role_failure(row, "unmeasurable")
+                        return
+                    if ink[0] == 0 or ink[1] == 0 or ink[2] == raster.width or ink[3] == raster.height:
+                        raise role_failure(row, "ink-outside-box")
+                    ink_rect = (dx + ink[0], dy + ink[1], dx + ink[2], dy + ink[3])
+                    bounds = ((g["x"], g["y"], g["x"] + g["width"], g["y"] + g["maxHeight"])
+                              if g["kind"] == "effect" else (0, 0, CARD_WIDTH, CARD_HEIGHT))
+                    if (ink_rect[0] < bounds[0] or ink_rect[1] < bounds[1]
+                            or ink_rect[2] > bounds[2] or ink_rect[3] > bounds[3]):
+                        raise role_failure(row, "ink-outside-box")
+                    with raster.crop(ink) as actual:
+                        assert_current()
+                        if role == "diagonalWatermark":
+                            with Image.new("RGBA", layer.size, (0, 0, 0, 0)) as overlay:
+                                overlay.alpha_composite(actual, (ink_rect[0], ink_rect[1]))
+                                with overlay.rotate(-g["angle"], center=(g["x"], g["y"]),
+                                                    resample=Image.Resampling.BICUBIC) as rotated:
+                                    rotated_ink = rotated.getchannel("A").getbbox()
+                                    if (rotated_ink is None or rotated_ink[0] == 0 or rotated_ink[1] == 0
+                                            or rotated_ink[2] == CARD_WIDTH or rotated_ink[3] == CARD_HEIGHT):
+                                        raise role_failure(row, "ink-outside-box")
+                                    layer.alpha_composite(rotated)
+                        else:
+                            layer.alpha_composite(actual, (ink_rect[0], ink_rect[1]))
+            assert_current()
+
+        protected_link = model["frameType"] == "link" and frame_opacity < 1
+        ink_protected = False
+
+        def protect_text():
+            nonlocal ink_protected
+            assert_current()
+            box = next(row["geometry"] for row in projection["roles"] if row["input"]["role"] == "desc")
+            _protect_ordinary_ink(layer, box, own, close_image)
+            assert_current()
+            ink_protected = True
+
+        for placement in placements:
+            result = placement["result"]
+            try:
+                if protected_link and not ink_protected and result["row"]["input"]["role"] == "diagonalWatermark":
+                    protect_text()
+                if "layout" in result:
+                    for measured in placement["paintRows"]:
+                        paint(result, measured, measured["row"]["measure"]["paintRuns"])
+                else:
+                    paint(result, placement, result["measure"]["paintRuns"])
+            except OrdinaryTextUnavailable:
+                raise
+            except MemoryError as error:
+                raise role_failure(result["row"], "raster-budget") from error
+            except (OSError, ValueError, OverflowError) as error:
+                assert_current()
+                raise role_failure(result["row"], "unmeasurable") from error
+        if protected_link and not ink_protected:
+            protect_text()
+        # A required face can have no visible ink, for example a blank effect.
+        # Verify its actual selected face too before reporting source closure.
+        used_faces = {font_id for font_id, _ in faces}
+        for entry in projection["sourceEntries"]:
+            if entry["assetId"] not in used_faces:
+                geometry = projection["roles"][entry["roleIndices"][0]]["geometry"]
+                face_for(entry["assetId"], geometry.get("size", geometry.get("maxSize")))
+        assert_current(check_snapshot=True)
+
+        def paint_to(canvas, copy_ids):
+            nonlocal source_results
+            with lock:
+                source_results = ()
+                assert_current(check_snapshot=True)
+                if (type(copy_ids) is not tuple or copy_ids != accepted_copy_ids or not isinstance(canvas, Image.Image)
+                        or canvas.mode != "RGBA"
+                        or canvas.size != (CARD_WIDTH, CARD_HEIGHT)):
+                    raise OrdinaryTextUnavailable("ordinary", "invalid-owner-material")
+                try:
+                    canvas.alpha_composite(layer)
+                except MemoryError as error:
+                    raise OrdinaryTextUnavailable("ordinary", "raster-budget") from error
+                except (OSError, ValueError) as error:
+                    raise OrdinaryTextUnavailable("ordinary", "unmeasurable") from error
+                assert_current(check_snapshot=True)
+                source_results = tuple(MappingProxyType({
+                    "assetId": font_id, "drawn": "shared", "failures": (),
+                }) for font_id in leases)
+
+        def current_source_results():
+            with lock:
+                assert_current()
+                return source_results
+
+        return MappingProxyType({
+            "job": job, "front": front, "operation": operation, "generation": generation, "fits": tuple(fits),
+            "headerIcon": MappingProxyType(header_icon) if header_icon is not None else None,
+            "bottomRowX": bottom_row_x, "assert_current": assert_current, "paint_to": paint_to, "release": release,
+            "source_results": current_source_results,
+        })
+    except BaseException as error:
+        failure = OrdinaryTextUnavailable("ordinary", "raster-budget") if isinstance(error, MemoryError) else error
+        try:
+            release()
+        except BaseException as cleanup:
+            # Preserve the actual failure and a way to retire any remaining
+            # owned leases if cleanup itself was incomplete.
+            failure.retry_cleanup = release
+            raise failure from cleanup
+        if failure is not error:
+            raise failure from error
+        raise
+
+# Generated from the exact local C08 recipe source and approved Unicode cmap intersections.
+# Each sparse BMP page is a 32-byte bitset. Same source data as the JS model planner.
+TITLE_RECIPES = {'auto': {'font': 'Auto', 'pattern': 'none'},
+ 'commonB': {'hasGradient': False,
+             'hasOutline': False,
+             'hasShadow': False,
+             'hasEmboss': False,
+             'pattern': 'none',
+             'font': 'Auto',
+             'fillStyle': '#000000'},
+ 'commonW': {'hasGradient': False,
+             'hasOutline': False,
+             'hasShadow': False,
+             'hasEmboss': False,
+             'pattern': 'none',
+             'font': 'Auto',
+             'fillStyle': '#ffffff'},
+ 'skillDefault': {'hasGradient': False,
+                  'hasOutline': True,
+                  'hasShadow': False,
+                  'hasEmboss': False,
+                  'pattern': 'none',
+                  'font': 'Auto',
+                  'fillStyle': '#ffffff',
+                  'lineWidth': 6,
+                  'lineColor': '#000'},
+ 'skillArial': {'hasGradient': False,
+                'hasOutline': True,
+                'hasShadow': False,
+                'hasEmboss': False,
+                'pattern': 'none',
+                'font': 'Arial',
+                'fillStyle': '#ffffff',
+                'lineWidth': 6,
+                'lineColor': '#000',
+                'lineOffsetX': 1},
+ 'rare': {'hasGradient': False,
+          'hasOutline': False,
+          'hasShadow': False,
+          'hasEmboss': False,
+          'pattern': 'none',
+          'font': 'Auto',
+          'fillStyle': '#cfc6de'},
+ 'secretGradient': {'hasGradient': True,
+                    'hasOutline': False,
+                    'hasShadow': False,
+                    'hasEmboss': False,
+                    'pattern': 'none',
+                    'font': 'Auto',
+                    'gradientAngle': 180,
+                    'gradientColor': '0.000|#7a71a6,1.000|#a8c1e5'},
+ 'secret': {'hasGradient': False,
+            'hasOutline': False,
+            'hasShadow': False,
+            'hasEmboss': False,
+            'pattern': 'none',
+            'font': 'Auto',
+            'fillStyle': '#8a8381'},
+ 'platinum2': {'hasGradient': False,
+               'hasOutline': False,
+               'hasShadow': False,
+               'hasEmboss': False,
+               'pattern': 'none',
+               'font': 'Auto',
+               'fillStyle': '#a49f9e'},
+ 'ultra': {'hasGradient': False,
+           'hasOutline': False,
+           'hasShadow': False,
+           'hasEmboss': False,
+           'pattern': 'none',
+           'font': 'Auto',
+           'fillStyle': '#dbb473'},
+ 'ultra2': {'hasGradient': False,
+            'hasOutline': False,
+            'hasShadow': False,
+            'hasEmboss': False,
+            'pattern': 'none',
+            'font': 'Auto',
+            'fillStyle': '#fee002'},
+ 'platinum': {'hasGradient': False,
+              'hasOutline': False,
+              'hasShadow': True,
+              'hasEmboss': False,
+              'pattern': 'none',
+              'font': 'Auto',
+              'fillStyle': '#CCCCCC',
+              'shadowColor': '#FFFFFF',
+              'shadowOffsetY': 1,
+              'shadowOffsetX': 0,
+              'shadowBlur': 1},
+ 'gold': {'hasGradient': False,
+          'hasOutline': False,
+          'hasShadow': True,
+          'hasEmboss': False,
+          'pattern': 'none',
+          'font': 'Auto',
+          'fillStyle': '#b88c43',
+          'shadowColor': '#FCC400',
+          'shadowOffsetY': 1,
+          'shadowOffsetX': 0,
+          'shadowBlur': 1},
+ 'animeRed': {'hasGradient': True,
+              'hasOutline': True,
+              'hasShadow': True,
+              'hasEmboss': False,
+              'pattern': 'none',
+              'font': 'Auto',
+              'gradientAngle': 180,
+              'gradientColor': '0.000|#d81961,0.220|#b81654,0.270|#9e1348,0.330|#95093e,0.380|#95093e,0.450|#ba3264,0.530|#ff5e99,0.620|#ffa0c3,0.690|#ffffff,0.770|#ff5e99,0.870|#d81961,1.000|#b81654',
+              'lineColor': '#333333',
+              'lineOffsetX': 1,
+              'lineOffsetY': 0,
+              'lineWidth': 3,
+              'shadowBlur': 2,
+              'shadowColor': '#383838',
+              'shadowOffsetX': 2,
+              'shadowOffsetY': 3},
+ 'animeSilver': {'hasGradient': True,
+                 'hasOutline': True,
+                 'hasShadow': True,
+                 'hasEmboss': False,
+                 'pattern': 'none',
+                 'font': 'Auto',
+                 'shadowColor': '#383838',
+                 'shadowOffsetY': 3,
+                 'shadowOffsetX': 2,
+                 'shadowBlur': 2,
+                 'lineColor': '#333333',
+                 'lineWidth': 3,
+                 'lineOffsetX': 1,
+                 'lineOffsetY': 0,
+                 'gradientAngle': 180,
+                 'gradientColor': '0.000|#cecbb8,0.220|#b0ad9b,0.270|#94917e,0.330|#797768,0.380|#797768,0.450|#d9d9d9,0.610|#ffffff,0.700|#ffffff,0.870|#d6d7c7,1.000|#c9cbb6'},
+ 'animeGold': {'hasGradient': True,
+               'hasOutline': True,
+               'hasShadow': True,
+               'hasEmboss': False,
+               'pattern': 'none',
+               'font': 'Auto',
+               'shadowColor': '#383838',
+               'shadowOffsetY': 3,
+               'shadowOffsetX': 2,
+               'shadowBlur': 2,
+               'lineColor': '#333333',
+               'lineWidth': 3,
+               'lineOffsetX': 1,
+               'lineOffsetY': 0,
+               'gradientAngle': 180,
+               'gradientColor': '0.000|#eee317,0.220|#dbbe15,0.270|#d0920c,0.330|#b57f0b,0.380|#d0920c,0.450|#ffff6b,0.610|#ffffff,0.700|#ffffff,0.870|#e5dd2d,1.000|#e3da23'},
+ 'promo': {'hasGradient': False,
+           'hasOutline': True,
+           'hasShadow': True,
+           'hasEmboss': False,
+           'pattern': 'none',
+           'font': 'Auto',
+           'fillStyle': '#c7080b',
+           'shadowColor': '#333333',
+           'shadowOffsetY': 0,
+           'shadowOffsetX': 0,
+           'shadowBlur': 1,
+           'lineColor': '#8a1801',
+           'lineWidth': 3,
+           'lineOffsetX': 0,
+           'lineOffsetY': 0},
+ 'embossGold': {'hasGradient': False,
+                'hasOutline': False,
+                'hasShadow': True,
+                'hasEmboss': True,
+                'pattern': 'none',
+                'font': 'Auto',
+                'fillStyle': '#d09b0e',
+                'embossPitch': 90,
+                'embossYaw': 90,
+                'shadowBlur': 2,
+                'shadowColor': '#333333',
+                'shadowOffsetX': -1,
+                'shadowOffsetY': 1},
+ 'embossPlatinum': {'hasGradient': False,
+                    'hasOutline': False,
+                    'hasShadow': True,
+                    'hasEmboss': True,
+                    'pattern': 'none',
+                    'font': 'Auto',
+                    'fillStyle': '#c0c0c0',
+                    'embossPitch': 90,
+                    'embossYaw': 90,
+                    'shadowBlur': 2,
+                    'shadowColor': '#4d4d4d',
+                    'shadowOffsetX': -1,
+                    'shadowOffsetY': 1},
+ 'rainbowSecretRare': {'hasGradient': False,
+                       'hasOutline': True,
+                       'hasShadow': False,
+                       'hasEmboss': False,
+                       'pattern': 'type2',
+                       'font': 'Auto',
+                       'lineColor': '#333333',
+                       'lineOffsetX': 0,
+                       'lineOffsetY': 0,
+                       'lineWidth': 6}}
+
+TITLE_FACES = {'font:title': {'key': 'title',
+                'family': 'YGOSelectedTitle',
+                'weight': '400',
+                'size': 80,
+                'sha256': '6468a5b0b28be7129570c74f39428969a206ef0db08883557c9fca1d0b94ae62',
+                'path': 'assets/fonts/card-title.ttf',
+                'pages': {'0': 'AAAAAP//////////////fwAAAAD///GN//9///////8=',
+                          '1': 'AAAAAAAAAgAGAAwAAAAAAQAABAAAAAAAAAAAAAAAAAA=',
+                          '2': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAIAPwAAAAA=',
+                          '3': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAQAQAAAAAAAAA=',
+                          '32': 'AAAZd0cAAQYQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                          '33': 'AAAAAEQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                          '34': 'BAAEQgAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                          '240': 'BwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}},
+ 'font:arial_bold': {'key': 'arial_bold',
+                     'family': 'YGOArialBold',
+                     'weight': '700',
+                     'size': 61,
+                     'sha256': '766f06ac8761f82f25d032a220e89438f6064591af9915061f20b949efdedf69',
+                     'path': 'assets/typography/arial-bold.ttf',
+                     'pages': {'0': 'AAAAAP//////////////fwAAAAD///////////////8=',
+                               '1': '//////////////////////////////////////////8=',
+                               '2': '//////////////////////////////////////////8=',
+                               '3': '/////////////////////PDX///7//////////////8=',
+                               '4': '//////////////////////////////////////////8=',
+                               '5': '/////////v///3/+/v/////m/v///////wD///8HHwA=',
+                               '6': '////3/////////////////////////////////////8=',
+                               '7': 'AAAAAAAAAAAAAP///////wAAAAAAAAAAAAAAAAAAAAA=',
+                               '8': 'AAAAAAAAAAAAAAAAAAAAAAAAAAD//98/AADw//////8=',
+                               '29': '/////////////////////////////////wcAAAAAAMA=',
+                               '30': '//////////////////////////////////////////8=',
+                               '31': '//8/P/////8/P/+q////P////////9//3//P7///3H8=',
+                               '32': '///8/0f8HXYQAABAAPzxgwAAHwD/////AAAAAAAAAQA=',
+                               '33': 'IADIAERAAAAAYBh4AAAAABAAPwAAAQAAAAAAAAAAAAA=',
+                               '34': 'RIAmxgAKAAAAAQAAMwAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                               '35': 'BAABAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                               '37': 'BRARERAQEBAAAP///x8AABERDwADHAQUEJwAA0AAAAA=',
+                               '38': 'AAAAAAAAABwFAAAAaYwAAAAAAAAAAAAAAAAAAAAAAAA=',
+                               '44': 'AAAAAAAAAAAAAAAA/////wAAAAAAAAAAAAAAAAAAAAA=',
+                               '46': 'AACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                               '167': 'AACA////////////////////////f/8AAAAAAAAAgP8=',
+                               '171': 'AAAAAAAA////////PwAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                               '243': 'AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                               '251': 'fwD44P//f1/b////////////////////AwD4//////8=',
+                               '252': 'AAAAAAAAAAAAAADADwAAAAAAAAAAAAAAAAAAAAAAHAA=',
+                               '253': 'AAAAAAAAAPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFDw=',
+                               '254': 'AAAAAA8AAAAAAAAAAADf/////////////////////x8=',
+                               '255': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABA='}},
+ 'font:ocg': {'key': 'ocg',
+              'family': 'YGOOCG',
+              'weight': '400',
+              'size': 64,
+              'sha256': '01a2ce067b2cdc4abc5363729daab3e40199a866f821295d1d3cdc3883cc9f91',
+              'path': 'assets/typography/ocg-df-leisho-3.ttf',
+              'pages': {'0': '/v//////////////////fwAAAACAAVMA3///f9////8=',
+                        '1': 'DwAPAAAPAAAAMAwAAA8AAUBAAAADgAEAAAAAAAAAAAA=',
+                        '2': 'AAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '3': 'AAAAAAAAAAAAAAAAAAAAAAAA/v/7A/7/+wMAAAAAAAA=',
+                        '4': 'AgD//////////wIAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '5': 'AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '30': 'AAAAAAAAAAAAAAAAAAAAAAAAAAD//////////////wM=',
+                        '32': 'AAAhM2MADQgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '33': 'CABAAAIIBAAKAAAA/wP/AwAADwAAAAAAAAAUAAAAAAA=',
+                        '34': 'rQkC5KFfMCAAAAQAwwwAAMwAAAAgAACAAAAAAAAAAAA=',
+                        '35': 'AAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '36': 'AAAAAAAAAAAAAAAA//8PAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '37': 'D5CZOTmZmZkECAAAAAAAAAAAAAADAAwwwMgAAACAAAA=',
+                        '38': 'YAAAAAAAAAAFAAAAAKQAAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '44': 'AAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '48': '7/8/oAAAAAD+////////////D3j+////////////f3g=',
+                        '50': 'AAAAAAAABgIAAAAAAAAAAAAAAADwAQAAAAAAAAAAAAA=',
+                        '51': 'CCAQAcwIQAgAJoIAAAAAeADAAHACAAAAECAAAAAAAAA=',
+                        '78': 'i2/zQ0IlRpss6ODjBAAKQGVfNtt3eUkE1+zw4zpgxRg=',
+                        '79': 'C+YDNACAUTfI4Ot+AIJpmEitVi0D6GCAHGaTrTrAaMU=',
+                        '80': 'YKpWxn4/QALNg2EUIBB1ISEgEgcAMLxAJKZiRahgMAo=',
+                        '81': 'FwJ0hQIEhJz7fxUUNH/iEWW27yJ1H/9gcDpAOMM2Y2c=',
+                        '82': '2U2yILBGyQ+YvFBIOIY/oIgjFphJvjJSqyKk690ALMc=',
+                        '83': '56HhJhuECo/rJ55VQcK/iRQASIVhY00IDH/Qqj7/zwU=',
+                        '84': 'Gv8DqEF6QHtFRwKAAAXrOFHcBRA0mwxxlwMAAWZjBKQ=',
+                        '85': '0IBRAADACkNxkMgwCAAAWNkOAPeAX0EAsAAQlBgAgGI=',
+                        '86': 'QALQCQCCVgEEUAEIEB0QBcGEEAAlQFAQD0GKTQlADaY=',
+                        '87': 'GatMkcAhgQmFxAMCcgYAgAQLCAAdFAkAyUlckAkAkBY=',
+                        '88': 'ZQwgIhKEMyQDDJZHBAolQigAiNAASQxPohSq0zDYhz4=',
+                        '89': 'BI5hH6R+hkGQw7strVcYIR4kSCo4EQROQAobFmANQIg=',
+                        '90': 'CgIClSGCYBBDAgAERBQAgAAABAwAAABwBhrBAEoCAAw=',
+                        '91': 'ABpAAAQURUApAPO9eAorBam7oL98QHmD/RId6fZbacU=',
+                        '92': '9u9KRBUhAv9j7StAM9BCAgAQEwBCG8pdoAAAAgOnYSw=',
+                        '93': 'gEjyj4QCAAAEWA0QALJIAJQYASAEUIA3ADJNaOpJvmg=',
+                        '94': 'TBhCLiCoySG5ULCAHgB8/5qE4BTBKOABDodJrA8T290=',
+                        '95': 'Gr77ieKislEiVcoyxj6Lkr8dj0MDZ5gyKDDAcxEII6k=',
+                        '96': 'AMBlOuOPAgROLCWmPb+hADo+1IzJBnwx4AAq1YsB3w4=',
+                        '97': 'S+MijIMRkfCUfSinrMn7QIREUweQWkREyD8BAEgA1PU=',
+                        '98': 'AXdf7ELEHYmDayhJCUFC0h0G/llAGCI65LefOwPw6sA=',
+                        '99': 'hhMCgoCJAOQAsqEQgEvEDAnTRImvHzRIWYJFDApCcAQ=',
+                        '100': 'QKDIEEAxUEQEQAABgYJABQgBLGQwagUapmAUBc+QVmQ=',
+                        '101': 'IQAAMRic8Msg4eJjTBC1AYxTg5qyuIEyepiECuczAgw=',
+                        '102': 'zdY40LHhcpgeioTi9MNZBJpDwiNFSBTTkgJANkECvf8=',
+                        '103': 'Cevw6MB90qVCwkvSf6Sv0KAaoTRHgtgLU8QbZZTSOsg=',
+                        '104': 'HgDIQAYOFDNfYR+yiADQwCqgmKjFoWsWUK+0hYvABAY=',
+                        '105': 'M/kEHm4FUaIABDh2B+24cwZEMhmBQBbIinwJY4QpBKo=',
+                        '106': 'JBycyg5OYSfQCQCDRggMwRFggRANVAgJDgAKzBQFAAw=',
+                        '107': 'MAREoIsAhGeIUhmKXoYYi1kuYEEQjL6cYWhciQCYCAA=',
+                        '108': 'AIGaCBgAkMEHQKH0BYUNZE4xTQ4GSAr/MhaoLi6FCwA=',
+                        '109': 'EBiEyiAObGkyAAAWWNaQA6BRaBoAkCQR4ZgmQ1Jdrh8=',
+                        '110': 'oA8orvv6AFcIZECZgMhEwAWQQbEkhMSkNBo6YACQlME=',
+                        '111': 'RoI6AA0YBsEiABCZUOARFVdBggAaBCoCTwAwiRPYakQ=',
+                        '112': 'oooi7cARBUAAEAIBCIgBMSBGBAIA+AgPAIkAogAAAiI=',
+                        '113': 'EIIQFkIAQBDAUmAS9FIAIBCFMIIAEQJCCkO1gOFwINo=',
+                        '114': 'QCABCAA1ZfzBGQSrhgIUYocARACFkEZCXECFCgcygDM=',
+                        '115': 'AATAuDDO0MAwwIAACAWlDZAKQAAAAgwoBWdEQClkIkE=',
+                        '116': '6AIAAGRGfIQCACDeHYZJQAgKAMCEAAEgAIQQEM1CxwE=',
+                        '117': 'OnAq1WiZjx1QvhI+9a7ZgcTOEiQoCC5zrCQ0SwwCHdQ=',
+                        '118': 'AioAgJcAEQjEEUQRhhdFfd1JSV5AQJGHTCXE2LpEFEk=',
+                        '119': 'khsAyHECgBXBAAAMagkAwgBIAkAhMEm6gCCAHKziCBA=',
+                        '120': 'BBA0AOMAFIQgQAAgEJgUFMJwqgSIhiBUYgwTBICRECA=',
+                        '121': 'gkAGAkAcAVSDA+nkJSGAhDPkECjARAnmAwomgdoSAQg=',
+                        '122': 'AWmQlwFAhvhN4oEADgpRphoB7IEAxkGEuK0utu+sQYc=',
+                        '123': 'VI0CS2ERaAJgu1cgoFAzBMCotPcCJBIB05oAIHEiyAA=',
+                        '124': 'gSCegIoMgOEJsFGBMRAoQA4qpYm2aQ5iJURE0YWAVE0=',
+                        '125': 'dSyxHwfYLYZ82UFYTkFuIgCCCJ4N+LftgIxmdROTFAg=',
+                        '126': 'Mg4EyE5Ipm5KLHRmwCYBugzXXRgAAAAAAAAAAAAAAAA=',
+                        '127': 'AAAAAAAAQAWgcDOBgU+lA+xVEGQaw0QjYhQ0AEMKCRo=',
+                        '128': 'exilEwIBSKhABETFBoHd4vAaSC0mthYEWFBAbjKAEjE=',
+                        '129': '5AcADAiCCkJASDuAYEgThw2FKDQZAynlRSMKh6klGFw=',
+                        '130': 'pnfF2QBe6AOBAACnVM3GQQAoBKJguAorIACe2uoIGg4=',
+                        '131': 'fkLAEQiJdgMhhgUBBAComKBGSMQFDSIgolRIkQGK1yg=',
+                        '132': 'mHgIAAUWIjFAQ4AITvqiBhQIEZICIBSbUi5DFgBQEJA=',
+                        '133': 'QQC6hUIwICALT6gHCC+AQJEFkxpQ3wEGAqIhMDAGgE4=',
+                        '134': 'xAzIBASgAYAAYDHUgAgCCgAcKAAYjkEA0GoQyhDyAEs=',
+                        '135': 'TScGFSACkIgAWqiCSUVQgQQgAIAEiAgs0QgFAAGAxEo=',
+                        '136': 'oOBiAI4AQgpVMIxqDgml4AYpxEIUSLOAPoAwswIBPHM=',
+                        '137': 'lBQNcCAMQAkaMEDAUaSUwMqNyAXClgykAQAENMgAEAE=',
+                        '138': 'DVXNqSgk2hxCATdITXoPErQyKkX7MQXSlLhE3NdoykU=',
+                        '139': 'l1DRLkMZCEIC0kidQJiXoAlUTQYAAAAAAAAAAAAAAAA=',
+                        '140': 'AAAAAAAAgIRCVSEEBhwAFyR2EGGH/925n2UKXF0kETw=',
+                        '141': 'sK1dAAAAAAAAAAAA0CjbACIEAAIIAQhEBJhArAqNKJA=',
+                        '142': 'AIcB4AAEMQCUFyGCGQBUELIsGgICnANAYL0EiAwIAHk=',
+                        '143': 'KBY8ukCGCMt0coCQHgAAAAAAANiI4YecNEASBGSukSc=',
+                        '144': 'a+j75o9AZlOm7n9Tq+PktZ+GAgBIhSIBAkQASBYhoCA=',
+                        '145': 'BAAkAoAgBQAAflQBLBasAYQqhRAUjDAFw/vD/fpgYJA=',
+                        '146': 'QGQzQAASkJYxS4NO1ACCQSkBah2AIIACAICtApEmDJ8=',
+                        '147': 'RIABZ2/ZJAwQKdAYAVAhUAAQ0ASQcAECSAHDYTIBAAE=',
+                        '148': 'iAAZBwIIYgUyAQ5MBQSh8AIAAAAAAAAAAAAAAAAAAAA=',
+                        '149': 'AAAAAAAAAAAAAAAAAACAAI2OXgO9IQRaiDRwESYAAAA=',
+                        '150': 'AAAAEALFBIgVuAH4fBTtJWDtsDuJhdcb83piGgwNxQo=',
+                        '151': '0eVKUpAEDWtco2ZSVysSFnKoARFJKRgASAkIEABgbIg=',
+                        '152': 'bpGPBRIwkDlA+LBJoIgbAAAAAAAAhUIAWAAAmATqFHA=',
+                        '153': 'KBYdYZNRAGAkGqcAAAAAAAAAwEMgcRgQcgEnqQRgBok=',
+                        '154': 'IsAMAgAJgUAtYKCMNA4AAAAAAAAAIQEREYAa00zskgg=',
+                        '155': 'QAAAhazHBhg+4BIFAIA0AAjAzoABbRIKQYZWCB4BJwA=',
+                        '156': 'UTc9CDLgBU7AAYQEgQBAAQAAAAAAAAAAAAAAAKAaWQA=',
+                        '157': 'yEMkiEgdAMhSAQNyE5gFBICCAAQQihQNVoAIAkCgBCc=',
+                        '158': 'AAAATgAAAAAAAAAAAAAgowIZrqBgJgDfEPAXeyGB0Do=',
+                        '159': 'gEEoAAMQAEgAzBSAzxTEAAAgIDABAAAAAAAAAAAAAAA=',
+                        '164': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAA=',
+                        '167': 'AAAAAAAAAAAAAAAAAAAAAAEAAAAAAAMAAAAAAAAAABg=',
+                        '227': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAA8P//////////DwA=',
+                        '228': 'AAAAAAAAAAAAAAAAAP////////////////8fAAAAAAA=',
+                        '229': 'AAAAAPD//////////////wAAAAAAAAAAAAAAAAAAAAA=',
+                        '230': 'AAAAAAAAAMD//////////////////wAAAAAAAAAAAPw=',
+                        '231': '////fwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '249': 'AAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAA=',
+                        '250': 'AMD///8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                        '255': '/v////////////9//v////////8AAAAAAAAAAD8AAAA='}},
+ 'font:link_rating': {'key': 'link_rating',
+                      'family': 'YGOLinkRating',
+                      'weight': '400',
+                      'size': 61,
+                      'sha256': 'b4f0525d4ecaf8090233ba605fe111459f55b8c8cf98e4c3ad51ed5cde3b6531',
+                      'path': 'assets/fonts/Link-Scale-rog2_sans_serif_std_b_by_hammerbro101_dd8d7hb.otf',
+                      'pages': {'0': '////////////////////fwAAAAD+//////////////8=',
+                                '1': 'AAAAAAAAAgAGAAwAAwAAYQAAAAAAAAAAAQAAAAAAAAA=',
+                                '3': '/x0AAIABRAAAAAAAAgAAAAAA/v/7A/7/+wMAAAAAAAA=',
+                                '4': 'AgD//////////wIAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                                '32': 'DAB/d2cADU4QAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAA=',
+                                '33': 'CAZIAAYIAAAAAAAA/w//jwAADwAAAAAAcAAUAMADAAA=',
+                                '34': 'jQkG5KF/MDAAAAQAwwwAAMwAAAAgAACAAAAAAADAAAA=',
+                                '35': 'AAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                                '36': 'AAAAAAAAAAAAAAAA////////AfD//z8AAAAAAAAEAAA=',
+                                '37': '////////////DwFAAuQPAP7/MAAHAIwwwsoAADyAAAA=',
+                                '38': 'b0AA8AAAAAAFAAAA/6QAAAAAAAAAAAAAAAAAAAAAAAA=',
+                                '39': 'AAAAAAAAAAAAAAAAAADAfwAAAAACAAAAAAAAAAAAAAA=',
+                                '46': 'AAAAAAAAAAAAAAAAAAAAAABAHYoBEAAAEgACARCrBAA=',
+                                '47': '//////////3/////f//9///////9//////4/AAAAAAA=',
+                                '48': '//8/sAEAQAD+////////////H3j+/////////////38=',
+                                '50': 'AAAAAAD8//8PAAAAAAAAAAAAXmPw/wEAAAAAAAAAAAA=',
+                                '51': 'KSBwQcwMSgqEZoIAAAAA+ODDwfF/AA8AEDkQAAAAAAA=',
+                                '78': 'i2/zQ0IlRpss6ODjBAAKQGVfNtt3eUkE1+zw4zpgxRg=',
+                                '79': 'C+YDNACAUTfI4Ot+AIJpmEitVi0D6GCAHGaTrTvAaMU=',
+                                '80': 'YKpWxn4/QALNg2EUIBB1ISEgEgcAMLxAJKZiRahgMAo=',
+                                '81': 'FwJ0hQIEhJz7fxUUNH/iEWW27yJ1H/9gcDpAOMM2Y2c=',
+                                '82': '2U2yILBGyQ+YvFBoOIY/oIgjFphJvjJSqyKk690ALMc=',
+                                '83': '56HhJhuECo/rJ55VQcK/iRQASIVhY00IDH/Qqj7/zwU=',
+                                '84': 'Gv8DqEF6QHtFRwKAAAXrOFHcBRA0mwxxlwMAAWZjBKQ=',
+                                '85': '0IBRAADACkNxkMhwCAAAWNkOAPeAX0EAsAAQlBgAgGI=',
+                                '86': 'QALQCQCCVgEEUAkIEB0QBcGEEAIlQFAQD0WKTQlADaY=',
+                                '87': 'GatMkcAhgQmFxAMCcgYAgAQLCAAdFAkAyUlckAkAkBY=',
+                                '88': 'ZQwgIhKEMyQDDJZHBgolQigAiNAASQxPohSq0zDYhz4=',
+                                '89': 'BI5hH6R+hkGQw7strVcYIR4kSCo4EQROQAobFmANQIg=',
+                                '90': 'CgIClSGCYBBDAgAERBQAgAAABAwAAABwBhrBAEoCAAw=',
+                                '91': 'ABpAAAQURUApAPO9eAorBam7oL98QHmD/RId6fZbacU=',
+                                '92': '9u9KRBUhAv9j7StIN9BCAgAQEwBCG8pdoAAAAgOnYSw=',
+                                '93': 'gEjyj4QCAAAEWA0QALJIAJQYASAEUIA3ADJNaOpJvmg=',
+                                '94': 'TBhCLiCoySG5ULCAHgB8/5qE4BTBKOABDodJrA8T290=',
+                                '95': 'Gr77ieKislEiVcoyxj6Lkr8dj0MDZ5gyKDDAcxEII6k=',
+                                '96': 'AMBlOuOPAgROLCWmPb+hADo+1IzJBnwx4AAq1YsB3w4=',
+                                '97': 'S+MijIMRkfCUfSinrMn7QIREUweQWkREyD8BAEgA1PU=',
+                                '98': 'AXdf7ELEHYmDayhJCUFC0h0G/llAGCI65LefOwPw6sA=',
+                                '99': 'hhMCgoCJAOQAsqEQgEvEDAnTRImvHzRIWYJFDApCcAQ=',
+                                '100': 'QKDYEEAxUEQEQAIBgYJABQgBLGQwagUapmAUBc+QVmQ=',
+                                '101': 'IQAAMRyc8Msg4eJjTBC1AYxTg5qyuIEyepiECuczAgw=',
+                                '102': 'zdY40LHhcpgeioTi9MNZBJpDwiNFSBTTkgJANkECvf8=',
+                                '103': 'Cevw6MB90qVCwkvSf6Sv0KAaoTRHgtgLU8QbZZTSOsg=',
+                                '104': 'PgDIQAYOFDNfYR+yiADQwCrgmKjFoWsWUK+0hYvABAY=',
+                                '105': 'M/kEHm4FUaIABDh2B+24cwZEMhmBQBbIinwJY4QpBKo=',
+                                '106': 'JBycyg5OYSfQCQCDRggMwRFggRANVAgJDgAKzBQFAAw=',
+                                '107': 'MAREoIsAhGeIUhmKXoYYi1kuYEEQjL6cYWhciQCYCAA=',
+                                '108': 'AIGaCBgAkMEHQKH0BYUNZE4xTQ4GSAr/MhaoLi6FCwA=',
+                                '109': 'EBiEyiAObGkyAAAWWNaQA6BRaBoAkCQR4ZgmQ1Jdrh8=',
+                                '110': 'oA8orvv6AFcIZECZgMhEwAWQQbEkhMSkNBo6YACQlME=',
+                                '111': 'RoI6AA0YBsEiABKZUOARFVdBggAaBCoCTwAwiRPYakQ=',
+                                '112': '4ooi7cARBUAAEAIBCIgBMSBGBAIA+AgPAIkAogAAAiI=',
+                                '113': 'EIIQFkIAQRDAUmAS9FIAIBCFMIIAEQJCCkO1gOFwINo=',
+                                '114': 'QCABCAA1ZfzBGQSrhgIUYocARACFkEZCXECFCgcygDM=',
+                                '115': 'AATAuDDO0MAwwIAACAWlDZAKQAAAAgwoBWdEQClkIkE=',
+                                '116': '6AIAAGRGfIQCACDeHYZJQAgKAMCEAAEgAIQQEM1CxwE=',
+                                '117': 'OnAq1WiZjx1QvhI+9a7ZgcTOEiQoCC5zrCQ0SwwCHdQ=',
+                                '118': 'AioAgNcAEQjEEUQRhhdFfd1JSV5AQJGHTCXE2LpEFEk=',
+                                '119': 'khsAyHECgBXBAAAMbgkAwgBIAkAhMEm6gCCAHKziCBA=',
+                                '120': 'BBA0AOMAFIQgQAAgEJgUFMJwqgSIhiBUYgwTBICRECA=',
+                                '121': 'gkAGAkAcAVSDA+nkJSGAhDPkECjARAvmAwomgdoSAQg=',
+                                '122': 'AWmQlwFAhvhN4oEADgpRphoB7IEAxkGEuK0utu+sQYc=',
+                                '123': 'VI0CS2ERaAJgu1cgoFAzBMCotPcCJBIB05oAIHEiyAA=',
+                                '124': 'gSCewIoMgOEJsFGBMRAoQA4qpYm2aQ5iJURE0YWAVE0=',
+                                '125': 'dSyxHwfYLYZ82UFYTkFuIgCCCJ4N+LftgIxmdROTFAg=',
+                                '126': 'Mg4EyE5Ipm5KLHRmwi4BugzXXRgAAAAAAAAAAAAAAAA=',
+                                '127': 'AAAAAAAAQAWgcDOBgU+lA+xVEGQaw0QjYhQ0AEMKCRo=',
+                                '128': 'exilEwIBSKhABETFBoHd4vAaSC0mthYEWFBAbjKAEjE=',
+                                '129': '5AcADAiCCkJASDuAYEgThw2FKDQZAynlRSMKh6klGFw=',
+                                '130': 'pnfF2QBe6AOBAACnVM3GQQAoBKJguAorIACe2uoIGg4=',
+                                '131': 'fkLAEQiJdgMhhgUBBAComKBGSMQFDSIgolRIkQGK1yg=',
+                                '132': 'mHwIAAUWIjFAQ4AITvqiBhQIEZICIBSbUi5DFgBQEJA=',
+                                '133': 'QQC6hUowIGALT6gHCC+AQJEFkxpQ3wEGAqIhMDAGgE4=',
+                                '134': 'xAzIBASgAYAAYDHUgAgCCgAcKAAYjkEA0GoQyhDyAEs=',
+                                '135': 'TScGFSACkIgAWqiCSUVQgQQgAIAEiAgs0QgFAAGQxEo=',
+                                '136': 'oOBigI4AQgpVMIxqDgml4AYpxEIUSLOAPoAwswIBPHM=',
+                                '137': 'lBQNcCAMQAkaMEDAUaSUwMqNyAXClgykAQAENMgAEAE=',
+                                '138': 'DVXNqSgk2hxCATdITXoPErQyKkX7MQXSlLhE3NdoykU=',
+                                '139': 'l1DRLkMZCEIC0kidQJiXoAlUTQYAAAAAAAAAAAAAAAA=',
+                                '140': 'AAAAAAAAgIRCVSEEBhwAFyR2EGGH/925n2UKXF0kETw=',
+                                '141': 'sK1dAAAAAAAAAAAA0CjbACIEAAIIAQhEBJhArAqNKJA=',
+                                '142': 'AIcB4AAEMQCUFyGCGQBUELIsGgICnANAYb0EiAwIAHk=',
+                                '143': 'KBY8ukCGCMt0coCQHgAAAAAAANiI4YecNEASBGSukSc=',
+                                '144': 'a+j75o9AZlOm7n9Tq+PktZ+GAgBIhSIBAkQASBYhoCA=',
+                                '145': 'BAAkAoAgBQAAflQBLBasAYQqhRAUnDIFw/vD/fpgYJA=',
+                                '146': 'QGQzQAASkJYxS4NO1ACCQSkBah2AIIACAICtApEmDJ8=',
+                                '147': 'RIABZ2/ZJAwQKdAYAVAhUAAQ0ASQcAECSAHDYTIBAAE=',
+                                '148': 'iAAZBwIIYgUyAQ5MBQSh8AIAAAAAAAAAAAAAAAAAAAA=',
+                                '149': 'AAAAAAAAAAAAAAAAAACAAI2OXgO9IQRaiDRwESYAAAA=',
+                                '150': 'AAAAEALFBIgVuAH4fBTtJWDtsDuJhdcb83piGgwNxQo=',
+                                '151': '0eVKUpAEDWtco2ZSVysSFnKoARFJKRgASAkIEABgbIg=',
+                                '152': 'bpGPBRIwkTlA+LBNoIgbAAAAAAAAhUIAWAAAmATqFHA=',
+                                '153': 'KBYdYZNRAGAkGqcAAAAAAAAAwEMgcRgQcgEnqQRgBok=',
+                                '154': 'IsAMAgAJgUAtYKSMNA4AAAAAAAAAIQEREYAa00zskgg=',
+                                '155': 'QAAAhazHBhg+4BIFAIA0AAjAzoABbRIKQYZWCB4BJwA=',
+                                '156': 'UTc9CDLgBU7AAYQEgQBAAQAAAAAAAAAAAAAAAKAaWQA=',
+                                '157': 'yEMkiEgdAMhSAQNyE5gFBICCAAQQihQNVoCIAkCgBCc=',
+                                '158': 'AAAATgAAAAAAAAAAAAAgswIZrqBgJjDfEPAXeyGB0Do=',
+                                '159': 'gEEoAAMQAEgAzBSAzxTEAAAgIDABAAAAAAAAAAAAAAA=',
+                                '249': 'AAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAA=',
+                                '250': 'AMD///8/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                                '251': 'BgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                                '254': 'AAAAAAAA7/8fAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                                '255': '/v////////////9//v////////8AAAAAAAAAAD8BAAA='}}}
+
+NAME_RECIPE_PROVIDER = {
+    'kind': 'render',
+    'id': 'name-recipes',
+    'path': 'assets/typography/name-recipes.json',
+    'sha256': '67afe501016345d0e23635a27b3e2555f47604b8e249a0c37e68158dc072d6bb',
+}
+
+
+def name_recipe_provider_matches(data: Any, sha256: str) -> bool:
+    if sha256 != NAME_RECIPE_PROVIDER['sha256']:
+        return False
+    # JSON serialization distinguishes Boolean true from the numeric value 1.
+    active = {'recipes': TITLE_RECIPES, 'faces': TITLE_FACES}
+    return json.dumps(data, sort_keys=True) == json.dumps(active, sort_keys=True)
+
+
+_TITLE_PICKER_SYMBOLS = frozenset('●ЯⱯØ™©★∞☆')
+
+
+@lru_cache(maxsize=None)
+def _title_cmap_page(font_id: str, page: int) -> bytes:
+    return base64.b64decode(TITLE_FACES[font_id]['pages'].get(str(page), ''))
+
+
+def _title_face_covers(font_id: str, text: str) -> bool:
+    for char in text:
+        scalar = ord(char)
+        page, index = divmod(scalar, 256)
+        bits = _title_cmap_page(font_id, page)
+        if not bits or not bits[index // 8] & (1 << (index & 7)):
+            return False
+    return True
+
+
+def _title_clusters(text: str) -> list[str]:
+    clusters: list[str] = []
+    for char in text:
+        previous = clusters[-1] if clusters else ''
+        if previous and (unicodedata.category(char).startswith('M') or 0x1F3FB <= ord(char) <= 0x1F3FF or char == '\u200d' or previous.endswith('\u200d')):
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+    return clusters
+
+
+def selected_title_plan(model: dict[str, Any]) -> dict | None:
+    """Pure effective C08 title recipe, glyph runs and source requirements (JS selectedTitlePlan)."""
+    if not any(key in model for key in ('namePreset', 'namePattern', 'nameFont')):
+        return None
+    preset = model.get('namePreset', 'auto')
+    pattern_choice = model.get('namePattern', 'preset')
+    font = model.get('nameFont', 'auto')
+    if not isinstance(preset, str) or preset not in TITLE_RECIPES:
+        raise CompositionModelError('namePreset', 'range')
+    if pattern_choice not in ('preset', 'none', *(f'type{i}' for i in range(1, 10))):
+        raise CompositionModelError('namePattern', 'range')
+    if font not in ('auto', 'ocg'):
+        raise CompositionModelError('nameFont', 'range')
+    recipe = TITLE_RECIPES[preset]
+    primary = 'font:ocg' if font == 'ocg' else 'font:arial_bold' if recipe['font'] == 'Arial' else 'font:title'
+    pattern = recipe['pattern'] if pattern_choice == 'preset' else pattern_choice
+    pattern_id = None if pattern == 'none' else f'name-pattern:{pattern}'
+    recipe_provider = dict(NAME_RECIPE_PROVIDER) if preset != 'auto' or font == 'ocg' or pattern_id else None
+    pattern_blend_mode = 'multiply' if pattern == 'type5' else 'lighter' if pattern == 'type7' else 'source-atop'
+    pattern_override_fill = pattern in ('type5', 'type7')
+    name = model.get('name')
+    name = '' if name is None else name
+    if not isinstance(name, str):
+        raise CompositionModelError('name', 'type')
+    text = _single_line(name)
+    font_ids = {primary: None}
+    runs = []
+    for cluster in _title_clusters(text):
+        fallback = ['font:ocg'] if cluster == 'Ɐ' else ['font:link_rating', 'font:ocg'] if cluster in _TITLE_PICKER_SYMBOLS else ['font:ocg']
+        face_id = next((ident for ident in (primary, *fallback) if _title_face_covers(ident, cluster)), None)
+        if face_id is None:
+            raise CompositionModelError('name', 'unavailable', f'No bundled title face for {cluster}')
+        face = TITLE_FACES[face_id]
+        size = int(TITLE_FACES[primary]['size'] * 0.775 + 0.5) if face_id == 'font:link_rating' and face_id != primary else min(face['size'], TITLE_FACES[primary]['size'])
+        font_ids[face_id] = None
+        if runs and runs[-1]['fontId'] == face_id and runs[-1]['size'] == size:
+            runs[-1]['text'] += cluster
+        else:
+            runs.append({'fontId': face_id, 'size': size, 'text': cluster})
+    return {'preset': preset, 'font': font, 'primary': primary, 'pattern': pattern, 'patternId': pattern_id, 'recipeProvider': recipe_provider, 'patternBlendMode': pattern_blend_mode,
+            'patternOverrideFill': pattern_override_fill, 'recipe': dict(recipe), 'fontIds': list(font_ids), 'runs': runs}
+
+
+_TITLE_LAYER_WIDTH = 618
+_TITLE_LAYER_HEIGHT = 158
+
+
+def _title_gradient(recipe:dict, box:tuple, auto_color:str, own) -> Image.Image:
+    if not recipe.get('hasGradient'):
+        return own(Image.new('RGBA',(_TITLE_LAYER_WIDTH,_TITLE_LAYER_HEIGHT),recipe.get('fillStyle',auto_color)))
+    # Reference preset gradients all run 180 degrees, bottom to top.
+    stops=[(float(offset),ImageColor.getrgb(color)) for offset,color in (stop.split('|') for stop in recipe['gradientColor'].split(','))]
+    fill=own(Image.new('RGBA',(_TITLE_LAYER_WIDTH,_TITLE_LAYER_HEIGHT)))
+    draw=ImageDraw.Draw(fill)
+    _,top,_,height=box
+    for y in range(_TITLE_LAYER_HEIGHT):
+        t=max(0.,min(1.,(top+height-y)/height))
+        for (a,ac),(b,bc) in zip(stops,stops[1:]):
+            if a<=t<=b:
+                ratio=(t-a)/(b-a)
+                rgb=tuple(round(c+(d-c)*ratio) for c,d in zip(ac,bc))
+                break
+        else: rgb=stops[0][1] if t<stops[0][0] else stops[-1][1]
+        draw.line((0,y,_TITLE_LAYER_WIDTH-1,y),fill=(*rgb,255))
+    return fill
+
+
+def _title_pattern_blend_pixel(background: tuple[int, int, int, int], texture: tuple[int, int, int, int], mode: str) -> tuple[int, int, int, int]:
+    """Canvas-compatible straight-RGBA result from premultiplied blend channels.
+
+    `lighter` adds premultiplied components before saturating. Multiply is source-over
+    with the multiply blend term, and source-atop retains destination coverage.
+    """
+    ba, ta = background[3] / 255, texture[3] / 255
+    if mode == "source-atop":
+        alpha = ba
+        premultiplied = [ba * (s * ta + b * (1 - ta)) for b, s in zip(background[:3], texture[:3])]
+    elif mode == "lighter":
+        alpha = min(1., ba + ta)
+        premultiplied = [min(255., b * ba + s * ta) for b, s in zip(background[:3], texture[:3])]
+    elif mode == "multiply":
+        alpha = ta + ba * (1 - ta)
+        premultiplied = [b * ba * (1 - ta) + s * ta * (1 - ba) + (b * s / 255) * ba * ta
+                         for b, s in zip(background[:3], texture[:3])]
+    else:
+        raise ValueError(f"unsupported name pattern blend mode: {mode}")
+    if not alpha:
+        return (0, 0, 0, 0)
+    return (*[max(0, min(255, math.floor(value / alpha + 0.5))) for value in premultiplied],
+            math.floor(255 * alpha + 0.5))
+
+
+def _blend_title_pattern(background: Image.Image, texture: Image.Image, mode: str, own) -> Image.Image:
+    assert background.mode == texture.mode == 'RGBA' and background.size == texture.size
+    out = own(Image.new('RGBA', background.size))
+    out.putdata([_title_pattern_blend_pixel(b, s, mode) for b, s in zip(background.getdata(), texture.getdata())])
+    return out
+
+
+def _emboss_title_pixels(pixels: bytes, width: int, height: int) -> bytes:
+    """CPU form of the local reference's distance-height / inverted Sobel / bilateral light.
+
+    Current Embossed Gold/Platinum recipes use 90-degree pitch and yaw, maxHeight 8,
+    light intensity +/-0.9. The input is already clipped to glyph alpha; retain that alpha.
+    """
+    height_map = bytearray(width * height)
+    normals = bytearray(width * height * 3)
+    result = bytearray(pixels)
+    # floor(255/8) = 31, so searching beyond radius nine cannot affect a height value.
+    nearest = sorted((dx*dx + dy*dy, dx, dy) for dy in range(-9,10) for dx in range(-9,10)
+                     if dx*dx + dy*dy <= 81)
+    for y in range(height):
+        for x in range(width):
+            index = y*width+x
+            if not pixels[index*4+3]:
+                continue
+            value = 255
+            for distance_squared, dx, dy in nearest:
+                nx, ny = x+dx, y+dy
+                if nx<0 or ny<0 or nx>=width or ny>=height or not pixels[(ny*width+nx)*4+3]:
+                    # The reference distance transform stores the distance in a byte before scaling.
+                    value = min(255, 31*math.floor(math.sqrt(distance_squared)+0.5))
+                    break
+            height_map[index] = value
+
+    def sample_height(x: int, y: int) -> int:
+        return height_map[y*width+x] if 0<=x<width and 0<=y<height else 0
+
+    dz = (1+2**9)/2.5
+    for y in range(height):
+        for x in range(width):
+            index = y*width+x
+            if not pixels[index*4+3]:
+                continue
+            tl, l, bl = sample_height(x-1,y-1), sample_height(x-1,y), sample_height(x-1,y+1)
+            tr, r, br = sample_height(x+1,y-1), sample_height(x+1,y), sample_height(x+1,y+1)
+            t, b = sample_height(x,y-1), sample_height(x,y+1)
+            # Equivalent top-left raster orientation of reference inverted-height Sobel shader.
+            dx = tl + 2*l + bl - tr - 2*r - br
+            dy = tl + 2*t + tr - bl - 2*b - br
+            magnitude = math.sqrt(dx*dx+dy*dy+dz*dz)
+            normals[index*3] = math.floor(127.5*(dx/magnitude+1)+0.5)
+            normals[index*3+1] = math.floor(127.5*(dy/magnitude+1)+0.5)
+            normals[index*3+2] = math.floor(255*dz/magnitude+0.5)
+
+    # Reference bilateral diameter 9, sigmaSpace20, sigmaColor70, current light vector +X.
+    # Color weights use RGB normals; only filtered X contributes to the current light vector.
+    spatial = [(dx,dy,-(dx*dx+dy*dy)/(2*20*20)) for dy in range(-4,5) for dx in range(-4,5)]
+    for y in range(height):
+        for x in range(width):
+            index = y*width+x
+            pixel, center = index*4,index*3
+            if not pixels[pixel+3]:
+                continue
+            weighted,total = 0.,0.
+            for dx,dy,exponent in spatial:
+                nx,ny = x+dx,y+dy
+                if nx<0 or ny<0 or nx>=width or ny>=height:
+                    continue
+                neighbor = (ny*width+nx)*3
+                dr = normals[center]-normals[neighbor]
+                dg = normals[center+1]-normals[neighbor+1]
+                db = normals[center+2]-normals[neighbor+2]
+                weight = math.exp(exponent-(dr*dr+dg*dg+db*db)/(2*70*70))
+                weighted += weight*normals[neighbor]
+                total += weight
+            filtered_x = math.floor(weighted/total+0.5)
+            intensity = max(-0.9,min(0.9,0.9*(filtered_x/127.5-1)))
+            for channel in range(3):
+                result[pixel+channel] = max(0,min(255,math.floor(pixels[pixel+channel]+255*intensity+0.5)))
+    return bytes(result)
+
+
+def prepare_checked_selected_title(job, front, *, operation, generation, is_current, pattern_identity=None,
+                                   frame_opacity=1):
+    """The native selected-title contribution for a genuine checked front.
+
+    The owner supplies the registered pattern identity for an active pattern,
+    independently resolved on the server. P04's actual material producer
+    validates it against the exact registry; no request path is used here.
+    The caller authenticates its same-front private target through transfer.
+    """
+    from .pdf_builder import Job, prepare_job_face, prepare_job_title_material
+
+    if (type(job) is not Job or operation is None or type(generation) is not int or generation < 0
+            or not callable(is_current) or type(front) is not MappingProxyType
+            or set(front) != {"tileId", "editGroupId", "copyIds", "model", "watermark", "editionPlan",
+                              "titlePlan", "drawPlan", "ordinary"}
+            or any(type(front[key]) is not str or not front[key] for key in ("tileId", "editGroupId"))
+            or type(front["copyIds"]) is not tuple or not front["copyIds"]
+            or any(type(copy_id) is not str or not copy_id for copy_id in front["copyIds"])
+            or len(set(front["copyIds"])) != len(front["copyIds"])):
+        raise OrdinaryTextUnavailable("name", "invalid-owner-material")
+    copies = front["copyIds"]
+    job_id, attempt = job.job_id, job.attempt
+    lock = threading.RLock()
+    released = False
+    leases = []
+    font_leases = {}
+    faces = {}
+    tokens = []
+    pattern_lease = pattern = None
+    scratch = []
+    snapshot_json = None
+    target = None
+    source_results = ()
+
+    def owner_current(at_operation, at_job, at_generation, at_copies):
+        return (at_operation is operation and at_job is job and at_generation == generation
+                and at_copies == copies and is_current(operation, job, generation, front, copies) is True)
+
+    def assert_current(*, check_snapshot=False):
+        with lock:
+            if (released or job.job_id != job_id or job.attempt != attempt or front["copyIds"] is not copies
+                    or not owner_current(operation, job, generation, copies)):
+                raise OrdinaryTextUnavailable("name", "changed-owner-material")
+            if (check_snapshot and json.dumps(_checked_native_snapshot(front), sort_keys=True,
+                                             allow_nan=False) != snapshot_json):
+                raise OrdinaryTextUnavailable("name", "changed-owner-material")
+            if target is not None and target[1](operation, job, generation, front, copies, target[0]) is not True:
+                raise OrdinaryTextUnavailable("name", "changed-owner-material")
+            for lease in leases:
+                lease.assert_current()
+
+    def own(image):
+        scratch.append(image)
+        return image
+
+    def close_image(image):
+        image.close()
+        scratch[:] = [item for item in scratch if item is not image]
+
+    def retire_scratch():
+        failure = None
+        for image in list(scratch):
+            try:
+                close_image(image)
+            except BaseException as error:
+                if failure is None:
+                    failure = error
+        if failure is not None:
+            raise failure
+
+    def release():
+        nonlocal released, source_results, pattern_lease, pattern
+        with lock:
+            released = True
+            source_results = ()
+            failure = None
+            try:
+                retire_scratch()
+            except BaseException as error:
+                failure = error
+            tokens.clear()
+            faces.clear()
+            font_leases.clear()
+            pattern_lease = pattern = None
+            for lease in list(leases):
+                try:
+                    lease.revoke()
+                    leases.remove(lease)
+                except BaseException as error:
+                    if failure is None:
+                        failure = error
+            if failure is not None:
+                raise failure
+
+    def fail(error):
+        failure = OrdinaryTextUnavailable("name", "raster-budget") if isinstance(error, MemoryError) else error
+        try:
+            release()
+        except BaseException as cleanup:
+            failure.retry_cleanup = release
+            raise failure from cleanup
+        if failure is not error:
+            raise failure from error
+        raise failure
+
+    def source_failure(asset_id, reason):
+        return assets.RequiredAssetUnavailableError(
+            "The checked card title source could not be used.",
+            [{"assetId": asset_id, "copyIds": list(copies),
+              "failures": [{"variant": "shared", "reason": reason}], "standardUsable": None}],
+        )
+
+    def acquire_material(identity):
+        assert_current()
+        try:
+            lease = prepare_job_title_material(job, identity, operation=operation, generation=generation,
+                                               copy_ids=copies, is_current=owner_current)
+        except assets.NativeFaceStaleError:
+            raise
+        except assets.SourceError as error:
+            raise source_failure(identity["id"], error.reason) from error
+        if type(lease) is not assets.NativeTitleMaterialLease:
+            raise source_failure(identity["id"], "invalid")
+        leases.append(lease)
+        if lease.identity != identity or lease.copy_ids != copies:
+            raise source_failure(identity["id"], "invalid")
+        assert_current()
+        return lease
+
+    def face_for(font_id, size):
+        assert_current()
+        try:
+            face = font_leases[font_id].font_for(size)
+        except assets.NativeFaceStaleError:
+            raise
+        except assets.SourceError as error:
+            raise source_failure(font_id, error.reason) from error
+        key = (font_id, size)
+        if (not isinstance(face, ImageFont.FreeTypeFont) or face.size != size
+                or (key in faces and faces[key] is not face)):
+            raise source_failure(font_id, "invalid")
+        faces[key] = face
+        assert_current()
+        return face
+
+    try:
+        assert_current()
+        snapshot = _checked_native_snapshot(front)
+        snapshot_json = json.dumps(snapshot, sort_keys=True, allow_nan=False)
+        model = snapshot["model"]
+        plan = selected_title_plan(model)
+        expected = plan_checked_ordinary_front(
+            model, snapshot["watermark"], snapshot["editionPlan"], ordinary_face_policy, title_plan=plan,
+            frame_opacity=frame_opacity,
+        )
+        supplied = {key: snapshot[key] for key in ("drawPlan", "titlePlan", "ordinary")}
+        if json.dumps(expected, sort_keys=True, allow_nan=False) != json.dumps(supplied, sort_keys=True, allow_nan=False):
+            raise OrdinaryTextUnavailable("name", "invalid-owner-material")
+        assert_current(check_snapshot=True)
+        if plan is None:
+            if pattern_identity is not None:
+                raise OrdinaryTextUnavailable("name", "invalid-owner-material")
+            return None
+
+        if plan["recipeProvider"]:
+            identity = dict(NAME_RECIPE_PROVIDER, version="p05-name-recipes-v1-67afe5010163")
+            recipe_lease = acquire_material(identity)
+            try:
+                data = recipe_lease.copy_bytes()
+                if type(data) is not bytes or hashlib.sha256(data).hexdigest() != identity["sha256"]:
+                    raise source_failure(identity["id"], "invalid")
+                decoded = json.loads(data.decode("utf-8", errors="strict"))
+            except (UnicodeError, json.JSONDecodeError) as error:
+                raise source_failure(identity["id"], "decode") from error
+            if not name_recipe_provider_matches(decoded, identity["sha256"]):
+                raise source_failure(identity["id"], "invalid")
+            assert_current()
+
+        for font_id in plan["fontIds"]:
+            profile = TITLE_FACES[font_id]
+            identity = ({"fontId": font_id, "version": "p06-arial-bold-766f06ac8761",
+                         "path": profile["path"], "sha256": profile["sha256"]}
+                        if font_id == "font:arial_bold" else ordinary_face_policy.identity(font_id))
+            if identity is None or identity["path"] != profile["path"] or identity["sha256"] != profile["sha256"]:
+                raise source_failure(font_id, "invalid")
+            assert_current()
+            try:
+                lease = prepare_job_face(job, identity, style_id="intrinsic", operation=operation,
+                                         generation=generation, copy_ids=copies, is_current=owner_current)
+            except assets.NativeFaceStaleError:
+                raise
+            except assets.SourceError as error:
+                raise source_failure(font_id, error.reason) from error
+            if type(lease) is not assets.NativeFaceLease:
+                raise source_failure(font_id, "invalid")
+            leases.append(lease)
+            if lease.identity != identity or lease.style_id != "intrinsic" or lease.copy_ids != copies:
+                raise source_failure(font_id, "invalid")
+            font_leases[font_id] = lease
+            assert_current()
+            if not any(run["fontId"] == font_id for run in plan["runs"]):
+                # The plan still requires its primary face for an empty name.
+                face_for(font_id, profile["size"])
+
+        if plan["patternId"]:
+            if type(pattern_identity) is not MappingProxyType:
+                raise source_failure(plan["patternId"], "invalid")
+            identity = _checked_native_snapshot(pattern_identity)
+            if (set(identity) != {"kind", "id", "version", "path", "sha256"}
+                    or identity["kind"] != "render" or identity["id"] != plan["patternId"]
+                    or identity["path"] != "assets/" + assets.source_rel(plan["patternId"])):
+                raise source_failure(plan["patternId"], "invalid")
+            pattern_lease = acquire_material(identity)
+            try:
+                pattern = pattern_lease.pattern_image()
+            except assets.NativeFaceStaleError:
+                raise
+            except assets.SourceError as error:
+                raise source_failure(plan["patternId"], error.reason) from error
+            if not isinstance(pattern, Image.Image) or pattern.mode != "RGBA" or min(pattern.size) <= 0:
+                raise source_failure(plan["patternId"], "invalid")
+            assert_current()
+        elif pattern_identity is not None:
+            raise OrdinaryTextUnavailable("name", "invalid-owner-material")
+
+        recipe = plan["recipe"]
+        tracking = 0.93 if plan["primary"] == "font:arial_bold" else 0.985 if plan["primary"] == "font:ocg" else 1
+        baseline = 114 - (3 if plan["primary"] == "font:arial_bold" and model["cardCategory"] == "skill" else 0)
+        outline_width = math.ceil(recipe["lineWidth"] / 2) if recipe.get("hasOutline") else 0
+        advance = left = right = ascent = descent = 0
+        for run in plan["runs"]:
+            font = face_for(run["fontId"], run["size"])
+            try:
+                bounds = font.getbbox(run["text"], anchor="ls")
+                width = font.getlength(run["text"])
+                outline = font.getbbox(run["text"], anchor="ls", stroke_width=outline_width) if outline_width else None
+            except (OSError, ValueError) as error:
+                raise source_failure(run["fontId"], "invalid") from error
+            assert_current()
+            l, t, r, b = bounds
+            if not all(math.isfinite(v) for v in (*bounds, width, *(outline or ()))) or width < 0 or l > r or t > b:
+                raise source_failure(run["fontId"], "invalid")
+            tokens.append({**run, "font": font, "x": advance, "bounds": bounds, "outline": outline})
+            left = min(left, advance + l * tracking)
+            right = max(right, advance + r * tracking)
+            ascent, descent = max(ascent, -t), max(descent, b)
+            advance += width * tracking
+        outline_padding = (recipe["lineWidth"] / 2 + max(abs(recipe.get("lineOffsetX", 0)),
+                           abs(recipe.get("lineOffsetY", 0)))) if outline_width else 0
+        shadow_padding = (2 * recipe.get("shadowBlur", 0) + max(abs(recipe.get("shadowOffsetX", 0)),
+                          abs(recipe.get("shadowOffsetY", 0)))) if recipe.get("hasShadow") else 0
+        padding = math.ceil(outline_padding + shadow_padding + 2)
+        width = max(1, right - left)
+        scale = min(1, (_TITLE_LAYER_WIDTH - 2 * padding) / width)
+        if baseline - ascent - padding < 0 or baseline + descent + padding >= _TITLE_LAYER_HEIGHT or scale <= 0:
+            raise OrdinaryTextUnavailable("name", "ink-outside-box")
+        origin = padding - left * scale
+        box = (padding, baseline - ascent, max(1, width * scale), max(1, ascent + descent))
+        token_scale = scale * tracking
+        # Retain at least three transparent destination pixels around each
+        # resampled glyph tile, even when a long title is strongly squeezed.
+        pad_x = max(3, math.ceil(3 / token_scale))
+        pad_y = 3
+
+        # Bound scratch before any mask is allocated, including unscaled
+        # glyph tiles and outline tiles, rather than only the squeezed area.
+        pixels = 12 * _TITLE_LAYER_WIDTH * _TITLE_LAYER_HEIGHT
+        for token in tokens:
+            for bounds in (token["bounds"], token["outline"]):
+                if bounds is not None:
+                    l, t, r, b = bounds
+                    w, h = math.ceil(r - l + 2 * pad_x), math.ceil(b - t + 2 * pad_y)
+                    if min(w, h) <= 0:
+                        raise OrdinaryTextUnavailable("name", "unmeasurable")
+                    pixels += (w + max(1, math.ceil(w * token_scale))) * h
+        if 16 * pixels > MAX_SOURCE_BYTES:
+            raise OrdinaryTextUnavailable("name", "raster-budget")
+        assert_current(check_snapshot=True)
+
+        def round_edge(value):
+            return math.floor(value + 0.5)
+
+        def mask_for(outline=False):
+            mask = own(Image.new("L", (_TITLE_LAYER_WIDTH, _TITLE_LAYER_HEIGHT)))
+            stroke = outline_width if outline else 0
+            ox = recipe.get("lineOffsetX", 0) if outline else 0
+            oy = recipe.get("lineOffsetY", 0) if outline else 0
+            for token in tokens:
+                assert_current()
+                font = face_for(token["fontId"], token["size"])
+                if font is not token["font"]:
+                    raise source_failure(token["fontId"], "invalid")
+                l, t, r, b = token["outline"] if outline else token["bounds"]
+                tile = own(Image.new("L", (math.ceil(r - l + 2 * pad_x), math.ceil(b - t + 2 * pad_y))))
+                ImageDraw.Draw(tile).text((pad_x - l, pad_y - t), token["text"], anchor="ls", font=font,
+                                          fill=255, stroke_width=stroke, stroke_fill=255)
+                assert_current()
+                raw = tile.getbbox()
+                if raw and (raw[0] == 0 or raw[1] == 0 or raw[2] == tile.width or raw[3] == tile.height):
+                    raise OrdinaryTextUnavailable("name", "ink-outside-box", font_id=token["fontId"])
+                scaled = own(tile.resize((max(1, round_edge(tile.width * token_scale)), tile.height),
+                                         Image.Resampling.LANCZOS))
+                close_image(tile)
+                x = round_edge(origin + token["x"] * scale + (l - pad_x) * token_scale + ox)
+                y = round_edge(baseline + t - pad_y + oy)
+                ink = scaled.getbbox()
+                if ink is not None:
+                    if ink[0] == 0 or ink[1] == 0 or ink[2] == scaled.width or ink[3] == scaled.height:
+                        raise OrdinaryTextUnavailable("name", "ink-outside-box", font_id=token["fontId"])
+                    dest = (x + ink[0], y + ink[1], x + ink[2], y + ink[3])
+                    if min(dest[:2]) < 0 or dest[2] > mask.width or dest[3] > mask.height:
+                        raise OrdinaryTextUnavailable("name", "ink-outside-box", font_id=token["fontId"])
+                    clipped = own(scaled.crop(ink))
+                    other = own(mask.crop(dest))
+                    merged = own(ImageChops.lighter(other, clipped))
+                    mask.paste(merged, dest[:2])
+                    for image in (merged, other, clipped):
+                        close_image(image)
+                elif any(ch not in _ORDINARY_EFFECT_SPACE for ch in token["text"]):
+                    raise OrdinaryTextUnavailable("name", "unmeasurable", font_id=token["fontId"])
+                close_image(scaled)
+                assert_current()
+            return mask
+
+        def paint_to(canvas, copy_ids, is_target_current):
+            nonlocal target, source_results
+            with lock:
+                source_results = ()
+                try:
+                    assert_current(check_snapshot=True)
+                    if (type(copy_ids) is not tuple or copy_ids != copies or not isinstance(canvas, Image.Image)
+                            or canvas.mode != "RGBA" or canvas.size != (CARD_WIDTH, CARD_HEIGHT)
+                            or not callable(is_target_current)):
+                        raise OrdinaryTextUnavailable("name", "invalid-owner-material")
+                    target = (canvas, is_target_current)
+                    assert_current()
+                    if tokens:
+                        glyph = mask_for()
+                        needs_ink = any(any(ch not in _ORDINARY_EFFECT_SPACE for ch in token["text"])
+                                        for token in tokens)
+                        if needs_ink and glyph.getbbox() is None:
+                            raise OrdinaryTextUnavailable("name", "unmeasurable")
+                        if pattern_lease is not None:
+                            if pattern_lease.pattern_image() is not pattern:
+                                raise source_failure(plan["patternId"], "invalid")
+                            fill = own(canvas.crop((60, 0, 60 + _TITLE_LAYER_WIDTH, _TITLE_LAYER_HEIGHT)))
+                            x, y = round_edge(box[0]), round_edge(box[1])
+                            w = max(1, round_edge(box[0] + box[2]) - x)
+                            h = max(1, round_edge(box[1] + box[3]) - y)
+                            texture = own(pattern.resize((w, h), Image.Resampling.LANCZOS))
+                            region = own(fill.crop((x, y, x + w, y + h)))
+                            blended = _blend_title_pattern(region, texture, plan["patternBlendMode"], own)
+                            fill.paste(blended, (x, y))
+                            for image in (blended, region, texture):
+                                close_image(image)
+                        else:
+                            auto_color = (_COMPOSITION_TITLE_COLORS.get(model["frameStyle"])
+                                          if model["cardCategory"] == "monster" else None)
+                            auto_color = auto_color or _FRAME_STYLES.get(model["frameType"], _DEFAULT_STYLE)[0]
+                            fill = _title_gradient(recipe, box, auto_color, own)
+                        alpha = own(fill.getchannel("A"))
+                        # Clipping must retain the full protected glyph alpha
+                        # after the exact pattern blend against the backdrop.
+                        if any(ink_value and coverage != 255
+                               for ink_value, coverage in zip(glyph.getdata(), alpha.getdata())):
+                            raise OrdinaryTextUnavailable("name", "protected-background-unavailable")
+                        clipped_alpha = own(ImageChops.multiply(alpha, glyph))
+                        fill.putalpha(clipped_alpha)
+                        for image in (clipped_alpha, alpha, glyph):
+                            close_image(image)
+                        assert_current()
+                        if recipe.get("hasEmboss"):
+                            embossed = own(Image.frombytes("RGBA", fill.size,
+                                _emboss_title_pixels(fill.tobytes(), fill.width, fill.height)))
+                            close_image(fill)
+                            fill = embossed
+                        painted = own(Image.new("RGBA", fill.size))
+                        if outline_width:
+                            outline = own(Image.new("RGBA", fill.size, recipe["lineColor"]))
+                            outline_mask = mask_for(outline=True)
+                            outline.putalpha(outline_mask)
+                            close_image(outline_mask)
+                            painted.alpha_composite(outline)
+                            close_image(outline)
+                        painted.alpha_composite(fill)
+                        close_image(fill)
+                        halo = (_ink_contrast_halo(painted, own, close_image)
+                                if model["frameType"] == "link" and frame_opacity < 1 else None)
+                        if recipe.get("hasShadow"):
+                            shadow = own(Image.new("RGBA", painted.size, recipe["shadowColor"]))
+                            painted_alpha = own(painted.getchannel("A"))
+                            blur = own(painted_alpha.filter(ImageFilter.GaussianBlur(recipe["shadowBlur"])))
+                            shadow.putalpha(blur)
+                            close_image(blur)
+                            close_image(painted_alpha)
+                            combined = own(Image.new("RGBA", painted.size))
+                            combined.alpha_composite(shadow, (recipe.get("shadowOffsetX", 0), recipe.get("shadowOffsetY", 0)))
+                            combined.alpha_composite(painted)
+                            close_image(shadow)
+                            close_image(painted)
+                            painted = combined
+                        alpha = own(painted.getchannel("A"))
+                        ink = alpha.getbbox()
+                        close_image(alpha)
+                        if needs_ink and ink is None:
+                            raise OrdinaryTextUnavailable("name", "unmeasurable")
+                        if ink and (ink[0] == 0 or ink[1] == 0 or ink[2] == _TITLE_LAYER_WIDTH or ink[3] == _TITLE_LAYER_HEIGHT):
+                            raise OrdinaryTextUnavailable("name", "ink-outside-box")
+                        assert_current()
+                        if halo is not None:
+                            canvas.alpha_composite(halo, (60, 0))
+                            close_image(halo)
+                        canvas.alpha_composite(painted, (60, 0))
+                        close_image(painted)
+                    assert_current(check_snapshot=True)
+                    retire_scratch()
+                    assert_current()
+                    identities = (lease.identity for lease in leases)
+                    source_results = tuple(MappingProxyType({
+                        "assetId": identity.get("fontId", identity.get("id")), "drawn": "shared", "failures": (),
+                    }) for identity in identities)
+                except BaseException as error:
+                    fail(error)
+                finally:
+                    target = None
+
+        def current_source_results():
+            assert_current()
+            return source_results
+
+        return MappingProxyType({
+            "job": job, "front": front, "operation": operation, "generation": generation,
+            "assert_current": assert_current, "paint_to": paint_to, "release": release,
+            "source_results": current_source_results,
+        })
+    except BaseException as error:
+        fail(error)
+
+
+def prepare_checked_front(job, front, material, *, operation, generation, is_current):
+    """Compose one native front from the accepted owner's retained material.
+
+    The P04 adapter owns the material lease and actual decoded RGBA images.
+    Its image_for and original_for methods are current, same-object lookups,
+    with frame images already prepared at card size from the selected bytes.
+    The composer owns only private rasters and its checked text preparations.
+    is_current authenticates the exact operation, Job, generation, front,
+    ordered copy tuple and material. The returned source receipt is available
+    only after transfer to an independently current owner target.
+    """
+    from .pdf_builder import Job
+
+    if (type(job) is not Job or job.policy != "requested" or job.approved
+            or operation is None or type(generation) is not int or generation < 0
+            or not callable(is_current) or type(front) is not MappingProxyType
+            or set(front) != {"tileId", "editGroupId", "copyIds", "model", "watermark",
+                              "editionPlan", "titlePlan", "drawPlan", "ordinary"}
+            or any(type(front[key]) is not str or not front[key] for key in ("tileId", "editGroupId"))
+            or type(front["copyIds"]) is not tuple or not front["copyIds"]
+            or any(type(copy_id) is not str or not copy_id for copy_id in front["copyIds"])
+            or len(set(front["copyIds"])) != len(front["copyIds"])
+            or type(material) is not MappingProxyType
+            or set(material) != {"job", "front", "operation", "generation", "copyIds", "assetMode",
+                                 "art", "imageEntries", "originalEntries", "patternIdentity",
+                                 "assert_current", "image_for", "original_for"}
+            or material["job"] is not job or material["front"] is not front
+            or material["operation"] is not operation or material["copyIds"] is not front["copyIds"]
+            or type(material["generation"]) is not int or material["generation"] != generation
+            or type(material["assetMode"]) is not str
+            or not all(callable(material[key]) for key in ("assert_current", "image_for", "original_for"))):
+        raise OrdinaryTextUnavailable("front", "invalid-owner-material")
+
+    copies = front["copyIds"]
+    job_id, attempt = job.job_id, job.attempt
+    bindings = tuple(material.items())
+    metadata_keys = ("art", "imageEntries", "originalEntries", "patternIdentity")
+    lock = threading.RLock()
+    released = False
+    stage = None
+    target = None
+    source_results = ()
+    snapshot_json = None
+    metadata_json = None
+    scratch = []
+    children = []
+    cleanups = []
+    images = {}
+    originals = {}
+
+    def assert_owner():
+        if (released or job.job_id != job_id or job.attempt != attempt
+                or job.policy != "requested" or job.approved or front["copyIds"] is not copies
+                or len(material) != len(bindings)
+                or any(key not in material or material[key] is not value for key, value in bindings)
+                or is_current(operation, job, generation, front, copies, material) is not True):
+            raise OrdinaryTextUnavailable("front", "changed-owner-material")
+        if material["assert_current"]() is False:
+            raise OrdinaryTextUnavailable("front", "changed-owner-material")
+
+    def child_current(at_operation, at_job, at_generation, at_front, at_copies):
+        if (at_operation is not operation or at_job is not job or at_generation != generation
+                or at_front is not front or at_copies is not copies):
+            return False
+        assert_owner()
+        return True
+
+    def assert_borrows():
+        for (asset_id, variant), image in images.items():
+            if material["image_for"](asset_id, variant) is not image:
+                raise OrdinaryTextUnavailable("front", "changed-owner-material")
+        for attachment_id, image in originals.items():
+            if material["original_for"](attachment_id) is not image:
+                raise OrdinaryTextUnavailable("art", "changed-owner-material")
+
+    def assert_current(*, check_snapshot=True):
+        with lock:
+            assert_owner()
+            if check_snapshot:
+                if (json.dumps(_checked_native_snapshot(front), sort_keys=True, allow_nan=False) != snapshot_json
+                        or json.dumps({key: _checked_native_snapshot(material[key]) for key in metadata_keys},
+                                      sort_keys=True, allow_nan=False) != metadata_json):
+                    raise OrdinaryTextUnavailable("front", "changed-owner-material")
+            if target is not None and target[1](operation, job, generation, front, copies,
+                                                material, target[0]) is not True:
+                raise OrdinaryTextUnavailable("front", "changed-owner-material")
+            assert_borrows()
+            for child in children:
+                child["assert_current"]()
+            assert_owner()
+
+    def own(image):
+        scratch.append(image)
+        return image
+
+    def close_image(image):
+        image.close()
+        scratch[:] = [item for item in scratch if item is not image]
+
+    def release(*, defer=None):
+        nonlocal released, stage, target, source_results
+        with lock:
+            released = True
+            target = None
+            source_results = ()
+            failure = None
+            for image in list(scratch):
+                try:
+                    close_image(image)
+                except BaseException as error:
+                    if failure is None:
+                        failure = error
+            stage = None
+            for cleanup in list(cleanups):
+                if cleanup is defer:
+                    continue
+                try:
+                    if cleanup() is False:
+                        raise OrdinaryTextUnavailable("front", "cleanup-pending")
+                    cleanups.remove(cleanup)
+                except BaseException as error:
+                    if failure is None:
+                        failure = error
+            children.clear()
+            images.clear()
+            originals.clear()
+            if failure is not None:
+                raise failure
+            if cleanups:
+                return False
+
+    def fail(error):
+        failure = OrdinaryTextUnavailable("front", "raster-budget") if isinstance(error, MemoryError) else error
+        # A child that already attempted cleanup may export its exact pending
+        # release, including before returning a child. Defer that callback to
+        # the enclosing owner's settled retry while retiring independent items.
+        retry = getattr(error, "retry_cleanup", None)
+        if callable(retry) and retry is not release and not any(item is retry for item in cleanups):
+            cleanups.append(retry)
+        try:
+            pending = release(defer=retry) is False
+        except BaseException as cleanup:
+            failure.retry_cleanup = release
+            raise failure from cleanup
+        if pending:
+            failure.retry_cleanup = release
+        if failure is not error:
+            raise failure from error
+        raise failure
+
+    def acquire(prepare):
+        assert_current()
+        child = prepare()
+        if child is None:
+            return None
+        if type(child) is MappingProxyType and callable(child.get("release")):
+            cleanups.append(child["release"])
+        if (type(child) is not MappingProxyType or child.get("job") is not job
+                or child.get("front") is not front or child.get("operation") is not operation
+                or child.get("generation") != generation
+                or not all(callable(child.get(key)) for key in ("assert_current", "paint_to",
+                                                                "source_results", "release"))):
+            raise OrdinaryTextUnavailable("front", "invalid-owner-material")
+        children.append(child)
+        assert_current()
+        return child
+
+    def digest(value):
+        return type(value) is str and len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
+
+    def attachment_id(value):
+        return type(value) is str and value.startswith("sha256:") and digest(value[7:])
+
+    def base_ref(value):
+        return (type(value) is dict and set(value) == {"artworkId", "attachmentId"}
+                and attachment_id(value["attachmentId"])
+                and (value["artworkId"] is None or
+                     (type(value["artworkId"]) is str and value["artworkId"].isascii()
+                      and value["artworkId"].isdecimal() and value["artworkId"][0] != "0")))
+
+    def source_failure(asset_id, variant, reason):
+        failure_type = LosslessAssetsUnavailableError if variant == "lossless" else assets.RequiredAssetUnavailableError
+        return failure_type(
+            "A checked card image could not be used.",
+            [{"assetId": asset_id, "copyIds": list(copies), "standardUsable": None,
+              "failures": [{"variant": variant, "reason": reason}]}],
+        )
+
+    try:
+        assert_owner()
+        snapshot = _checked_native_snapshot(front)
+        metadata = {key: _checked_native_snapshot(material[key]) for key in metadata_keys}
+        snapshot_json = json.dumps(snapshot, sort_keys=True, allow_nan=False)
+        metadata_json = json.dumps(metadata, sort_keys=True, allow_nan=False)
+        model = snapshot["model"]
+        art = metadata["art"]
+        if (type(art) is not dict or set(art) != {"tileId", "editGroupId", "base", "foreground",
+                                                 "background", "mode", "identity", "values"}
+                or art["tileId"] != front["tileId"] or art["editGroupId"] != front["editGroupId"]
+                or art["mode"] not in ("normal", "overframe") or type(art["identity"]) is not bool
+                or (art["base"] is not None and not base_ref(art["base"]))
+                or (art["foreground"] != art["base"] and not is_image_source(art["foreground"]))
+                or (art["background"] is not None and not is_image_source(art["background"]))
+                or type(art["values"]) is not dict or set(art["values"]) != {"foreground", "background", "frameOpacity"}
+                or not is_layer_values(art["values"]["foreground"]) or not is_layer_values(art["values"]["background"])
+                or not is_opacity(art["values"]["frameOpacity"])):
+            raise OrdinaryTextUnavailable("art", "invalid-owner-material")
+        values = art["values"]
+        identity_art = (art["mode"] == "normal" and art["background"] is None and values["frameOpacity"] == 1
+                        and values["foreground"] == {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1})
+        if art["identity"] != identity_art:
+            raise OrdinaryTextUnavailable("art", "invalid-owner-material")
+        title_plan = selected_title_plan(model)
+        expected = plan_checked_ordinary_front(model, snapshot["watermark"], snapshot["editionPlan"],
+                                               ordinary_face_policy, title_plan=title_plan,
+                                               frame_opacity=values["frameOpacity"])
+        if model["frameType"] == "link" and values["frameOpacity"] != 1 and (
+                not snapshot["drawPlan"].get("linkProtection") or any(
+                    assets.source_rel(asset_id) is None for asset_id in
+                    composition_sources(model, snapshot["watermark"], values["frameOpacity"]))):
+            raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
+        # Native tuple geometry and immutable JSON arrays have the same
+        # projected representation.
+        if (json.dumps(expected, sort_keys=True, allow_nan=False)
+                != json.dumps({key: snapshot[key] for key in expected}, sort_keys=True, allow_nan=False)):
+            raise OrdinaryTextUnavailable("front", "invalid-owner-material")
+        plan = expected["drawPlan"]
+        requested = normalize_asset_mode(material["assetMode"])
+        image_variants = {}
+        for asset_id in composition_sources(model, snapshot["watermark"], values["frameOpacity"]):
+            image_variants[asset_id] = requested if assets.is_paired(asset_id) else "shared"
+        entries = metadata["imageEntries"]
+        if (type(entries) is not list or len(entries) != len(image_variants)
+                or any(type(entry) is not dict or set(entry) != {"assetId", "variant", "path", "version", "sha256"}
+                       for entry in entries)
+                or [entry["assetId"] for entry in entries] != list(image_variants)):
+            raise OrdinaryTextUnavailable("front", "invalid-owner-material")
+        for entry in entries:
+            asset_id, variant = entry["assetId"], entry["variant"]
+            relative = assets.source_rel(asset_id)
+            if (relative is None or variant != image_variants[asset_id]
+                    or entry["path"] != "assets/" + resolve_asset_path(
+                        relative, "lossless" if variant == "lossless" else "standard")
+                    or type(entry["version"]) is not str or not entry["version"] or not digest(entry["sha256"])):
+                raise source_failure(asset_id, image_variants[asset_id], "invalid")
+
+        # Only the independently sealed Link surface and protected sources
+        # can use this separate opacity pass; other held frames still refuse.
+        styled_stats = model["cardCategory"] == "monster" and model["frameStyle"] != "auto" and model["frameType"] != "link"
+        if values["frameOpacity"] != 1 and not plan.get("linkProtection") and not (plan["border"] and
+                (styled_stats or model["cardCategory"] in ("spell", "trap"))):
+            raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
+        original_ids = {ref["attachmentId"] for ref in (art["base"], art["foreground"], art["background"]) if ref is not None}
+        rows = metadata["originalEntries"]
+        if (type(rows) is not list or len(rows) != len(original_ids)
+                or any(type(row) is not dict or set(row) != {"id", "mime", "byteLength", "widthPx", "heightPx"}
+                       or not attachment_id(row["id"]) or row["mime"] not in IMAGE_MIMES
+                       or any(type(row[key]) is not int or row[key] <= 0 for key in ("byteLength", "widthPx", "heightPx"))
+                       or row["byteLength"] > MAX_SOURCE_BYTES or row["widthPx"] * row["heightPx"] > MAX_SOURCE_PIXELS
+                       for row in rows)
+                or {row["id"] for row in rows} != original_ids):
+            raise OrdinaryTextUnavailable("art", "invalid-owner-material")
+        original_rows = {row["id"]: row for row in rows}
+
+        # Require the actual selected image lookups before allocating the
+        # private card. The owner retains these exact decoded objects.
+        for asset_id, variant in image_variants.items():
+            assert_owner()
+            try:
+                image = material["image_for"](asset_id, variant)
+            except assets.SourceError as error:
+                raise source_failure(asset_id, variant, error.reason) from error
+            if (not isinstance(image, Image.Image) or image.mode != "RGBA" or min(image.size) <= 0
+                    or image.width * image.height > MAX_SOURCE_PIXELS
+                    or (asset_id.startswith("frame:") and image.size != (CARD_WIDTH, CARD_HEIGHT))):
+                raise source_failure(asset_id, variant, "invalid")
+            images[(asset_id, variant)] = image
+            assert_owner()
+        for ref in (art["background"], art["foreground"]):
+            if ref is None or ref["attachmentId"] in originals:
+                continue
+            ident = ref["attachmentId"]
+            assert_owner()
+            image = material["original_for"](ident)
+            row = original_rows[ident]
+            if (not isinstance(image, Image.Image) or image.mode != "RGBA"
+                    or image.size != (row["widthPx"], row["heightPx"])):
+                raise OrdinaryTextUnavailable("art", "checked-material-unavailable")
+            originals[ident] = image
+            assert_owner()
+        assert_current()
+
+        ordinary = acquire(lambda: prepare_checked_ordinary_text(
+            job, front, operation=operation, generation=generation, is_current=child_current,
+            frame_opacity=values["frameOpacity"]))
+        title = acquire(lambda: prepare_checked_selected_title(
+            job, front, operation=operation, generation=generation, is_current=child_current,
+            pattern_identity=material["patternIdentity"], frame_opacity=values["frameOpacity"]))
+        if ordinary is None or (title is None) != (title_plan is None):
+            raise OrdinaryTextUnavailable("front", "invalid-owner-material")
+        fits = ordinary["fits"]
+        if any(row["fit"]["lost"] != 0 or row["fit"]["omitted"] != 0 for row in fits):
+            raise OrdinaryTextUnavailable("ordinary", "fit-approval-required")
+
+        # All private image transforms have bounded card or visible-window
+        # dimensions. The existing text children enforce their own budgets.
+        if 16 * 4 * CARD_WIDTH * CARD_HEIGHT > MAX_SOURCE_BYTES:
+            raise OrdinaryTextUnavailable("front", "raster-budget")
+        stage = own(Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT)))
+        dest = (OVERFRAME_RECT if art["mode"] == "overframe" else
+                pendulum_geometry(model["pendulumSize"])["art"] if model["isPendulum"] else (92, 214, 629, 622))
+        x, y, w, h = dest
+        ImageDraw.Draw(stage).rectangle((x, y, x + w - 1, y + h - 1), fill="#121212")
+        for role in ("background", "foreground"):
+            ref = art[role]
+            if ref is not None:
+                assert_current()
+                draw_layer(stage, originals[ref["attachmentId"]], dest, values[role], anchor_for(model, art["mode"]))
+                assert_current()
+
+        results = {}
+        def source(asset_id):
+            assert_owner()
+            return images[(asset_id, image_variants[asset_id])]
+
+        def complete(asset_id):
+            assert_current()
+            results[asset_id] = MappingProxyType({
+                "assetId": asset_id, "drawn": image_variants[asset_id], "failures": (),
+            })
+
+        def draw_image(image, rect, opacity=1, *, target_image=None):
+            assert_owner()
+            destination = stage if target_image is None else target_image
+            x, y, width, height = rect
+            if (any(type(v) not in (int, float) or not math.isfinite(v) for v in rect)
+                    or min(width, height) <= 0):
+                raise OrdinaryTextUnavailable("front", "invalid-owner-material")
+            x, y = math.floor(x + 0.5), math.floor(y + 0.5)
+            width, height = math.floor(width + 0.5), math.floor(height + 0.5)
+            if min(width, height) <= 0 or x < 0 or y < 0 or x + width > destination.width or y + height > destination.height:
+                raise OrdinaryTextUnavailable("front", "ink-outside-box")
+            resized = image
+            if image.size != (width, height):
+                resized = own(image.resize((width, height), Image.Resampling.LANCZOS))
+            if opacity == 1:
+                destination.alpha_composite(resized, (x, y))
+            else:
+                faded = own(resized.copy())
+                alpha = own(faded.getchannel("A"))
+                scaled_alpha = own(alpha.point([math.floor(value * opacity + 0.5) for value in range(256)]))
+                faded.putalpha(scaled_alpha)
+                destination.alpha_composite(faded, (x, y))
+                for temporary in (scaled_alpha, alpha, faded):
+                    close_image(temporary)
+            if resized is not image:
+                close_image(resized)
+            assert_owner()
+
+        def draw_source(asset_id, rect, opacity=1):
+            draw_image(source(asset_id), rect, opacity)
+            complete(asset_id)
+
+        protection = plan.get("linkProtection")
+        if protection is None:
+            draw_source(plan["frame"], OVERFRAME_RECT, values["frameOpacity"])
+        else:
+            x, y, w, h = protection["frameClip"]
+            body = own(source(plan["frame"]).crop((x, y, x + w, y + h)))
+            draw_image(body, protection["frameClip"], values["frameOpacity"])
+            close_image(body)
+            complete(plan["frame"])
+        if plan["border"]:
+            draw_source(plan["border"], OVERFRAME_RECT)
+        if plan["donor"]:
+            donor = plan["donor"]
+            x, y, w, h = donor["rect"]
+            patch = own(source(donor["assetId"]).crop((x, y, x + w, y + h)))
+            draw_image(patch, donor["rect"])
+            close_image(patch)
+            complete(donor["assetId"])
+        for marker in plan["markers"]:
+            draw_source(marker["assetId"], marker["rect"])
+        if protection is not None:
+            ink_entries = [plan["digit"], *protection["ink"]]
+            left = max(0, min(item["rect"][0] for item in ink_entries) - _INK_CONTRAST_RADIUS)
+            top = max(0, min(item["rect"][1] for item in ink_entries) - _INK_CONTRAST_RADIUS)
+            right = min(CARD_WIDTH, max(item["rect"][0] + item["rect"][2] for item in ink_entries) + _INK_CONTRAST_RADIUS)
+            bottom = min(CARD_HEIGHT, max(item["rect"][1] + item["rect"][3] for item in ink_entries) + _INK_CONTRAST_RADIUS)
+            ink_layer = own(Image.new("RGBA", (right - left, bottom - top)))
+            for item in ink_entries:
+                x, y, width, height = item["rect"]
+                draw_image(source(item["assetId"]), (x - left, y - top, width, height), target_image=ink_layer)
+            halo = _ink_contrast_halo(ink_layer, own, close_image)
+            halo.alpha_composite(ink_layer)
+            stage.alpha_composite(halo, (left, top))
+            close_image(halo)
+            close_image(ink_layer)
+            for item in ink_entries:
+                complete(item["assetId"])
+        elif plan["digit"]:
+            digit = plan["digit"]
+            if plan["frame"].startswith("frame:style/"):
+                image = source(digit["assetId"])
+                small = own(image.resize((46, 42), Image.Resampling.LANCZOS))
+                ink = own(_styled_link_rating(small))
+                if ink.getbbox() is None:
+                    raise source_failure(digit["assetId"], image_variants[digit["assetId"]], "invalid")
+                draw_image(ink, digit["rect"])
+                close_image(ink)
+                close_image(small)
+                complete(digit["assetId"])
+            else:
+                draw_source(digit["assetId"], digit["rect"])
+        if plan["attribute"]:
+            draw_source(plan["attribute"]["assetId"], plan["attribute"]["rect"])
+        if plan["stars"]:
+            for rect in plan["stars"]["rects"]:
+                draw_source(plan["stars"]["assetId"], rect)
+        header_icon = ordinary["headerIcon"]
+        if plan["spellTrapIcon"]:
+            if header_icon is None or header_icon["assetId"] != plan["spellTrapIcon"]:
+                raise OrdinaryTextUnavailable("spellTrapHeader", "unmeasurable")
+            draw_source(header_icon["assetId"], tuple(header_icon[key] for key in ("x", "y", "width", "height")))
+        elif header_icon is not None:
+            raise OrdinaryTextUnavailable("spellTrapHeader", "invalid-owner-material")
+        if plan["logo"]:
+            draw_source(plan["logo"], (314, 909, 185, 185), 0.065)
+        if styled_stats and model["frameType"] != "legendary":
+            ImageDraw.Draw(stage).rectangle((65, 1075, 748, 1076), fill="#111111")
+        assert_current()
+
+        def title_target(at_operation, at_job, at_generation, at_front, at_copies, canvas):
+            # The selected title checks its own retained resources. Do not
+            # reenter its assert_current via the full child traversal.
+            if canvas is not stage or not child_current(at_operation, at_job, at_generation, at_front, at_copies):
+                return False
+            assert_borrows()
+            ordinary["assert_current"]()
+            return True
+
+        if title is not None:
+            title["paint_to"](stage, copies, title_target)
+            assert_current()
+        ordinary["paint_to"](stage, copies)
+        assert_current()
+
+        expected_variants = dict(image_variants)
+        if title_plan is not None:
+            for asset_id in title_plan["fontIds"]:
+                expected_variants[asset_id] = "shared"
+            if title_plan["recipeProvider"]:
+                expected_variants[title_plan["recipeProvider"]["id"]] = "shared"
+            if title_plan["patternId"]:
+                expected_variants[title_plan["patternId"]] = "shared"
+        for entry in expected["ordinary"]["sourceEntries"]:
+            expected_variants[entry["assetId"]] = "shared"
+        for child in children:
+            for result in child["source_results"]():
+                if (type(result) is not MappingProxyType or set(result) != {"assetId", "drawn", "failures"}
+                        or result["drawn"] != "shared" or result["failures"] != ()
+                        or expected_variants.get(result["assetId"]) != result["drawn"]
+                        or (result["assetId"] in results and results[result["assetId"]]["drawn"] != result["drawn"])):
+                    raise OrdinaryTextUnavailable("front", "invalid-source-result")
+                results[result["assetId"]] = result
+        if set(results) != set(expected_variants) or any(
+                results[asset_id]["drawn"] != variant for asset_id, variant in expected_variants.items()):
+            raise OrdinaryTextUnavailable("front", "incomplete-source-result")
+        completed_results = tuple(results[asset_id] for asset_id in expected_variants)
+        assert_current()
+
+        def paint_to(canvas, copy_ids, is_target_current):
+            nonlocal target, source_results
+            with lock:
+                source_results = ()
+                try:
+                    assert_current()
+                    if (copy_ids is not copies or not isinstance(canvas, Image.Image) or canvas is stage
+                            or canvas.mode != "RGBA" or canvas.size != (CARD_WIDTH, CARD_HEIGHT)
+                            or any(canvas is image for image in (*images.values(), *originals.values()))
+                            or not callable(is_target_current)):
+                        raise OrdinaryTextUnavailable("front", "invalid-owner-material")
+                    target = (canvas, is_target_current)
+                    assert_current()
+                    canvas.paste(stage, (0, 0))
+                    assert_current()
+                    source_results = completed_results
+                except BaseException as error:
+                    fail(error)
+
+        def current_source_results():
+            with lock:
+                assert_current()
+                return source_results
+
+        return MappingProxyType({
+            "job": job, "front": front, "material": material, "operation": operation,
+            "generation": generation, "fits": fits, "assert_current": assert_current,
+            "paint_to": paint_to, "release": release, "source_results": current_source_results,
+        })
+    except BaseException as error:
+        fail(error)
