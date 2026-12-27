@@ -103,8 +103,8 @@ function buildLangParam(lang) {
   return lang && lang !== 'en' ? `&language=${encodeURIComponent(lang)}` : '';
 }
 
-async function fetchJson(url) {
-  const res = await fetch(url);
+async function fetchJson(url, options) {
+  const res = await fetch(url, options);
   if (!res.ok) {
     const err = new Error(`HTTP ${res.status}`);
     err.status = res.status;
@@ -116,18 +116,34 @@ async function fetchJson(url) {
 // The API answers 400 (or 404) when no card matches; anything else is the service failing
 const isNoMatch = (err) => err?.status === 400 || err?.status === 404;
 
+function canonicalCatalogTextId(id) {
+  const value = Number.isSafeInteger(id) ? String(id) : id;
+  return typeof value === 'string' && /^[1-9][0-9]{0,9}$/.test(value) ? value : null;
+}
+
+// Keep only unambiguous matches to the IDs of this particular request.
+function exactCurrentCatalogRows(rows, requestedIds) {
+  const matches = new Map();
+  for (const row of rows) {
+    const id = canonicalCatalogTextId(row?.id);
+    if (!requestedIds.includes(id)) continue;
+    matches.set(id, matches.has(id) ? null : row);
+  }
+  return [...matches.values()].filter(Boolean);
+}
+
 /**
  * Fetches a batch of cards by numeric IDs (max 40).
  * @param {Map<string, Error>} [failures] filled with the IDs whose lookup failed because the
  *   service did (offline, 429, 5xx), not because no card has that ID
  */
-async function fetchByIds(ids, lang, failures) {
+async function fetchByIds(ids, lang, failures, online = null) {
   if (ids.length === 0) return [];
   const results = [];
   const missing = [];
 
   for (const id of ids) {
-    const cached = readLocalCache(lang, id);
+    const cached = online ? null : readLocalCache(lang, id);
     if (cached) {
       results.push(cached);
     } else {
@@ -136,29 +152,39 @@ async function fetchByIds(ids, lang, failures) {
   }
 
   for (let i = 0; i < missing.length; i += BATCH_SIZE) {
+    if (online?.signal?.aborted) break;
     const batch = missing.slice(i, i + BATCH_SIZE);
     const url = `${API_BASE}?id=${batch.map((id) => encodeURIComponent(id)).join(',')}${buildLangParam(lang)}`;
     try {
-      const json = await fetchJson(url);
+      const json = await fetchJson(url, online ?? undefined);
       if (Array.isArray(json.data)) {
-        for (const card of json.data) {
-          writeLocalCache(lang, card);
+        const rows = online ? exactCurrentCatalogRows(json.data, batch) : json.data;
+        for (const card of rows) {
+          if (!online) writeLocalCache(lang, card);
           results.push(card);
         }
       }
     } catch (err) {
-      // Fallback: if batch failed (e.g. one invalid ID in batch), try individually
+      // An online refresh can isolate a missing ID, while an outage stops
+      // the remaining work without issuing per-card retries.
+      if (online && (online.signal?.aborted || !isNoMatch(err))) break;
       if (batch.length > 1) {
         for (const singleId of batch) {
+          if (online?.signal?.aborted) break;
           try {
             const singleUrl = `${API_BASE}?id=${encodeURIComponent(singleId)}${buildLangParam(lang)}`;
-            const singleJson = await fetchJson(singleUrl);
-            if (Array.isArray(singleJson.data) && singleJson.data[0]) {
-              writeLocalCache(lang, singleJson.data[0]);
-              results.push(singleJson.data[0]);
+            const singleJson = await fetchJson(singleUrl, online ?? undefined);
+            if (Array.isArray(singleJson.data)) {
+              if (online) {
+                results.push(...exactCurrentCatalogRows(singleJson.data, [singleId]));
+              } else if (singleJson.data[0]) {
+                writeLocalCache(lang, singleJson.data[0]);
+                results.push(singleJson.data[0]);
+              }
             }
           } catch (singleErr) {
             // Card ID not found (handled by caller), or the service failed
+            if (online && !isNoMatch(singleErr)) return results;
             if (failures && !isNoMatch(singleErr)) failures.set(String(singleId), singleErr);
           }
           await sleep(60);
@@ -175,6 +201,27 @@ async function fetchByIds(ids, lang, failures) {
   }
 
   return results;
+}
+
+
+// Check once per canonical ID without using the import cache or English fallback.
+// The caller receives only text fields from exact IDs and requested-language replies.
+export async function fetchCurrentCatalogText(ids, lang, signal) {
+  if (!['en', 'it', 'fr', 'de', 'pt'].includes(lang) || globalThis.navigator?.onLine === false ||
+      signal?.aborted) return new Map();
+  const requested = [...new Set(ids.map(canonicalCatalogTextId).filter(Boolean))];
+  const rows = await fetchByIds(requested, lang, null, { cache: 'no-store', signal });
+  const found = new Map();
+  if (signal?.aborted) return found;
+  for (const row of rows) {
+    const id = String(row.id);
+    if ((row.language !== undefined && row.language !== lang) ||
+        (row.lang !== undefined && row.lang !== lang) || row.untranslated === true ||
+        (row.textLocale !== undefined && (row.textLocale?.status !== 'ok' || row.textLocale.locale !== lang))) continue;
+    found.set(id, Object.freeze({ name: row.name, desc: row.desc, monster_desc: row.monster_desc,
+      pend_desc: row.pend_desc, locale: lang }));
+  }
+  return found;
 }
 
 /**

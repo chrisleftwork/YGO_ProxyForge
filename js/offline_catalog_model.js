@@ -691,6 +691,12 @@ export async function openOfflineCatalogModelSource({
     // through the same current owner while installing its actual artwork.
     await copySelected();
     assertTileCurrent();
+    // Carry the already verified English wording so a later online check
+    // can recognize an English fallback without reading another companion.
+    const installedCard = archived ? null : source.lookup({ canonicalId: row.canonicalId, artworkId: row.artworkId }).cardJson;
+    const installedText = installedCard && Object.freeze({ name: installedCard.name,
+      desc: currentBase.isPendulum ? installedCard.monster_desc : installedCard.desc,
+      pendDesc: currentBase.isPendulum ? installedCard.pend_desc : '' });
     return Object.freeze({
       frame, operation, material, row, front, cardJson: card,
       artIndex: archived ? 0 : result.artIndex, artworkId: row.artworkId,
@@ -699,7 +705,7 @@ export async function openOfflineCatalogModelSource({
       provenance: archived ? null : result.provenance,
       ...(archived ? { unresolvedCatalogSource: recovered.unresolvedCatalogSource } : {}),
       lang: locale, magic: settings.useMagicWording, showNormal: settings.showNormal,
-      currentBase, baseModel, composition,
+      currentBase, baseModel, composition, installedText,
       printedSource: Object.freeze({ sourceId: null, sourcePrintedOriginal: null, setNumber: row.settingsRow.setNumber }),
       ordinaryOriginal, assertCurrent: assertTileCurrent,
       ...(uploadOnly ? { uploadOnly: true } : marked ? { convertedRow: metadata, copyConverted: copySelected }

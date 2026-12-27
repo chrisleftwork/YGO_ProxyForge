@@ -440,6 +440,13 @@
             aria-haspopup="dialog">Open Project</button>
           <input id="project-file-input" type="file" accept=".pfproject" hidden />
           <p id="project-status" class="project-status" role="status" aria-live="polite"></p>
+          <div id="project-text-update" hidden>
+            <p class="project-status" role="status" aria-live="polite"></p>
+            <button id="project-text-update-accept" type="button" class="btn btn-accent btn-compact"
+              data-i18n="projectTextUpdateBtn">Update</button>
+            <button id="project-text-update-keep" type="button" class="btn btn-secondary btn-compact"
+              data-i18n="projectTextKeepBtn">Keep saved text</button>
+          </div>
         </div>
         </div>
         <div class="toolbar-end">

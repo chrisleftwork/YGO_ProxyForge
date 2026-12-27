@@ -45,15 +45,16 @@ import { settingsDataOf, globalRecordsOf, ownerOrderOf, controlValuesOf, globalC
   readDeclaration, readInstalledFile, sha256Hex } from './project/bindings.js';
 import { attachmentIdOf, ATTACHMENT_ID, IMAGE_MIMES, probeImage } from './project/attachments.js';
 import { ProjectError, parseStrictJson } from './project/archive.js';
-import { resolveDeckCards, fetchAllArtworks, buildCorsSafeImageUrls } from './api.js';
+import { resolveDeckCards, fetchAllArtworks, buildCorsSafeImageUrls, fetchCurrentCatalogText } from './api.js';
 import {
   mapYgoProToRenderModel, compositionSources, compositionBase,
   COMPOSITION_VERSION, CompositionError, validateCompositionRecord,
   generatedSourcePrintedOriginal, nameRecipeProviderMatches, setCodeReceiptOf, catalogArtworkSelectionOf,
   checkedFrontProjection, frameSourceId, selectedTitlePlan, selectedTitleSharedSourceEntries, attributeLabelFor,
+  currentCatalogText, planCheckedOrdinaryFront,
 } from './model.js';
 import { PENDULUM_SIZES, defaultTypography, normalizeEditionChoice, resolveEdition, validateTypographyRecord,
-  OrdinaryTextUnavailable } from './typography.js';
+  OrdinaryTextUnavailable, ordinaryFacePolicy } from './typography.js';
 import { planCheckedProjectResources, prepareCheckedOwnerInputs, isPreparedOwnerInputBound,
   prepareCheckedMaterialInputs, discardPreparedOwnerInputs, immutablePdfValue, createPdfClickOwner,
   createCheckedFrontOwner } from './project_host_inputs.js';
@@ -259,6 +260,7 @@ let historyPublished = null;
 // A failed root reversal must retain its owners. Never dispose a possibly
 // active candidate or authorize another project operation over it.
 let projectRollbackFailure = null;
+let catalogTextUpdate = null;
 const isBusy = () => importing || refreshingRevision !== 0 || historyProjection !== null || historyBook.pending ||
   projectRollbackFailure !== null;
 // PDFs being made (Export PDF is disabled meanwhile, so normally one): while there is one, Export
@@ -1153,6 +1155,7 @@ function languageOutcomeText(outcome) {
  * Export PDF is also unavailable while it makes a PDF. See syncBusyLabels for what they say meanwhile.
  */
 function syncBusyControls() {
+  retireStaleCatalogTextUpdate();
   const busy = isBusy();
   const importBlocked = busy || pendingSplit !== null;
   state.isLoading = busy;
@@ -6624,6 +6627,7 @@ function scheduleImagePublication() {
   queueMicrotask(() => {
     imagePublicationQueued = false;
     try {
+      retireStaleCatalogTextUpdate();
       revokeStaleConvertedArtworkActions();
       updateImagePublication();
     } catch (error) {
@@ -9839,7 +9843,7 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
             const liveSource = Object.freeze({ instance: frame.nextDoc.instance, ready: catalog.ready,
               cardJson, base: currentBase, artIndex, artworkId: offline.artworkId, canonicalId: tile.canonicalId,
               ...(stageOriginal ? { stageOriginal, isCommittedCurrent } : { address }),
-              provenance: offline.provenance, textLocale: offline.textLocale,
+              provenance: offline.provenance, textLocale: offline.textLocale, installedText: offline.installedText,
               localeProvenance: offline.localeProvenance, printedSource: offline.printedSource,
               ordinaryOriginal: offline.ordinaryOriginal,
               ...(uploadOnly ? { uploadOnly: true } : marked ? { convertedRow: originalRow, copyConverted: copyBytes,
@@ -10663,6 +10667,143 @@ function createMarkedProjectSaveFacet() {
   return { remember, adapter };
 }
 
+
+function finishCatalogTextUpdate(check) {
+  if (catalogTextUpdate !== check) return;
+  catalogTextUpdate = null;
+  check.controller.abort();
+  const offer = document.getElementById('project-text-update');
+  const focused = offer.contains(document.activeElement);
+  offer.hidden = true;
+  offer.querySelector('[role="status"]').textContent = '';
+  if (focused) document.getElementById('project-open-btn').focus();
+}
+
+function retireStaleCatalogTextUpdate() {
+  if (catalogTextUpdate && !catalogTextUpdate.isCurrent()) finishCatalogTextUpdate(catalogTextUpdate);
+}
+
+function captureCatalogTextUpdate(projectBusy) {
+  const doc = deckDoc;
+  const book = historyBook;
+  const sourceEpoch = book.sourceEpoch;
+  const revision = liveRevision();
+  const locale = state.lang;
+  const localeRevision = langRevision;
+  const view = cardView();
+  const groups = new Map();
+  for (const tile of tilesOf(doc)) {
+    const item = tilesById.get(tile.tileId);
+    const row = item && historyRowFor(item, historyPublished);
+    const source = item && currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex);
+    const owner = row && row.history === null && source && source.installedText && !source.stageOriginal &&
+      ['catalog', 'catalogToken'].includes(tile.kind) && source.canonicalId === tile.canonicalId &&
+      tile.canonicalId !== null && source.artworkId === tile.artworkId &&
+      item.textLocale === source.textLocale && row.requestedLocale === locale &&
+      row.literal?.base.name === source.base.name && row.literal.base.typeLine === source.base.typeLine
+      ? { item, source, row, input: rawModelBinding(item), revision: state.textOverrides.revision(tile.editGroupId) }
+      : null;
+    const members = groups.get(tile.editGroupId) ?? [];
+    members.push(owner);
+    groups.set(tile.editGroupId, members);
+  }
+  for (const [id, members] of groups) {
+    if (members.some((owner) => !owner || owner.row !== members[0]?.row ||
+        owner.source.canonicalId !== members[0]?.source.canonicalId)) groups.delete(id);
+  }
+  if (!groups.size) return null;
+  const controller = new AbortController();
+  const isCurrent = () => deckDoc === doc && historyBook === book && book.sourceEpoch === sourceEpoch &&
+    !book.pending && state.lang === locale && langRevision === localeRevision && liveRevision() === revision &&
+    [...groups.values()].every((members) => members.every(({ item, source, row, input, revision: editRevision }) =>
+      tilesById.get(item.tileId) === item && book.rowOf(item.editKey) === row &&
+      state.textOverrides.revision(item.editKey) === editRevision && sameBindings(input, rawModelBinding(item)) &&
+      currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex) === source));
+  return { book, view, locale, groups, controller, isCurrent, projectBusy, changes: null };
+}
+
+function checkedCatalogTextUpdate(owner, response, view) {
+  const { item, row, source } = owner;
+  const text = currentCatalogText(response, source.base.isPendulum);
+  if (!text || (response.locale !== 'en' && sameSourceValue(text, source.installedText)) ||
+      (text.name === source.base.name && text.desc === source.base.desc && text.pendDesc === source.base.pendDesc)) return null;
+  const edits = state.textOverrides.get(item.editKey);
+  const edition = resolveAppEdition(edits, view);
+  const opacity = committedArtGroups.get(item.editKey)?.group;
+  const frameOpacity = opacity?.[opacity.mode].frameOpacity ?? 1;
+  // Prepare both visible text and the generated text the editor can reveal on Reset.
+  try {
+    planCheckedOrdinaryFront({ ...item.model, ...text }, view.watermark, edition, ordinaryFacePolicy, frameOpacity);
+    const display = Object.fromEntries(Object.keys(text).map((field) => [field, edits?.[field] ?? text[field]]));
+    planCheckedOrdinaryFront({ ...item.model, ...display }, view.watermark, edition, ordinaryFacePolicy, frameOpacity);
+  } catch (error) {
+    if (error instanceof OrdinaryTextUnavailable || error instanceof CompositionError) return null;
+    throw error;
+  }
+  return { text, current: Object.freeze({ locale: response.locale, status: 'ok', desc: text.desc, pendDesc: text.pendDesc }),
+    literalBase: Object.freeze({ ...row.literal.base, name: text.name }) };
+}
+
+async function checkOpenedCatalogText(projectBusy) {
+  if (catalogTextUpdate) finishCatalogTextUpdate(catalogTextUpdate);
+  const check = captureCatalogTextUpdate(projectBusy);
+  if (!check) return;
+  catalogTextUpdate = check;
+  try {
+    const response = await fetchCurrentCatalogText([...check.groups.values()].map(([owner]) =>
+      owner.source.canonicalId), check.locale, check.controller.signal);
+    if (catalogTextUpdate !== check || !check.isCurrent() || projectBusy()) return;
+    const changes = new Map();
+    for (const [id, owners] of check.groups) {
+      const offered = response.get(owners[0].source.canonicalId);
+      if (!offered) continue;
+      const updates = owners.map((owner) => checkedCatalogTextUpdate(owner, offered, check.view));
+      if (updates.some((update) => update === null)) continue;
+      const [{ current, literalBase }] = updates;
+      changes.set(id, { owners, text: updates[0].text, current, literalBase });
+    }
+    if (!changes.size) return;
+    const count = new Set([...changes.values()].map(({ owners }) => owners[0].source.canonicalId)).size;
+    const offer = document.getElementById('project-text-update');
+    offer.hidden = false;
+    offer.querySelector('[role="status"]').textContent =
+      t(check.locale, count === 1 ? 'projectTextUpdateOne' : 'projectTextUpdateMany', { count });
+    check.changes = changes;
+  } finally {
+    if (!check.changes) finishCatalogTextUpdate(check);
+  }
+}
+
+function applyCatalogTextUpdate() {
+  const check = catalogTextUpdate;
+  if (!check?.changes) return;
+  if (!check.isCurrent()) {
+    finishCatalogTextUpdate(check);
+    return;
+  }
+  if (check.projectBusy() || isBusy()) return;
+  const rows = new Map();
+  const accept = [];
+  for (const [id, { owners, text, current, literalBase }] of check.changes) {
+    rows.set(id, { stamp: check.book.sourceStamp(id), current, literalBase });
+    for (const { item, source } of owners) {
+      const base = Object.freeze({ ...source.base, ...text });
+      const textLocale = Object.freeze({ cardId: source.canonicalId, requestedLocale: check.locale,
+        locale: check.locale, status: 'ok', source: 'online' });
+      accept.push(prepareRestoredCatalogFacing(item, source, base, check.locale, textLocale,
+        offlineCatalogModels.SAVED_PROVIDER_TEXT));
+    }
+  }
+  finishCatalogTextUpdate(check);
+  if (!check.isCurrent() || !check.book.updateCurrentText(rows)) return;
+  for (const commit of accept) commit();
+  for (const [id, { current, literalBase }] of rows) {
+    registeredHistoryGroups.set(id, { ...registeredHistoryGroups.get(id), current, literalBase });
+  }
+  projectTick += 1;
+  requestHistoryProjection().catch((error) => console.warn('[Project] Current text redraw failed:', error));
+}
+
 function initProject() {
   // A committed change of a project control (the saved settings controls, the language, the
   // Lo-Fi/Hi-Fi switch, the destination) is a new revision of the whole document; typing in the
@@ -10695,7 +10836,15 @@ function initProject() {
   const saveButton = document.getElementById('project-save-btn');
   const preparedRoots = new WeakSet();
   let project = null;
+  document.getElementById('project-text-update-accept').addEventListener('click', applyCatalogTextUpdate);
+  document.getElementById('project-text-update-keep').addEventListener('click', () => {
+    if (catalogTextUpdate) finishCatalogTextUpdate(catalogTextUpdate);
+  });
   const host = {
+    afterOpen() {
+      void checkOpenedCatalogText(() => project.busy()).catch((error) =>
+        console.warn('[Project] Current text check unavailable:', error));
+    },
     t: (key, params) => t(state.lang, key, params),
     live: () => ({ instance: deckDoc.instance, revision: projectLiveRevision() }),
     // Initial project readiness still allows C01 to validate existing drafts. After that
@@ -12430,6 +12579,30 @@ function swapInTranslations(items, { found, lang, failedIds, attempted }) {
   }
 }
 
+// Retain the original art authority when only the restored facing changes.
+function prepareRestoredCatalogFacing(item, installed, base, lang, textLocale,
+    localeProvenance = installed.localeProvenance) {
+  const restored = Object.freeze({ ...item.restoredSource, base, lang });
+  const origin = installed.archiveSource ?? installed;
+  const current = () => currentOfflineSource(restored, installed.cardJson, installed.artIndex) === source;
+  const requireCurrent = () => {
+    if (!current()) throw new ProjectError('changed');
+  };
+  const source = Object.freeze({ ...installed, base, textLocale, localeProvenance, archiveSource: origin,
+    ...(origin.convertedRow ? {
+      copyConverted() { requireCurrent(); return origin.copyConverted(); },
+      matchesConverted(bytes) { return current() && origin.matchesConverted(bytes); },
+    } : origin.originalRow ? {
+      copyBytes() { requireCurrent(); return origin.copyBytes(); },
+    } : {}),
+  });
+  return () => {
+    checkedCatalogSources.set(restored, source);
+    item.restoredSource = restored;
+    item.textLocale = textLocale;
+  };
+}
+
 /** Stage the locale's facing without replacing an archived original or
  * accepting a translation outside the installed source's checked text. */
 function prepareRestoredLocale(lang) {
@@ -12467,26 +12640,7 @@ function prepareRestoredLocale(lang) {
       status: installed.textLocale.locale === lang ? 'ok' : 'untranslated' });
     const base = offlineCatalogModels.refaceCheckedCatalogBase(installed.base, item.cardJson,
       tile, installed.printedSource.setNumber, view);
-    const nextRestored = Object.freeze({ ...restored, base, lang });
-    // The new facing is another checked view of the same installed original.
-    const origin = installed.archiveSource ?? installed;
-    const current = () => currentOfflineSource(nextRestored, installed.cardJson, installed.artIndex) === source;
-    const requireCurrent = () => {
-      if (!current()) throw new ProjectError('changed');
-    };
-    const source = Object.freeze({ ...installed, base, textLocale, archiveSource: origin,
-      ...(origin.convertedRow ? {
-        copyConverted() { requireCurrent(); return origin.copyConverted(); },
-        matchesConverted(bytes) { return current() && origin.matchesConverted(bytes); },
-      } : origin.originalRow ? {
-        copyBytes() { requireCurrent(); return origin.copyBytes(); },
-      } : {}),
-    });
-    updates.push(() => {
-      checkedCatalogSources.set(nextRestored, source);
-      item.restoredSource = nextRestored;
-      item.textLocale = textLocale;
-    });
+    updates.push(prepareRestoredCatalogFacing(item, installed, base, lang, textLocale));
   }
   return updates;
 }
@@ -12864,6 +13018,7 @@ function bindEvents() {
     refreshQualitySubscribers,
     keepFitApprovals,
     onChange: handleEditsChanged,
+    onClosed: resumeMarkedLiveQualification,
     // How many copies, on how many tiles, the edits of a tile change (shown by the editor)
     getEditScope: editScopeOf,
   });

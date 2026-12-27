@@ -101,6 +101,21 @@ function splitPendulumText(cardJson, desc) {
   return { pendDesc: '', monsterDesc: text };
 }
 
+// Use the checked owner's Pendulum shape, independent of any provider frame or stats.
+export function currentCatalogText(card, isPendulum) {
+  const usable = (value) => typeof value === 'string' && !/[\u0000\uD800-\uDFFF]/u.test(value);
+  if (!usable(card?.name) || !card.name.trim() || /[\r\n]/.test(card.name)) return null;
+  if (!isPendulum) return usable(card.desc) ? Object.freeze({ name: card.name, desc: card.desc, pendDesc: '' }) : null;
+  if (card.monster_desc !== undefined || card.pend_desc !== undefined) {
+    return usable(card.monster_desc) && usable(card.pend_desc)
+      ? Object.freeze({ name: card.name, desc: card.monster_desc, pendDesc: card.pend_desc }) : null;
+  }
+  if (!usable(card.desc)) return null;
+  const { monsterDesc, pendDesc } = splitPendulumText(card, card.desc);
+  return monsterDesc !== card.desc
+    ? Object.freeze({ name: card.name, desc: monsterDesc, pendDesc }) : null;
+}
+
 /**
  * Maps Spell/Trap `race` to icon filename key.
  */

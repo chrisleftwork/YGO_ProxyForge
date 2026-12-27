@@ -2459,7 +2459,8 @@ function closeDialog(reason = 'dismiss') {
   dom.closeBtn.disabled = false;
   dom.cancelBtn.disabled = false;
   showHistoryNote(null);
-  if (dom.modal.open) dom.modal.close();
+  const wasOpen = dom.modal.open;
+  if (wasOpen) dom.modal.close();
   if (custom?.art && custom.art !== item?.customArtUrl) releaseObjectUrl(custom.art);
   composition?.ui.destroy();
   composition = null;
@@ -2474,6 +2475,8 @@ function closeDialog(reason = 'dismiss') {
   formBase = null;
   draftRevision++;
   if (tx && reason !== 'save') tx.discard();
+  // Resume the host after draft cleanup even if the native close event is delayed.
+  if (wasOpen && !dom.modal.open) host.onClosed?.();
 }
 
 /**
@@ -2842,6 +2845,7 @@ async function resetAllEdits() {
  *   keepFitApprovals: (cardId: string, before: object, after: object,
  *   editing: { item: object, base: object }) => object,
  *   onChange: (cardId: string) => Promise<void>,
+ *   onClosed?: () => void,
  *   getArtSource?: (item: object) => object|null,
  *   requiresArtSource?: (item: object) => boolean,
  *   commitArtEdits?: (submission: object) => Promise<{ok: boolean, reason?: string}>,

@@ -1152,6 +1152,32 @@ function createReceiptAwareHistoryBook({ selectHistory, receiptBroker, isActive,
       return updateBase(id, { origin: entry.origin, canonicalId: entry.canonicalId, current, literalBase }, stamp, false);
     },
 
+    // Explicit current-text acceptance keeps the existing history selection,
+    // evidence and fallback reason. Validate the whole set before publishing.
+    updateCurrentText(updates) {
+      if (!isActive() || isPending() || !updates.size) return false;
+      const prepared = [];
+      for (const [id, { stamp, current, literalBase }] of updates) {
+        const entry = entries.get(id);
+        if (!entry || !matchesStamp(entry, stamp) || entry.canonicalId === null ||
+            !['catalog', 'catalogToken'].includes(entry.origin) || entry.row.history !== null ||
+            !usableCurrent(current, locale, entry.origin) || current.locale !== locale || current.status !== 'ok' ||
+            !entry.literal || literalBase?.typeLine !== entry.literal.base.typeLine) return false;
+        const literal = literalOf(literalBase);
+        const row = withRow(entry.row, { current, literal });
+        prepared.push({ entry, row });
+      }
+      for (const { entry, row } of prepared) {
+        entry.row = row;
+        entry.current = row.current;
+        entry.literal = row.literal;
+        entry.baseGeneration += 1;
+        entry.splitBaseline = null;
+      }
+      publish();
+      return true;
+    },
+
     replaceSource(id, next, stamp) {
       // Only an explicit verified host source change may replace a frozen origin/base.
       return updateBase(id, next, stamp, true);

@@ -65,6 +65,7 @@
  *                                  or invoker. Return only after actual current focus succeeds
  *                                  (otherwise throw for fallback). No automatic repair mutation.
  *   restoredHeading()              the element to focus after a successful Open
+ *   afterOpen()                    optional, runs after committed Open and normal focus
  * }
  */
 
@@ -484,6 +485,11 @@ export function createProjectController(host, {
         if (currentBinding()) view.focus(heading);
       });
     }
+    effect('after-open', () => {
+      if (!committed || current !== null || typeof host.afterOpen !== 'function') return;
+      const live = host.live();
+      if (live.instance === committed.instance && Object.is(live.revision, committed.revision)) host.afterOpen();
+    });
   }
 
   /** Turns a refusal into localized lines and an affected-item list. */
