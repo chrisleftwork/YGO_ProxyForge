@@ -172,6 +172,20 @@ function buildMonsterTypeLine(cardJson, lang, showNormal) {
   return `[${parts.join(' / ')}]`;
 }
 
+/** Localize the generated type text without mapping artwork or assigning a set number. */
+export function generatedTypeLine(cardJson, lang, useMagicWording, showNormal, frameType = resolveFrameType(cardJson)) {
+  if (frameType === 'skill') {
+    const character = cardJson.race ? `${cardJson.race} / ` : '';
+    return `[${character}${translateSubtype('Skill', lang)}]`;
+  }
+  if (frameType === 'spell' || frameType === 'trap') {
+    return useMagicWording && lang === 'en' && frameType === 'spell'
+      ? '[Magic Card]'
+      : `[${getSpellTrapHeader(frameType, lang)}]`;
+  }
+  return buildMonsterTypeLine(cardJson, lang, showNormal);
+}
+
 /**
  * Formats ATK/DEF values (handles 0, null, and '?' represented as -1 or '?').
  */
@@ -253,19 +267,7 @@ export function mapYgoProToRenderModel(
     (frameType === 'normal' || frameType === 'pendulum-normal') &&
     !(cardJson.type || '').toLowerCase().includes('effect');
 
-  let typeLine;
-  if (cardCategory === 'monster') {
-    typeLine = buildMonsterTypeLine(cardJson, lang, showNormal);
-  } else if (cardCategory === 'skill') {
-    // Skill cards: "[Character / Skill]"; the API keeps the character name in `race`
-    const character = cardJson.race ? `${cardJson.race} / ` : '';
-    typeLine = `[${character}${translateSubtype('Skill', lang)}]`;
-  } else {
-    typeLine =
-      magicWording && cardCategory === 'spell'
-        ? '[Magic Card]'
-        : `[${getSpellTrapHeader(cardCategory, lang)}]`;
-  }
+  const typeLine = generatedTypeLine(cardJson, lang, useMagicWording, showNormal, frameType);
 
   const spellTrapIcon =
     cardCategory === 'monster' ? null : resolveSpellTrapIcon(cardJson);

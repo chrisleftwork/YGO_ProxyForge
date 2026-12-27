@@ -50,7 +50,7 @@ import {
   mapYgoProToRenderModel, compositionSources, compositionBase,
   COMPOSITION_VERSION, CompositionError, validateCompositionRecord,
   generatedSourcePrintedOriginal, nameRecipeProviderMatches, setCodeReceiptOf, catalogArtworkSelectionOf,
-  checkedFrontProjection, frameSourceId, selectedTitlePlan, selectedTitleSharedSourceEntries,
+  checkedFrontProjection, frameSourceId, selectedTitlePlan, selectedTitleSharedSourceEntries, attributeLabelFor,
 } from './model.js';
 import { PENDULUM_SIZES, defaultTypography, normalizeEditionChoice, resolveEdition, validateTypographyRecord,
   OrdinaryTextUnavailable } from './typography.js';
@@ -59,7 +59,7 @@ import { planCheckedProjectResources, prepareCheckedOwnerInputs, isPreparedOwner
   createCheckedFrontOwner } from './project_host_inputs.js';
 import * as projectHostInputs from './project_host_inputs.js';
 import { isBlankToken, createBlankTokenCardJson, mapBlankTokenToRenderModel } from './blank_token.js';
-import { isCustomCard, createCustomCardJson, creatorTypeOf, mapCustomCardToRenderModel, CUSTOM_CARD_TYPES } from './custom_card.js';
+import { isCustomCard, createCustomCardJson, creatorTypeOf, mapCustomCardToRenderModel, customCreatorTypeLine, CUSTOM_CARD_TYPES } from './custom_card.js';
 import { initCatalog, formatSetCode } from './catalog.js';
 import {
   selectHistory, PACK_IDS,
@@ -12197,12 +12197,78 @@ function swapInTranslations(items, { found, lang, failedIds, attempted }) {
   }
 }
 
+/** Stage the locale's facing without replacing an archived original or
+ * accepting a translation outside the installed source's checked text. */
+function prepareRestoredLocale(lang) {
+  const view = { ...cardView(), lang };
+  const ready = currentHistoryContext()?.ready;
+  const updates = [];
+  for (const item of state.deck) {
+    const restored = item.restoredSource;
+    if (!restored) continue;
+    if (!restored.offlineCatalog) {
+      const local = checkedLocalBases.get(restored.base);
+      if (!local?.printedSource) continue;
+      if (local.cardJson !== item.cardJson) throw new ProjectError('changed');
+      const base = Object.freeze({ ...restored.base,
+        attributeLabel: attributeLabelFor(restored.base.attribute, lang, view.useMagicWording && lang === 'en'),
+        typeLine: customCreatorTypeLine(item.cardJson, lang, view.useMagicWording, view.showNormal),
+        setCode: local.printedSource.setNumber === null ? '' : formatSetCode(local.printedSource.setNumber, lang),
+      });
+      updates.push(() => {
+        checkedLocalBases.set(base, local);
+        item.restoredSource = Object.freeze({ ...restored, base, lang });
+      });
+      continue;
+    }
+
+    const installed = currentOfflineSource(restored, item.cardJson, item.artIndex);
+    const tile = tileOf(deckDoc, item.tileId);
+    // Unresolved archived custody binds the original locale and raw row.
+    if (!ready || installed?.ready !== ready || installed.stageOriginal ||
+        !tile || tile.kind !== item.origin || installed.canonicalId !== tile.canonicalId ||
+        installed.artworkId !== tile.artworkId ||
+        tilesById.get(tile.tileId) !== item || !sameSourceValue(tile.copyIds, item.copyIds) ||
+        item.textLocale !== installed.textLocale) throw new ProjectError('changed');
+    const textLocale = Object.freeze({ ...installed.textLocale, requestedLocale: lang,
+      status: installed.textLocale.locale === lang ? 'ok' : 'untranslated' });
+    const base = offlineCatalogModels.refaceCheckedCatalogBase(installed.base, item.cardJson,
+      tile, installed.printedSource.setNumber, view);
+    const nextRestored = Object.freeze({ ...restored, base, lang });
+    // The new facing is another checked view of the same installed original.
+    const origin = installed.archiveSource ?? installed;
+    const current = () => currentOfflineSource(nextRestored, installed.cardJson, installed.artIndex) === source;
+    const requireCurrent = () => {
+      if (!current()) throw new ProjectError('changed');
+    };
+    const source = Object.freeze({ ...installed, base, textLocale, archiveSource: origin,
+      ...(origin.convertedRow ? {
+        copyConverted() { requireCurrent(); return origin.copyConverted(); },
+        matchesConverted(bytes) { return current() && origin.matchesConverted(bytes); },
+      } : origin.originalRow ? {
+        copyBytes() { requireCurrent(); return origin.copyBytes(); },
+      } : {}),
+    });
+    updates.push(() => {
+      checkedCatalogSources.set(nextRestored, source);
+      item.restoredSource = nextRestored;
+      item.textLocale = textLocale;
+    });
+  }
+  return updates;
+}
+
 async function handleLanguageChange(newLang) {
   if (!SUPPORTED_LANGS.includes(newLang)) return;
-  if (newLang !== state.lang && state.deck.some((item) => item.restoredSource?.offlineCatalog)) {
-    dom.langSelect.value = state.lang;
-    setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
-    return;
+  let restoredLocale = [];
+  if (newLang !== state.lang) {
+    try {
+      restoredLocale = prepareRestoredLocale(newLang);
+    } catch {
+      dom.langSelect.value = state.lang;
+      setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
+      return;
+    }
   }
   // A draft still preparing uses the source card's previous language. A new language may load
   // while the photo or custom bases are awaiting; retire that draft before the refresh starts.
@@ -12211,6 +12277,7 @@ async function handleLanguageChange(newLang) {
     for (const item of state.deck) historyReselect.add(item.editKey);
   }
   invalidateMarkedLiveFrontCohort();
+  for (const commit of restoredLocale) commit();
   state.lang = newLang;
   applyTranslations();
   // The tiles there are now say what their buttons do in the new language, before their cards
@@ -12265,6 +12332,9 @@ async function refreshDeckLanguage() {
     if (!isCurrent()) return;
     // Cards the service failed for, and cards with no text in this language, keep their text
     swapInTranslations(state.deck, outcome);
+    outcome.untranslated.push(...requestedItems.filter((item) =>
+      item.restoredSource?.offlineCatalog && item.textLocale?.status === 'untranslated' &&
+      item.textLocale.requestedLocale === lang));
     historyLanguageLoading = 0;
     wakeHistoryProjection();
     await rerenderAllCards();

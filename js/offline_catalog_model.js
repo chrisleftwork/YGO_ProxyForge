@@ -22,6 +22,7 @@ import { isPreparedOwnerInputBound } from './project_host_inputs.js';
 import { attachmentIdOf, probeImage } from './project/attachments.js';
 import { checkedUploadWithoutBase } from './art_placement.js';
 import { ProjectError } from './project/archive.js';
+import { formatSetCode } from './catalog.js';
 
 const LANGUAGES = ['en', 'it', 'fr', 'de', 'pt'];
 const GOD_FRAMES = Object.freeze({
@@ -138,6 +139,17 @@ function typeLineOf(card, category, locale, showNormal, magic, row) {
     parts.push(translateSubtype('Normal', locale));
   }
   return `[${parts.join(' / ')}]`;
+}
+
+/** Localize generated facing from an already checked catalog base. The
+ * installed companion supplies the same name and effect strings. */
+export function refaceCheckedCatalogBase(base, card, tile, setNumber, { lang, useMagicWording, showNormal }) {
+  const magic = useMagicWording && lang === 'en';
+  return freezeModel({ ...base,
+    attributeLabel: attributeLabelFor(base.attribute, lang, magic),
+    typeLine: typeLineOf(card, base.cardCategory, lang, showNormal, magic, tile),
+    setCode: setNumber === null ? '' : formatSetCode(setNumber, lang),
+  });
 }
 
 function statOf(value, row) {

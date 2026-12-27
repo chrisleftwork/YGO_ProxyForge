@@ -7,7 +7,7 @@
  * copy of a real card holds that card's id as `sourceId`.
  */
 
-import { checkedPrintedBaseline, mapYgoProToRenderModel } from './model.js';
+import { checkedPrintedBaseline, generatedTypeLine, mapYgoProToRenderModel } from './model.js';
 import { t, translateRace, translateSubtype, getSpellTrapHeader } from './i18n.js';
 import { NON_MONSTER_TOKEN_FIELDS, getBlankTokenArtworkUrl, getTokenName } from './blank_token.js';
 
@@ -134,6 +134,13 @@ export function creatorTypeOf(model) {
  */
 export function createCustomCardJson(type, uid) {
   return { id: `custom-card-${uid}`, customCard: type };
+}
+
+/** Type text from the local creator defaults and their type-specific overrides. */
+export function customCreatorTypeLine(cardJson, lang, useMagicWording, showNormal) {
+  const { card, model } = CUSTOM_CARD_TYPES[cardJson.customCard];
+  const printed = typeof model === 'function' ? model(lang) : model;
+  return printed?.typeLine ?? generatedTypeLine({ ...DEFAULT_CARD, ...card }, lang, useMagicWording, showNormal);
 }
 
 /**
