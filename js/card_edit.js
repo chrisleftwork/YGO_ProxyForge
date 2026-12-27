@@ -1216,6 +1216,7 @@ function refreshEditState() {
   const opening = openings;
   rebaseForm();
   if (!stillOpen(opening) || editingItem !== item) return;
+  showHistoryNote(item);
   const base = dialogBase();
   syncDraftArtGeometry(base);
   const untouched = untouchedValues();
@@ -2369,6 +2370,7 @@ export async function openCardEditDialog(item, options = null) {
   composition.ui.render();
   syncRows();
   showScope(item, lang);
+  showHistoryNote(item);
 
   if (checkedArt) {
     clearPublishedPreview(lang);
@@ -2395,6 +2397,18 @@ export async function openCardEditDialog(item, options = null) {
   mountDialogTypography(lang);
   refreshEditState();
   loadVisiblePickerImages();
+}
+
+// A source can retire or recover without changing the displayed model. Leave
+// the draft, preview and focus alone, even if the user typed during the draw.
+export function refreshCardEditHistory(item) {
+  if (item === editingItem && stillOpen(openings)) showHistoryNote(item);
+}
+
+function showHistoryNote(item) {
+  const note = item && !custom ? host.historyNote?.(item, manualDraft) ?? '' : '';
+  if (dom.historyNote.textContent !== note) dom.historyNote.textContent = note;
+  dom.historyNote.hidden = !note;
 }
 
 /**
@@ -2440,6 +2454,7 @@ function closeDialog(reason = 'dismiss') {
   dom.editFields.inert = false;
   dom.closeBtn.disabled = false;
   dom.cancelBtn.disabled = false;
+  showHistoryNote(null);
   if (dom.modal.open) dom.modal.close();
   if (custom?.art && custom.art !== item?.customArtUrl) releaseObjectUrl(custom.art);
   composition?.ui.destroy();
@@ -2842,6 +2857,14 @@ export function initCardEditDialog(options) {
   dom.title = $('card-edit-title');
   dom.intro = $('card-edit-intro');
   dom.scope = $('card-edit-scope');
+  dom.historyNote = document.createElement('p');
+  dom.historyNote.id = 'card-edit-history';
+  dom.historyNote.className = 'modal-hint';
+  dom.historyNote.hidden = true;
+  dom.historyNote.setAttribute('role', 'status');
+  (dom.scope ?? dom.intro).after(dom.historyNote);
+  dom.modal.setAttribute('aria-describedby',
+    [dom.modal.getAttribute('aria-describedby'), dom.historyNote.id].filter(Boolean).join(' '));
   dom.closeBtn = $('card-edit-close-btn');
   dom.cancelBtn = $('card-edit-cancel-btn');
   dom.saveBtn = $('card-edit-save-btn');

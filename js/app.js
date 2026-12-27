@@ -67,7 +67,7 @@ import {
 } from './errata.js';
 import {
   createHistoryBook, DEFAULT_MODE, TEXT_MODES, ERRATA_MODE_SETTING, modeLabel, textRecordOf,
-  baseTextOf, composeRow, validateTextRecord, createTileHistoryControl,
+  baseTextOf, composeRow, validateTextRecord, describeRow, createTileHistoryControl,
 } from './history_controls.js';
 import { initTokenStats, needsTokenStats, refetchTokenStats, withTokenStats } from './tokens.js';
 import {
@@ -104,6 +104,7 @@ import {
   initCardEditDialog,
   openCardEditDialog,
   refreshCardEditDialog,
+  refreshCardEditHistory,
   refreshCardEditAssets,
   applyCardEdits,
   applyCardText,
@@ -1246,6 +1247,29 @@ function updateTotalBadge() {
   refreshPrintPreview();
 }
 
+// The composition belongs to the displayed model, even while the next projection is
+// drawing. A draft replaces its manual keys (including an empty record after Reset).
+function historyNote(owner, edits = null) {
+  if (owner.origin !== 'catalog' || tilesById.get(owner.tileId) !== owner) return '';
+  const entry = compositionRows.get(owner);
+  if (owner.historyDrawFailed) return t(state.lang, 'errataModeProjectionFailed');
+  if (!entry?.historyRow || entry.binding.instance !== deckDoc.instance ||
+      entry.historyRow.editGroupId !== owner.editKey) return t(state.lang, 'historyCurrentUnavailable');
+  const { lang, errataMode } = entry.binding;
+  const row = entry.textRow ?? entry.historyRow;
+  const words = describeRow(row, { lang, globalMode: errataMode,
+    edits: edits ?? (entry.textRow ? null : entry.binding.edits) });
+  return [words.source, words.language, words.reason].filter(Boolean).join(' · ');
+}
+
+// A Split draft follows its source tile. The editor callback still checks the
+// transaction before reading that source, including after a quality-only redraw.
+function refreshEditorHistoryFor(owner) {
+  if (tilesById.get(owner.tileId) !== owner) return;
+  const split = pendingSplit?.source === owner && pendingSplit.transaction;
+  refreshCardEditHistory(split ? pendingSplit.item : owner);
+}
+
 function syncCardHistory(item, projection = historyPublished, copies = null) {
   const control = item.historyControl;
   if (!control) return;
@@ -1366,6 +1390,7 @@ function disposeCompositionRow(item, affectsLive) {
 function retireCompositionRow(item) {
   if (disposeCompositionRow(item, true)) {
     compositionEpoch++;
+    refreshEditorHistoryFor(item);
     scheduleImagePublication();
   }
 }
@@ -2632,6 +2657,7 @@ async function drawDeckItem(item, qualityOnly, projection = historyPublished, ar
       item.paintedMode = undefined;
       if (item.fitWarning) item.fitWarning.hidden = true;
       syncCardHistory(item, null);
+      refreshEditorHistoryFor(item);
     }
   } finally {
     plan(null);
@@ -2720,6 +2746,7 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
     selectionView?.updateTileName(item.tileId, model.name ?? item.cardJson?.name ?? '');
     syncQuantityLabel(item);
     if (modelChanged) refreshCardEditDialog(item);
+    refreshEditorHistoryFor(item);
     syncCardEditButtons(item);
     return syncTextFitWarning(item, model, input.edits, view);
   };
@@ -12238,6 +12265,11 @@ function bindEvents() {
     getShowNormal: () => state.showNormal,
     getAssetMode: () => state.assetMode,
     getArtSource: editorArtSource,
+    historyNote(item, edits) {
+      const split = pendingSplit?.item === item ? pendingSplit : null;
+      if (split && !split.transaction.isCurrent()) return '';
+      return historyNote(split ? split.source : item, edits);
+    },
     canRestoreLegacyArt(item, artIndex) {
       if (item.restoredSource?.uploadOnly) return false;
       if (!item.cardJson.card_images) return true;
@@ -12302,7 +12334,13 @@ function bindEvents() {
     onTextFitClosed = null;
   });
   // The sheets show the committed copies in order, as runs of one tile (see deckRuns)
-  initPrintPreview(previewState, { tileShowsMode, tileBlocked });
+  initPrintPreview(previewState, {
+    tileShowsMode, tileBlocked,
+    historyNote(run) {
+      const owner = tilesById.get(run.tileId);
+      return owner && (run === owner || Object.getPrototypeOf(run) === owner) ? historyNote(owner) : '';
+    },
+  });
 
   // Lo-Fi / Hi-Fi card images (see setAssetMode). The page always starts in Lo-Fi, even where the
   // browser would put back the switch as it was left; a saved Hi-Fi is selected by the saved

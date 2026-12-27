@@ -12,7 +12,7 @@ const SHEET_WIDTH_PX = 1000;
 
 const dom = {};
 let state = null;
-// { tileShowsMode(item, assetMode, changing), tileBlocked(item) } (see initPrintPreview)
+// { tileShowsMode(item, assetMode, changing), tileBlocked(item), historyNote(item) } (see initPrintPreview)
 let host = null;
 let showing = false;
 // Counts the times the view changes: sheets asked for before leaving the print preview are left
@@ -44,7 +44,11 @@ function drawCropMarks(ctx, x, y, w, h, markLen) {
 function createSheet() {
   const figure = document.createElement('figure');
   figure.className = 'print-sheet';
-  figure.append(document.createElement('canvas'), document.createElement('figcaption'));
+  const canvas = document.createElement('canvas');
+  canvas.setAttribute('aria-hidden', 'true');
+  const details = document.createElement('ol');
+  details.className = 'sr-only';
+  figure.append(canvas, details, document.createElement('figcaption'));
   return figure;
 }
 
@@ -52,14 +56,21 @@ function createSheet() {
  * Draws one sheet: each source at the trim rectangle of its slot, in the PDF's slot order. A back
  * sheet mirrors the columns and has no registration marks.
  */
-function drawSheet(figure, caption, layout, sources, isBack) {
+function drawSheet(figure, caption, layout, sources, isBack, notes = []) {
   const { paper, gapMm, cols, cardW, cardH, startX, startY } = layout;
   const { cutBorder, cropMarks, bleed, registrationMarks } = state.pdf;
   const pxPerMm = SHEET_WIDTH_PX / paper.width;
-  const [canvas, figcaption] = figure.children;
+  const [canvas, details, figcaption] = figure.children;
   canvas.width = SHEET_WIDTH_PX;
   canvas.height = Math.round(paper.height * pxPerMm);
   figcaption.textContent = caption;
+  // Figures are reused, including when a front becomes a back.
+  details.hidden = isBack;
+  details.replaceChildren(...notes.map((note) => {
+    const slot = document.createElement('li');
+    slot.textContent = note;
+    return slot;
+  }));
 
   const ctx = canvas.getContext('2d');
   ctx.scale(pxPerMm, pxPerMm);
@@ -189,7 +200,13 @@ async function drawSheets() {
 
   const layout = computeLayout(state.pdf);
   const perSheet = layout.cols * layout.rows;
-  const tiles = state.deck.flatMap((item) => Array(item.qty).fill(item.canvas));
+  // Freeze the name and note with the same ready run as the pixels, after the back
+  // has settled. Retained stale sheets keep their own list until the next draw.
+  const tiles = state.deck.flatMap((item) => {
+    const name = item.model?.name || item.cardJson?.name;
+    const note = [name, host?.historyNote?.(item)].filter(Boolean).join(' · ');
+    return Array(item.qty).fill({ canvas: item.canvas, note });
+  });
   const fronts = Math.ceil(tiles.length / perSheet);
   const total = back ? 2 * fronts : fronts;
 
@@ -204,8 +221,9 @@ async function drawSheets() {
       dom.sheets.children[page - 1],
       t(state.lang, 'printPreviewFront', { page, total }),
       layout,
-      slice,
-      false
+      slice.map((slot) => slot.canvas),
+      false,
+      slice.map((slot) => slot.note)
     );
     if (back) {
       drawSheet(
@@ -234,7 +252,8 @@ export function refreshPrintPreview() {
 /**
  * @param {object} appState The app's state: reads deck, pdf, back, lang and assetMode when drawing
  * @param {{ tileShowsMode: (item: object, assetMode: string, changing: boolean) => boolean,
- *   tileBlocked?: (item: object) => boolean }} [options] tileShowsMode: whether a tile can be drawn
+ *   historyNote?: (item: object) => string, tileBlocked?: (item: object) => boolean }} [options]
+ *   historyNote names the text source for this run. tileShowsMode: whether a tile can be drawn
  *   on a sheet in that mode yet, `changing` while the sheets shown are in the other mode;
  *   tileBlocked: whether a tile cannot be drawn at all (a source with no usable file)
  */
