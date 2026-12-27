@@ -2505,6 +2505,14 @@ function paintKey(model, watermark, assetMode) {
   return JSON.stringify([model, watermark, assetMode]);
 }
 
+const immutableRestoredPaintModels = new WeakSet();
+
+function restoredPaintModel(model) {
+  const immutable = immutablePdfValue(model);
+  immutableRestoredPaintModels.add(immutable);
+  return immutable;
+}
+
 /**
  * Rebuilds CardRenderModel for an item (preserving customArtUrl if set) and re-renders its canvas.
  * item.paintPlan says what this draw paints, once it knows (see drawDeckItem).
@@ -2779,8 +2787,9 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
     projectHistoryForArtworkAction(artworkAction).catch((error) => console.error(error));
     return;
   }
-  const { base, model } = await buildModel(input, view, currentBase);
+  const { base, model: builtModel } = await buildModel(input, view, currentBase);
   if (!current()) return;
+  const model = input.restoredSource ? restoredPaintModel(builtModel) : builtModel;
   const modelChanged =
     !qualityOnly ||
     JSON.stringify(item.baseModel) !== JSON.stringify(base) ||
@@ -6519,8 +6528,8 @@ function retireImageReceipts(publication) {
   if (markedLiveFrontCohort?.publication === publication) retireMarkedLiveFrontCohort();
   const nextFrame = imagePublication?.frame;
   const nextEntries = new Set(nextFrame?.tiles.map(({ entry }) => entry));
-  const keepOrdinaryPaint = nextFrame?.doc.instance === publication.frame.doc.instance &&
-    !nextFrame.tiles.some(({ base }) => isConvertedImageSource(base));
+  const sameInstance = nextFrame?.doc.instance === publication.frame.doc.instance;
+  const nextMarked = sameInstance && nextFrame.tiles.some(({ base }) => isConvertedImageSource(base));
   for (const { entry, base } of publication.frame.tiles) {
     const receipt = entry.checkedFrontReceipt;
     if (receipt?.imageOperation !== publication.operation) continue;
@@ -6538,13 +6547,19 @@ function retireImageReceipts(publication) {
       receipt.assetMode === state.assetMode && receipt.key === paintKey(liveTile.model, state.watermark, state.assetMode);
     if ((nextEntries.has(entry) || keepRestoredPaint) && paint?.isCurrent === receipt.isTargetCurrent &&
         acceptedConvertedBaseOf(base)) continue;
-    const item = keepOrdinaryPaint && nextEntries.has(entry) && base.kind === 'generated' &&
-      !receipt.qualification && tilesById.get(receipt.front.tileId);
+    const canKeepDisplay = nextMarked ? !isConvertedImageSource(base) : base.kind === 'generated' && !receipt.qualification;
+    const item = sameInstance && nextEntries.has(entry) && canKeepDisplay && tilesById.get(receipt.front.tileId);
+    // Current pixels can stay on screen during marked qualification. The
+    // output receipt and its target watch still retire with the old root.
     const keepPaint = item && compositionRows.get(item) === entry && compositionBindingIsCurrent(item, entry.binding) &&
       item.model === receipt.model && item.canvas === receipt.canvas && receipt.canvas.isConnected &&
       item.painted === receipt.key && receipt.key === paintKey(item.model, state.watermark, state.assetMode) &&
       receipt.assetMode === state.assetMode && sameSourceValue(item.copyIds, receipt.front.copyIds) &&
-      (receipt.isPaintCurrent ?? receipt.isTargetCurrent)();
+      (nextMarked ? entry.imageSource.base === base && item.editKey === receipt.front.editGroupId &&
+        item.paintedMode === state.assetMode && !item.drawn && !item.qualityRefreshing &&
+        !item.drawFailure && !item.historyDrawFailed && !item.quality?.unavailable && !item.quality?.missingArtwork &&
+        receipt.canvas.style.visibility !== 'hidden' && receipt.isTargetCurrent()
+        : (receipt.isPaintCurrent ?? receipt.isTargetCurrent)());
     retireCheckedFrontReceipt(entry, true, !keepPaint);
   }
 }
@@ -7606,31 +7621,32 @@ function updateLiveCheckedFronts(publication) {
   const catalogContext = marked || owners.some(({ live, unresolved }) => live !== null || unresolved !== null)
     ? referenceContext : null;
   const catalogExpectations = marked || catalogContext ? historyExpectations : null;
-  // A restored receipt identifies the exact deeply frozen model used to
-  // build the initial key. All other models keep the full per-check comparison.
-  const restoredOwner = marked ? publication.restoredReceiptOwner : null;
-  const restoredWatermarkKey = restoredOwner && owners.every(({ entry, model }) => {
-    const receipt = entry?.checkedFrontReceipt;
-    return receipt?.owner === restoredOwner && receipt.model === model;
-  }) ? JSON.stringify(view.watermark) : null;
+  // A checked paint key can reuse the exact immutable model captured
+  // for its owner, even after the original image publication retires.
+  const watermarkKey = marked ? JSON.stringify(view.watermark) : null;
   const attempt = { publication, owners, controller, assetMode, view, values, back, catalogContext, catalogExpectations, isCurrent: null };
-  attempt.isCurrent = () => liveFrontPreparation === attempt && !controller.signal.aborted &&
-    imagePublication === publication && imageFrameIsCurrent(publication.frame) && imageCleanup.size === 0 &&
-    !backPicking && state.assetMode === assetMode && sameSourceValue(cardView(), view) && sameSourceValue(readSettings(), values) &&
-    (catalogContext === null || (currentHistoryContext() === catalogContext && historyExpectations === catalogExpectations)) &&
-    sameBindings(back, state.back) && owners.every(({ tile, item, entry, model, canvas, key, preliminaryKey,
-      offline, live, unresolved, converted }) =>
-      tilesById.get(tile.tileId) === item && compositionRows.get(item) === entry &&
-      (!offline || (offline.stageOriginal ? currentUnresolvedArchiveSource(item) === offline :
-        currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex) === offline)) &&
-      (!live || checkedLiveCatalogSource(tile, item, entry, catalogContext.reference) === live) &&
-      (!unresolved || checkedLiveUnresolvedCatalogSource(tile, item, entry, catalogContext.reference) === unresolved) &&
-      (!converted || (entry.imageSource?.base?.converted === converted && converted.isCurrent())) &&
-      item.model === model && item.canvas === canvas && canvas.isConnected &&
-      canvas.width === CARD_WIDTH && canvas.height === CARD_HEIGHT && !item.drawn &&
-      !item.drawFailure && !item.historyDrawFailed && item.painted === preliminaryKey && item.paintedMode === assetMode &&
-      ((restoredWatermarkKey !== null && JSON.stringify(state.watermark) === restoredWatermarkKey) ||
-        paintKey(model, state.watermark, assetMode) === key));
+  attempt.isCurrent = () => {
+    const inputsAreCurrent = liveFrontPreparation === attempt && !controller.signal.aborted &&
+      imagePublication === publication && imageFrameIsCurrent(publication.frame) && imageCleanup.size === 0 &&
+      !backPicking && state.assetMode === assetMode && sameSourceValue(cardView(), view) && sameSourceValue(readSettings(), values) &&
+      (catalogContext === null || (currentHistoryContext() === catalogContext && historyExpectations === catalogExpectations)) &&
+      sameBindings(back, state.back);
+    if (!inputsAreCurrent) return false;
+    const sameWatermark = watermarkKey !== null && JSON.stringify(state.watermark) === watermarkKey;
+    return owners.every(({ tile, item, entry, model, canvas, key, preliminaryKey,
+        offline, live, unresolved, converted }) =>
+        tilesById.get(tile.tileId) === item && compositionRows.get(item) === entry &&
+        (!offline || (offline.stageOriginal ? currentUnresolvedArchiveSource(item) === offline :
+          currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex) === offline)) &&
+        (!live || checkedLiveCatalogSource(tile, item, entry, catalogContext.reference) === live) &&
+        (!unresolved || checkedLiveUnresolvedCatalogSource(tile, item, entry, catalogContext.reference) === unresolved) &&
+        (!converted || (entry.imageSource?.base?.converted === converted && converted.isCurrent())) &&
+        item.model === model && item.canvas === canvas && canvas.isConnected &&
+        canvas.width === CARD_WIDTH && canvas.height === CARD_HEIGHT && !item.drawn &&
+        !item.drawFailure && !item.historyDrawFailed && item.painted === preliminaryKey && item.paintedMode === assetMode &&
+        ((sameWatermark && immutableRestoredPaintModels.has(model)) ||
+          paintKey(model, state.watermark, assetMode) === key));
+  };
   liveFrontPreparation = attempt;
   imagePublicationEpoch++;
   attempt.done = prepareLiveCheckedFronts(attempt);
@@ -9618,7 +9634,7 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
                 : { originalRow, copyBytes }) });
             checkedCatalogSources.set(restoredSource, liveSource);
           }
-          live.set(tile.tileId, { currentBase, base: immutablePdfValue(built.base), model: immutablePdfValue(model),
+          live.set(tile.tileId, { currentBase, base: immutablePdfValue(built.base), model: restoredPaintModel(model),
             restoredSource, photo, artBase });
           Object.assign(item, { model: live.get(tile.tileId).model, baseModel: live.get(tile.tileId).base,
             restoredSource, customArtUrl: photo?.url ?? null });
@@ -9865,8 +9881,7 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         },
         release() { closed = true; bundle.art.release(); },
       });
-      stagedImages = { frame: imageFrame, operation: publication.operation, publication, restored: true,
-        restoredReceiptOwner: receiptOwner };
+      stagedImages = { frame: imageFrame, operation: publication.operation, publication, restored: true };
       imagePublication = stagedImages;
       for (const { item } of checkedTiles.owners) {
         const entry = compositionRows.get(item);
@@ -11125,6 +11140,41 @@ function openOtherEditor(item, options) {
   return openCardEditDialog(item, options);
 }
 
+/** Split can retain an installed converted JPEG through the checked placement editor. */
+function prepareRestoredConvertedSplit(item) {
+  const root = imagePublication;
+  const restored = item.restoredSource;
+  const installed = currentOfflineSource(restored, item.cardJson, item.artIndex);
+  const context = currentHistoryContext();
+  if (!root || imageCleanup.size || !installed?.convertedRow || !context || installed.ready !== context.ready ||
+      restored.lang !== state.lang || restored.magic !== state.useMagicWording || restored.showNormal !== state.showNormal) return null;
+
+  try {
+    if (!imageFrameIsCurrent(root.frame)) return null;
+    const tile = tileOf(deckDoc, item.tileId);
+    if (tile?.kind !== 'catalog' || item.origin !== tile.kind || tile.canonicalId !== installed.canonicalId ||
+        item.canonicalId !== tile.canonicalId || tile.artworkId !== installed.artworkId ||
+        item.artworkId !== tile.artworkId || item.editKey !== tile.editGroupId ||
+        !sameSourceValue(item.copyIds, tile.copyIds)) return null;
+    const placement = convertedEditorPlacement(root, item);
+    const receipt = placement?.members.get(tile.tileId)?.receipt;
+    if (!receipt || receipt.attachment !== installed.convertedRow || !restoredConvertedPaints.has(receipt)) return null;
+
+    const captured = root.publication.capture();
+    const row = captured.record.byTile.find(({ tileId }) => tileId === tile.tileId);
+    const mark = captured.convertedCatalogRows?.find(({ tileId }) => tileId === tile.tileId);
+    if (!matchesConvertedImageRow(tile, row, mark, captured.originals, receipt)) return null;
+
+    const current = () => imagePublication === root && !imageCleanup.size &&
+      currentHistoryContext() === context && placement.isCurrent() &&
+      sameSourceValue(item.copyIds, tile.copyIds) &&
+      currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex) === installed;
+    return current() ? current : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Source facts for a split. The draft checks its separate history choice
  * and inherited epoch independently of unrelated repaints. */
 function splitSourceBinding(source) {
@@ -11139,7 +11189,8 @@ function splitSourceIsCurrent(split) {
     source.copyIds[source.copyIds.length - 1] === split.copyId &&
     sameBindings(split.sourceBinding, splitSourceBinding(source)) &&
     sameSourceValue(split.cardText, state.cardText) &&
-    (!split.offlineSource || currentRestoredArtworkSource(source) === split.offlineSource);
+    (!split.offlineSource || currentRestoredArtworkSource(source) === split.offlineSource) &&
+    (!split.convertedSourceCurrent || split.convertedSourceCurrent());
 }
 
 function validEditCard(item, card, artIndex, photo) {
@@ -11525,7 +11576,9 @@ async function startSplit(source) {
     return;
   }
   const offlineSource = currentRestoredArtworkSource(source);
-  if (source.restoredSource?.offlineCatalog && !offlineSource) {
+  const convertedSourceCurrent = source.restoredSource?.offlineCatalog && !offlineSource
+    ? prepareRestoredConvertedSplit(source) : null;
+  if (source.restoredSource?.offlineCatalog && !offlineSource && !convertedSourceCurrent) {
     setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
     return;
   }
@@ -11561,6 +11614,7 @@ async function startSplit(source) {
     sourceBinding: splitSourceBinding(source),
     cardText: entry.printedView.cardText,
     offlineSource,
+    convertedSourceCurrent,
     copyId,
     revision: deckDoc.revision,
     instance: deckDoc.instance,
@@ -11636,7 +11690,7 @@ async function startSplit(source) {
  */
 async function finishSplit(split, edits) {
   if (pendingSplit !== split) return false;
-  if (committedArtGroups.has(split.sourceGroupId)) {
+  if (split.convertedSourceCurrent || committedArtGroups.has(split.sourceGroupId)) {
     cancelSplit(split);
     return false;
   }
@@ -12495,8 +12549,12 @@ function bindEvents() {
       return isCustomCard(item.cardJson) && restored && !restored.offlineCatalog &&
         checkedLocalBases.has(restored.base) ? restored.dataUrl : null;
     },
-    requiresArtSource: (item) => Boolean(item && (item.restoredSource?.uploadOnly || committedArtGroups.has(
-      pendingSplit?.item === item ? pendingSplit.sourceGroupId : item.editKey))),
+    requiresArtSource(item) {
+      if (!item) return false;
+      const split = pendingSplit?.item === item ? pendingSplit : null;
+      return Boolean(split?.convertedSourceCurrent || item.restoredSource?.uploadOnly ||
+        committedArtGroups.has(split?.sourceGroupId ?? item.editKey));
+    },
     commitArtEdits,
     prepareEditSave,
     onLosslessError: viewSourceProblem,
