@@ -24,7 +24,9 @@
 
 import { t, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
 import { renderEditorCard, fitApprovalLayout, fitApprovals } from './renderer.js';
-import { normalizeEditionChoice, resolveEdition } from './typography.js';
+import { NAME_PATTERNS, NAME_PRESETS, NAME_FONTS, PENDULUM_SIZES,
+  normalizeEditionChoice, resolveEdition } from './typography.js';
+import { mountNameStyleControls, mountPendulumSizeControl } from './typography_controls.js';
 import {
   ASSET_MODE_STANDARD,
   AssetSourceError,
@@ -46,7 +48,7 @@ import {
   artRect,
   compositionBase,
   compositionFieldApplies,
-  compositionSources,
+  compositionAndTitleSources,
   validateCompositionModel,
   validateCompositionRow,
   validateCompositionValue,
@@ -100,7 +102,7 @@ const COMPOSITION_FIELD_IDS = [
 
 // { overrides: Map<editGroupId, object>, getLang(), getWatermark(), getCardText(), getMagicWording(),
 //   getShowNormal(), getAssetMode(), onLosslessError(err, assetMode), keepFitApprovals(...),
-//   onChange(editGroupId), getEditScope?(item) }
+//   prepareEditSave?(submission), onChange(editGroupId), getEditScope?(item) }
 let host = null;
 const dom = {};
 let editingItem = null;
@@ -118,6 +120,15 @@ let composition = null;
 // group's single combined edit record; closing the dialog discards the draft.
 const CHECKED_MANUAL_KEYS = Object.freeze(['name', 'typeLine', 'desc', 'pendDesc']);
 let manualDraft = null;
+// Sparse C08 choices belong to the same opening as the literal text and art.
+const NAME_STYLE_CHOICES = { namePreset: NAME_PRESETS, namePattern: NAME_PATTERNS, nameFont: NAME_FONTS };
+const SHRINK_KEYS = ['descShrink', 'pendDescShrink'];
+const STORED_TYPOGRAPHY_KEYS = [...Object.keys(NAME_STYLE_CHOICES), 'pendulumSize',
+  'descSyntax', 'pendDescSyntax', 'editionCustom', ...SHRINK_KEYS];
+let typographyDraft = null;
+let nameStyleControls = null;
+let pendulumSizeControl = null;
+let titlePreview = null;
 // Counts the changes to the draft, so a preview, error or fit of an older draft never shows
 let draftRevision = 0;
 // A Save under way: a second Save (a double press) adds nothing
@@ -126,8 +137,8 @@ let saving = false;
 let artEditor = null;
 let artOpening = null;
 let artCleanupFailure = null;
-// Card creator mode, for a custom card (null otherwise): { onCreate (what Save hands a card that
-// is not in the deck yet to), type, bases (the default model of every type), lastShown (field
+// Card creator mode, for a custom card (null otherwise): { context, onCreate, commitCopy,
+// type, bases (the default model of every type), lastShown (field
 // id -> the type that last showed it), savedTypeLine and userTypeLine (the type line as saved
 // and as the user last left it, each { line, type } with the type it was made on), values (every
 // text field's value, hidden ones included), untouched (what the text fields would hold had the
@@ -172,7 +183,10 @@ function cardTextField(key, applies) {
     applies,
     read: () => {
       const choice = dom[choiceKey].value;
-      return { [choiceKey]: choice, [customKey]: choice === 'custom' ? dom[customKey].value : '' };
+      // C08 retains the literal custom edition while a different choice prints.
+      const custom = key === 'edition' && Object.hasOwn(typographyDraft ?? {}, customKey)
+        ? typographyDraft[customKey] : dom[customKey].value;
+      return { [choiceKey]: choice, [customKey]: key === 'edition' || choice === 'custom' ? custom : '' };
     },
     write: (v) => {
       dom[choiceKey].value = v[choiceKey] ?? '';
@@ -491,13 +505,27 @@ function collectEdits(base, values) {
   return edits;
 }
 
+function draftEdits(base) {
+  const choices = { ...typographyDraft };
+  // The UI's shrink choice survives a type change that hides its effect box.
+  for (const key of SHRINK_KEYS) {
+    const choice = fitChoices[key];
+    if (typeof choice === 'boolean' && (Object.hasOwn(choices, key) || choice !== base[key])) {
+      choices[key] = choice;
+    } else {
+      delete choices[key];
+    }
+  }
+  return { ...collectEdits(base, readForm(base)), ...choices };
+}
+
 /**
  * The record Save stores for the group: the text edits and, when the draft holds any choice, its
  * C05 overrides (valid values, dormant ones included).
  */
 function editRecord(base) {
   // The rendered fields omit dormant ones; the committed C06 record must not.
-  const record = { ...collectEdits(base, readForm(base)), ...manualDraft };
+  const record = { ...draftEdits(base), ...manualDraft };
   const overrides = composition.draft.commit();
   if (Object.keys(overrides).length > 0) record.composition = overrides;
   return record;
@@ -521,6 +549,7 @@ function rebaseForm() {
   if (composition && composition.lang !== lang) {
     composition.lang = lang;
     composition.ui.setLanguage(lang);
+    mountDialogTypography(lang);
     showHeading(lang);
     showScope(item, lang);
     if (artOpening?.ready) artEditor.retranslate();
@@ -718,6 +747,122 @@ export function buildPicker(container, name, options) {
 function stillOpen(opening) {
   return Boolean(dom.modal.open && editingItem) && opening === openings &&
     editingDeckInstance === host.getDeckInstance?.();
+}
+
+function draftPendulumSize(base) {
+  const source = Object.hasOwn(typographyDraft, 'pendulumSize') ? typographyDraft : base;
+  return Object.hasOwn(source, 'pendulumSize') ? source.pendulumSize : 'large';
+}
+
+function draftArtGeometry(model) {
+  return {
+    normalRect: artRect({ ...model, pendulumSize: draftPendulumSize(model) }),
+    isPendulum: isPendulum(model),
+  };
+}
+
+function syncDraftArtGeometry(model) {
+  if (!artOpening?.ready || !artEditor.open) return;
+  const geometry = draftArtGeometry(model);
+  const key = JSON.stringify(geometry);
+  if (key === artOpening.geometryKey) return;
+  artEditor.setGeometry(geometry);
+  artOpening.geometryKey = key;
+}
+
+function mountDialogTypography(lang) {
+  nameStyleControls?.destroy();
+  pendulumSizeControl?.destroy();
+  nameStyleControls = null;
+  pendulumSizeControl = null;
+  const request = openRequests;
+  const opening = openings;
+  const item = editingItem;
+  const key = editKeyOf(item);
+  const tx = transaction;
+  const store = editStore();
+  const draft = typographyDraft;
+  const isCurrent = () => request === openRequests && stillOpen(opening) && editingItem === item &&
+    editKeyOf(item) === key && transaction === tx && editStore() === store && typographyDraft === draft &&
+    tx?.isCurrent?.() !== false && !saving && !custom?.prospective?.pending &&
+    (!artOpening || artOpening.current());
+  const refreshTypography = () => {
+    invalidateTextFit();
+    refreshEditState();
+  };
+  const updateSize = (field, value) => {
+    if (!isCurrent()) return;
+    const base = dialogBase();
+    const before = draftPendulumSize(base);
+    if (value === undefined) delete draft[field];
+    else draft[field] = value;
+    if (draftPendulumSize(base) !== before) fitChoices.pendDescAccepted = null;
+    refreshTypography();
+  };
+  nameStyleControls = mountNameStyleControls({
+    container: dom.nameStyle,
+    isCurrent,
+    read: () => {
+      const model = { ...dialogBase(), ...draft };
+      return {
+        namePreset: Object.hasOwn(model, 'namePreset') ? model.namePreset : 'auto',
+        namePattern: Object.hasOwn(model, 'namePattern') ? model.namePattern : 'preset',
+      };
+    },
+    onChange(field, value) {
+      if (!isCurrent()) return;
+      draft[field] = value;
+      refreshTypography();
+    },
+    labels: {
+      group: t(lang, 'editNameStyleGroup'),
+      namePreset: t(lang, 'editNamePresetLabel'),
+      namePattern: t(lang, 'qualityPartNamePattern'),
+      reset: t(lang, 'editFieldReset'),
+      preset: (value) => t(lang, `editNamePreset_${value}`),
+      pattern: (value) => value.startsWith('type')
+        ? t(lang, 'editNamePatternType', { number: value.slice(4) })
+        : t(lang, value === 'preset' ? 'editNamePatternPreset' : 'editNamePatternNone'),
+    },
+  });
+  pendulumSizeControl = mountPendulumSizeControl({
+    container: dom.pendulumSize,
+    isCurrent,
+    isApplicable: () => isPendulum(dialogBase()),
+    read: () => ({
+      pendulumSize: draftPendulumSize(dialogBase()),
+      explicit: Object.hasOwn(draft, 'pendulumSize'),
+    }),
+    onChange: updateSize,
+    onReset: (field) => updateSize(field, undefined),
+    labels: {
+      group: t(lang, 'editPendulumSizeGroup'),
+      pendulumSize: t(lang, 'editPendulumSizeLabel'),
+      reset: t(lang, 'editFieldReset'),
+      size: (value) => t(lang, 'editPendulumSize_' + value),
+    },
+  });
+}
+
+function selectedTitleReady(base = null) {
+  if (!Object.keys(NAME_STYLE_CHOICES).some((key) => Object.hasOwn(typographyDraft, key))) return true;
+  if (!titlePreview?.current()) return false;
+  try {
+    titlePreview.assertCurrent?.();
+    if (!base) return true;
+    const lang = host.getLang();
+    return titlePreview.key === previewStateKey(
+      draftModel(base, lang), host.getWatermark(), host.getAssetMode?.(), lang);
+  } catch {
+    return false;
+  }
+}
+
+function syncSaveButton() {
+  dom.nameStyle.inert = saving || Boolean(custom?.prospective?.pending);
+  dom.pendulumSize.inert = dom.nameStyle.inert;
+  dom.saveBtn.disabled = dom.nameStyle.inert || Boolean(custom?.prospective && !artOpening?.ready) ||
+    Boolean(artOpening && (!artOpening.ready || artEditor.blocked())) || !selectedTitleReady();
 }
 
 // The composition source family of each image-bearing picker.
@@ -926,12 +1071,16 @@ function refreshEditState() {
     return;
   }
   draftRevision++;
+  setArtNotice(dom.saveNotice, null);
   if (dom.previewRetry) dom.previewRetry.disabled = true;
+  const opening = openings;
   rebaseForm();
+  if (!stillOpen(opening) || editingItem !== item) return;
   const base = dialogBase();
+  syncDraftArtGeometry(base);
   const untouched = untouchedValues();
   const values = readForm(base);
-  let anyEdited = Object.keys(manualDraft).length > 0;
+  let anyEdited = Object.keys(manualDraft).length > 0 || Object.keys(typographyDraft).length > 0;
   for (const field of FIELDS) {
     const el = fieldEl(field.id);
     if (!el) continue;
@@ -950,12 +1099,13 @@ function refreshEditState() {
     // A dormant choice counts too: Reset all clears it
     anyEdited ||= edited || Object.keys(draft.overrides).length > 0;
   }
-  dom.resetAllBtn.disabled = !anyEdited && !editStore().has(editKeyOf(item));
-  dom.saveBtn.disabled = Boolean(artOpening && (saving || !artOpening.ready || artEditor.blocked()));
-  if (artOpening && (saving || !artOpening.ready)) dom.resetAllBtn.disabled = true;
+  dom.resetAllBtn.disabled = saving || (!anyEdited && !editStore().has(editKeyOf(item))) ||
+    Boolean(artOpening && !artOpening.ready);
+  syncSaveButton();
   syncProspectiveControls();
   loadVisiblePickerImages();
   drawPreview();
+  if (stillOpen(opening) && editingItem === item) pendulumSizeControl?.render();
 }
 
 let previewBusy = false;
@@ -971,7 +1121,7 @@ let publishedPreview = null;
  * artwork Save gives the card.
  */
 function draftModel(base, lang) {
-  const edits = collectEdits(base, readForm(base));
+  const edits = draftEdits(base);
   const model = { ...base };
   for (const [key, value] of Object.entries(edits)) model[key] = value;
   composition.draft.project(model, { lang, magicWording: host.getMagicWording?.() });
@@ -987,12 +1137,7 @@ function draftModel(base, lang) {
   }
   if (artOpening) {
     if (!artOpening.ready || !artEditor.open) throw new ArtStateError('unavailable', { reason: 'editor-owner' });
-    const geometry = { normalRect: artRect(model), isPendulum: Boolean(model.isPendulum) };
-    const geometryKey = JSON.stringify(geometry);
-    if (geometryKey !== artOpening.geometryKey) {
-      artEditor.setGeometry(geometry);
-      artOpening.geometryKey = geometryKey;
-    }
+    syncDraftArtGeometry(model);
     artEditor.decorate(model);
   }
   return model;
@@ -1004,6 +1149,7 @@ function previewStateKey(model, watermark, assetMode, lang) {
 
 function clearPublishedPreview(lang) {
   publishedPreview = null;
+  titlePreview = null;
   const ctx = dom.preview.getContext('2d');
   ctx.fillStyle = '#2b2b2b';
   ctx.fillRect(0, 0, dom.preview.width, dom.preview.height);
@@ -1033,10 +1179,11 @@ async function drawPreview() {
       const opening = openings;
       const revision = draftRevision;
       const bound = artOpening;
+      const tx = transaction;
       // Taken before anything is waited for: this drawing keeps to the images chosen now
       const assetMode = host.getAssetMode?.();
       const currentDraft = () => editingItem === item && stillOpen(opening) &&
-        artOpening === bound &&
+        artOpening === bound && transaction === tx && tx?.isCurrent?.() !== false &&
         revision === draftRevision && !previewQueued;
       const current = () => currentDraft() && host.getAssetMode?.() === assetMode;
       let generations = [];
@@ -1046,7 +1193,11 @@ async function drawPreview() {
         const lang = host.getLang();
         const model = draftModel(dialogBase(), lang);
         const watermark = host.getWatermark();
-        generations = compositionSources(model, watermark).map((assetId) => [assetId, sourceGeneration(assetId)]);
+        const frameOpacity = model.art == null ? 1 : model.art.values?.frameOpacity;
+        const sources = compositionAndTitleSources(model, watermark, frameOpacity);
+        const key = previewStateKey(model, watermark, assetMode, lang);
+        generations = [...sources.imageEntries, ...sources.titleSharedEntries]
+          .map(({ assetId }) => [assetId, sourceGeneration(assetId)]);
         previewCanvas ||= document.createElement('canvas');
         // Every current source-bound draft shares the checked text layout,
         // including implicit generated artwork and existing editor openings.
@@ -1080,12 +1231,28 @@ async function drawPreview() {
         const pctx = dom.preview.getContext('2d');
         pctx.clearRect(0, 0, dom.preview.width, dom.preview.height);
         pctx.drawImage(previewCanvas, 0, 0);
+        titlePreview = sources.titlePlan ? {
+          current: () => current() && currentGeneration() && lang === host.getLang(),
+          assertCurrent,
+          key,
+        } : null;
         publishedPreview = results.every((result) => !result.failures?.length)
-          ? { item, deckInstance: editingDeckInstance, key: previewStateKey(model, watermark, assetMode, lang) }
+          ? { item, deckInstance: editingDeckInstance, key }
           : null;
       } catch (err) {
         if (bound?.ready && currentDraft() && artEditor.blocked() === 'stale') {
           if (!saving) closeDialog('dismiss');
+          continue;
+        }
+        if (err instanceof CompositionError &&
+            (err.field === 'name' || Object.hasOwn(NAME_STYLE_CHOICES, err.field))) {
+          if (current()) {
+            const lang = host.getLang();
+            clearPublishedPreview(lang);
+            showPreviewStatus([], lang);
+            dom.previewStatus.textContent = t(lang, 'editNameStyleUnavailable');
+            dom.previewStatus.hidden = false;
+          }
           continue;
         }
         if (!(err instanceof AssetSourceError)) {
@@ -1118,6 +1285,7 @@ async function drawPreview() {
     console.error('[CardEdit] Preview failed:', err);
   } finally {
     previewBusy = false;
+    if (editingItem && typographyDraft) syncSaveButton();
   }
 }
 
@@ -1266,6 +1434,7 @@ function resetField(id) {
         }
       }
     } else {
+      if (id === 'edition') delete typographyDraft.editionCustom;
       field.write(fieldValues(untouchedValues(), field));
     }
   }
@@ -1424,6 +1593,8 @@ function carryTypeLine({ line, type }, to) {
 function applyCustomType(type, selectedBase = null) {
   const from = dialogBase();
   const to = selectedBase ?? custom.bases[type];
+  const active = document.activeElement;
+  const sizeHadFocus = !isPendulum(to) && dom.pendulumSize.contains(active);
   const shown = readForm(from);
   if ('typeLine' in shown && !sameValue(shown.typeLine, custom.values.typeLine)) {
     custom.userTypeLine = { line: shown.typeLine, type: custom.type };
@@ -1466,6 +1637,9 @@ function applyCustomType(type, selectedBase = null) {
   composition.draft.switchType(compositionBase(to));
   composition.ui.render();
   syncRows();
+  if (sizeHadFocus && (document.activeElement === active || document.activeElement === document.body)) {
+    (dom.cardType.disabled ? dom.cancelBtn : dom.cardType).focus();
+  }
 }
 
 function selectCustomType(type) {
@@ -1480,7 +1654,7 @@ function syncProspectiveControls() {
   dom.cardType.disabled = busy;
   dom.legendaryStats.disabled = busy;
   dom.editFields.inert = busy;
-  dom.saveBtn.disabled = Boolean(busy || !artOpening?.ready || artEditor.blocked());
+  syncSaveButton();
   dom.resetAllBtn.disabled = true;
 }
 
@@ -1620,7 +1794,7 @@ function showHeading(lang) {
   let hint = 'editModalHint';
   if (custom) {
     title = 'customCardTitle';
-    if (!custom.onCreate) hint = 'customCardHintReopen';
+    if (!custom.context) hint = 'customCardHintReopen';
     else hint = custom.context === 'copy' ? 'customCardHintCopy' : 'customCardHintNew';
   }
   // The keys are set too, so a translation pass keeps the text that was chosen
@@ -1745,7 +1919,7 @@ function startArtOpening(source, item, base, descriptor = null) {
     // A retained failed close is the only cleanup retried on a later explicit opening.
     if (!retryArtCleanup()) throw artCleanupFailure;
     const scope = tx ? { copies: 1, tiles: 1 } : host.getEditScope?.(item);
-    const geometry = { normalRect: artRect(base), isPendulum: Boolean(base.isPendulum) };
+    const geometry = draftArtGeometry(base);
     artEditor.start({
       artSource: source,
       tileId: source.tileId,
@@ -1771,9 +1945,9 @@ function startArtOpening(source, item, base, descriptor = null) {
  * Opens the dialog for a deck item, showing only the fields its card prints, filled from the
  * item's model and its group's saved edits. A custom card opens in the card creator's mode, from
  * its type's defaults while it has no model. `options`:
- * - for a custom card that is not in the deck yet: `onCreate` (what Save hands the new card to),
- *   `context` ('new' or 'copy'), `art` (a photo it starts with, as if picked here) and, for a copy,
- *   `edits` (the source group's record, whose choices it clones);
+ * - for a custom card that is not in the deck yet: `context` ('new' or 'copy') and `art`
+ *   (a photo it starts with). New cards use the creator callback or transaction. A copy
+ *   takes `edits` from the source group and submits its detached draft through `commitCopy`;
  * - for a split copy (P02): `transaction`, see the top of this file.
  */
 export async function openCardEditDialog(item, options = null) {
@@ -1787,7 +1961,7 @@ export async function openCardEditDialog(item, options = null) {
   if (editingItem) closeDialog('dismiss');
   const request = ++openRequests;
   const deckInstance = host.getDeckInstance?.();
-  const create = options?.onCreate ? options : null;
+  const create = options?.onCreate || options?.commitCopy ? options : null;
   const tx = options?.transaction ?? null;
   let artSource = null;
   let requiresArt = false;
@@ -1866,6 +2040,7 @@ export async function openCardEditDialog(item, options = null) {
     if (custom?.art && custom.art !== editingItem?.customArtUrl) releaseObjectUrl(custom.art);
     customState = {
       onCreate: create?.onCreate,
+      commitCopy: create?.commitCopy,
       context: create?.context,
       type,
       bases,
@@ -1897,12 +2072,21 @@ export async function openCardEditDialog(item, options = null) {
     ? Object.fromEntries(CHECKED_MANUAL_KEYS
       .filter((key) => Object.hasOwn(seed ?? {}, key)).map((key) => [key, seed[key]]))
     : null;
-  if (!nextManual || Object.values(nextManual).some((value) => typeof value !== 'string')) {
+  const nextTypography = Object.fromEntries(STORED_TYPOGRAPHY_KEYS
+    .filter((key) => nextManual && Object.hasOwn(seed ?? {}, key)).map((key) => [key, seed[key]]));
+  const invalidTypography = Object.entries({ ...NAME_STYLE_CHOICES, pendulumSize: PENDULUM_SIZES })
+    .some(([key, choices]) => [base, nextTypography].some((record) =>
+      Object.hasOwn(record, key) && !choices.includes(record[key])));
+  if (!nextManual || invalidTypography || Object.values(nextManual).some((value) => typeof value !== 'string')) {
     if (create?.art && create.art !== item.customArtUrl) releaseObjectUrl(create.art);
     options?.transaction?.discard();
-    throw new TypeError('Invalid raw manual text');
+    throw new TypeError(invalidTypography ? 'Invalid saved name style, pattern, font or Pendulum size' : 'Invalid raw manual text');
   }
-  current = { ...current };
+  current = { ...current, ...nextTypography };
+  for (const key of SHRINK_KEYS) {
+    current[key] = Object.hasOwn(nextTypography, key) ? nextTypography[key] : modelValue(base, key);
+    fitChoices[key] = current[key];
+  }
   for (const key of CHECKED_MANUAL_KEYS) {
     if (Object.hasOwn(nextManual, key)) current[key] = nextManual[key];
     else if (create?.context !== 'copy') current[key] = modelValue(base, key);
@@ -1915,11 +2099,14 @@ export async function openCardEditDialog(item, options = null) {
     customState.userTypeLine = { ...customState.savedTypeLine };
   }
   manualDraft = nextManual;
+  typographyDraft = nextTypography;
+  titlePreview = null;
   custom = customState;
   transaction = tx;
   editingItem = item;
   editingDeckInstance = deckInstance;
-  openings++;
+  const opening = ++openings;
+  const currentOpening = () => request === openRequests && stillOpen(opening) && editingItem === item;
   draftRevision++;
   saving = false;
   pickerQuality.clear();
@@ -1986,6 +2173,7 @@ export async function openCardEditDialog(item, options = null) {
   if (checkedArt) {
     clearPublishedPreview(lang);
     if (!dom.modal.open) dom.modal.showModal();
+    if (!currentOpening()) return;
     startArtOpening(artSource, item, base, custom?.prospective?.descriptor);
   } else if (initialArtUnavailable) {
     mountArtEditor();
@@ -2002,8 +2190,10 @@ export async function openCardEditDialog(item, options = null) {
     clearPublishedPreview(lang);
   }
 
-  refreshEditState();
   if (!dom.modal.open) dom.modal.showModal();
+  if (!currentOpening()) return;
+  mountDialogTypography(lang);
+  refreshEditState();
   loadVisiblePickerImages();
 }
 
@@ -2016,7 +2206,7 @@ function showScope(item, lang) {
   if (!el) return;
   // A split copy is edited alone; any other tile shares its group's edits with every copy in it
   const scope = transaction ? { copies: 1, tiles: 1 } : host.getEditScope?.(item);
-  if (!scope || custom?.onCreate) {
+  if (!scope || custom?.context) {
     el.hidden = true;
     return;
   }
@@ -2034,6 +2224,14 @@ function closeDialog(reason = 'dismiss') {
   const tx = transaction;
   const item = editingItem;
   transaction = null;
+  nameStyleControls?.destroy();
+  pendulumSizeControl?.destroy();
+  nameStyleControls = null;
+  pendulumSizeControl = null;
+  dom.nameStyle.inert = false;
+  dom.pendulumSize.inert = false;
+  dom.customBox.inert = false;
+  setArtNotice(dom.saveNotice, null);
   retireArtOpening();
   if (dom.artSection) dom.artSection.hidden = true;
   dom.editFields.inert = false;
@@ -2043,6 +2241,8 @@ function closeDialog(reason = 'dismiss') {
   if (custom?.art && custom.art !== item?.customArtUrl) releaseObjectUrl(custom.art);
   composition?.ui.destroy();
   composition = null;
+  typographyDraft = null;
+  titlePreview = null;
   manualDraft = null;
   pickerQuality.clear();
   previewFailures = [];
@@ -2068,7 +2268,7 @@ async function commitBoundArt(edits, artDraft) {
     openings === opening && transaction === tx;
   const isCurrent = () => bound.current() && revision === draftRevision &&
     artEditor.blocked() !== 'stale' &&
-    (artDraft === null || artDraft.isCurrent() === true);
+    (artDraft === null || (artDraft.isCurrent() === true && selectedTitleReady()));
   if (!bound.ready) return;
   if (!isCurrent()) {
     if (sameOpening()) closeDialog('dismiss');
@@ -2080,7 +2280,7 @@ async function commitBoundArt(edits, artDraft) {
     dom.closeBtn.disabled = true;
     dom.cancelBtn.disabled = true;
   }
-  dom.saveBtn.disabled = true;
+  syncSaveButton();
   dom.resetAllBtn.disabled = true;
   setArtNotice(dom.artCommitNotice, null);
   let result;
@@ -2110,8 +2310,181 @@ async function commitBoundArt(edits, artDraft) {
     closeDialog('dismiss');
   } else {
     refreshEditState();
-    if (sameOpening()) setArtNotice(dom.artCommitNotice, 'artCommitRefused');
+    if (sameOpening()) {
+      nameStyleControls?.render();
+      if (sameOpening()) setArtNotice(dom.artCommitNotice, 'artCommitRefused');
+    }
   }
+}
+
+/**
+ * Submit a detached copy. The host installs its new group, edits and photo
+ * together, then acknowledges ownership of the exact item. On refusal the
+ * photo stays with this opening and its usual dismissal handles release.
+ */
+async function commitCustomCopy(edits, base) {
+  const opened = custom;
+  if (typeof opened.commitCopy !== 'function') {
+    setArtNotice(dom.saveNotice, 'artCommitRefused');
+    return;
+  }
+  const item = editingItem;
+  const group = editKeyOf(item);
+  const request = openRequests;
+  const opening = openings;
+  const revision = draftRevision;
+  const store = editStore();
+  const initialCard = item.cardJson;
+  const initialPhoto = item.customArtUrl;
+  const { type, artIndex, art: customArtUrl } = opened;
+  const sameOpening = () => request === openRequests && openings === opening &&
+    editingItem === item && custom === opened;
+  const isCurrent = () => sameOpening() && stillOpen(opening) && saving &&
+    revision === draftRevision && editStore() === store && editKeyOf(item) === group &&
+    item.cardJson === initialCard && item.customArtUrl === initialPhoto &&
+    opened.type === type && opened.artIndex === artIndex && opened.art === customArtUrl &&
+    dialogBase() === base && selectedTitleReady();
+
+  saving = true;
+  dom.editFields.inert = true;
+  dom.customBox.inert = true;
+  setArtNotice(dom.saveNotice, null);
+  syncSaveButton();
+  let result;
+  try {
+    if (isCurrent()) {
+      result = await opened.commitCopy({
+        item,
+        cardJson: structuredClone({ ...initialCard, customCard: type }),
+        artIndex,
+        customArtUrl,
+        edits: structuredClone(edits),
+        isCurrent,
+      });
+    }
+  } catch (error) {
+    console.warn('[CardEdit] Custom copy commit refused:', error);
+  }
+  if (!sameOpening() || !dom.modal.open) return;
+  if (result?.ok === true) {
+    closeDialog('save');
+    return;
+  }
+  if (result?.reason === 'stale' || !stillOpen(opening)) {
+    closeDialog('dismiss');
+    return;
+  }
+  saving = false;
+  dom.editFields.inert = false;
+  dom.customBox.inert = false;
+  refreshEditState();
+  if (sameOpening() && stillOpen(opening)) {
+    nameStyleControls?.render();
+    if (sameOpening() && stillOpen(opening)) setArtNotice(dom.saveNotice, 'artCommitRefused');
+  }
+}
+
+function editRefusalKey(reason) {
+  switch (reason) {
+    case 'title': return 'editNameStyleUnavailable';
+    case 'frame': return 'editSaveFrameUnavailable';
+    case 'stale': return 'editSaveCheckStale';
+    default: return 'artCommitRefused';
+  }
+}
+
+/** An unbound edit and Reset All share the same group/material preflight. */
+async function commitUnboundEdit(edits, base, { resetAll = false } = {}) {
+  const item = editingItem;
+  const opening = openings;
+  const request = openRequests;
+  const sameOpening = () => editingItem === item && openings === opening && openRequests === request;
+  const tx = transaction;
+  const openedCustom = custom;
+  const appliesCustomDraft = !resetAll && Boolean(openedCustom);
+  const { cardJson: originalCard, artIndex: originalArtIndex, customArtUrl: originalPhoto } = item;
+  const cardJson = appliesCustomDraft ? { ...originalCard, customCard: openedCustom.type } : originalCard;
+  const artIndex = appliesCustomDraft ? openedCustom.artIndex : originalArtIndex;
+  const customArtUrl = appliesCustomDraft ? openedCustom.art : originalPhoto;
+  const needsPreparation = resetAll || (tx ? tx.pending === true : !openedCustom?.context);
+  const key = editKeyOf(item);
+  const store = editStore();
+  const saved = store.get(key);
+  let submittedEdits = edits;
+  saving = true;
+  if (needsPreparation) {
+    const revision = draftRevision;
+    const resetAllWasDisabled = dom.resetAllBtn.disabled;
+    const isCurrent = () => sameOpening() && stillOpen(opening) && saving &&
+      transaction === tx && tx?.isCurrent?.() !== false && !artOpening && custom === openedCustom &&
+      draftRevision === revision && editStore() === store && editKeyOf(item) === key &&
+      store.get(key) === saved && item.cardJson === originalCard &&
+      item.artIndex === originalArtIndex && item.customArtUrl === originalPhoto &&
+      (!appliesCustomDraft || (openedCustom.type === cardJson.customCard &&
+        openedCustom.artIndex === artIndex && openedCustom.art === customArtUrl)) &&
+      dialogBase() === base && (resetAll || selectedTitleReady());
+    dom.editFields.inert = true;
+    dom.customBox.inert = true;
+    dom.resetAllBtn.disabled = true;
+    setArtNotice(dom.saveNotice, null);
+    syncSaveButton();
+    let failure = 'refused';
+    try {
+      if (!isCurrent()) failure = 'stale';
+      else if (typeof host.prepareEditSave === 'function') {
+        submittedEdits = structuredClone(edits);
+        const result = await host.prepareEditSave({
+          item, transaction: tx, cardJson, artIndex, customArtUrl, edits: submittedEdits, isCurrent,
+        });
+        if (!isCurrent()) failure = 'stale';
+        else if (result?.ok === true) {
+          failure = 'stale';
+          if (typeof result.isCurrent === 'function' && result.isCurrent() === true && isCurrent()) failure = null;
+        } else if (result?.ok === false) failure = result.reason ?? 'refused';
+      }
+    } catch (error) {
+      console.warn('[CardEdit] Edit preparation refused:', error);
+    }
+    if (!sameOpening() || !dom.modal.open) return;
+    if (failure !== null) {
+      saving = false;
+      dom.editFields.inert = false;
+      dom.customBox.inert = false;
+      dom.resetAllBtn.disabled = resetAllWasDisabled;
+      syncSaveButton();
+      if (sameOpening() && dom.modal.open) {
+        if (draftRevision === revision) setArtNotice(dom.saveNotice, editRefusalKey(failure));
+        nameStyleControls?.render();
+        if (sameOpening() && dom.modal.open) pendulumSizeControl?.render();
+      }
+      return;
+    }
+  }
+
+  if (appliesCustomDraft) {
+    item.cardJson = cardJson;
+    item.artIndex = artIndex;
+    if (customArtUrl !== originalPhoto) {
+      if (originalPhoto) releaseObjectUrl(originalPhoto);
+      item.customArtUrl = customArtUrl;
+    }
+  }
+  if (!tx) {
+    if (Object.keys(submittedEdits).length > 0) store.set(key, submittedEdits);
+    else store.delete(key);
+  }
+  if (needsPreparation) {
+    // Both host paths start publication synchronously. Enter that path
+    // before closing the dialog can dispatch focus events.
+    const completion = tx ? tx.commit(submittedEdits) : host.onChange(key);
+    if (sameOpening() && dom.modal.open) closeDialog('save');
+    await completion;
+    return;
+  }
+  const onCreate = openedCustom?.onCreate;
+  closeDialog('save');
+  if (tx) await tx.commit(submittedEdits);
+  else await (onCreate ? onCreate(item) : host.onChange(key));
 }
 
 /**
@@ -2122,6 +2495,9 @@ async function commitBoundArt(edits, artDraft) {
  */
 async function saveEdits() {
   const item = editingItem;
+  const opening = openings;
+  const request = openRequests;
+  const sameOpening = () => editingItem === item && openings === opening && openRequests === request;
   if (!item || saving || !composition ||
       (custom?.prospective && (custom.prospective.pending || !artOpening?.ready))) return;
   if (!stillOpen(openings)) {
@@ -2136,20 +2512,28 @@ async function saveEdits() {
       return;
     }
     if (blocked) return;
-  } else if (!custom?.onCreate && host.requiresArtSource?.(item) === true) {
+  } else if (!custom?.context && host.requiresArtSource?.(item) === true) {
     closeDialog('dismiss');
     return;
   }
   rebaseForm();
+  if (!sameOpening() || !stillOpen(opening)) return;
   if (!composition.draft.validity().ok) {
     composition.ui.focusFirstInvalid();
     return;
   }
   const base = dialogBase();
+  if (!selectedTitleReady(base)) {
+    titlePreview = null;
+    syncSaveButton();
+    drawPreview();
+    return;
+  }
   const key = editKeyOf(item);
   // A choice to print a box without its last lines that the card held stays only while its layout
   // stays as it was: a change asks again, even one back to the layout it was made for
-  const saved = editStore().get(key);
+  const store = editStore();
+  const saved = store.get(key);
   const edits = host.keepFitApprovals(key, saved, editRecord(base), { item, base });
   if (artOpening) {
     let artDraft;
@@ -2170,37 +2554,22 @@ async function saveEdits() {
     await commitBoundArt(edits, artDraft);
     return;
   }
-  saving = true;
-  const onCreate = custom?.onCreate;
-  const tx = transaction;
-  if (custom) {
-    item.cardJson = { ...item.cardJson, customCard: custom.type };
-    item.artIndex = custom.artIndex;
-    if (custom.art !== item.customArtUrl) {
-      if (item.customArtUrl) releaseObjectUrl(item.customArtUrl);
-      item.customArtUrl = custom.art;
-    }
-  }
-  if (tx) {
-    closeDialog('save');
-    await tx.commit(edits);
+  if (custom?.context === 'copy' && !transaction) {
+    await commitCustomCopy(edits, base);
     return;
   }
-  if (Object.keys(edits).length > 0) host.overrides.set(key, edits);
-  else host.overrides.delete(key);
-  closeDialog('save');
-  await (onCreate ? onCreate(item) : host.onChange(key));
+  if (!sameOpening() || !stillOpen(opening)) return;
+  await commitUnboundEdit(edits, base);
 }
 
 /**
- * Reset all edits. An ordinary group commits at once with no edits left (text, composition with its
- * dormant choices, fit choices, card text choices) and the dialog closes; the copies' identities,
- * art, type and every other group stay. On a split copy still being made (F6) the same resets go
- * to the draft only and the dialog stays open: nothing is committed until Save.
+ * Reset all edits. An ordinary group checks its replacement layout, clears its edit record and
+ * closes the dialog without a separate Save. On a split copy still being made (F6), Reset All
+ * clears the split draft and leaves it open for Save or Cancel.
  */
 async function resetAllEdits() {
   const item = editingItem;
-  if (!item || !composition || (artOpening && saving) || custom?.prospective) return;
+  if (!item || !composition || saving || custom?.prospective) return;
   if (!stillOpen(openings)) {
     closeDialog('dismiss');
     return;
@@ -2209,13 +2578,15 @@ async function resetAllEdits() {
     closeDialog('dismiss');
     return;
   }
-  if (!artOpening && !custom?.onCreate && host.requiresArtSource?.(item) === true) {
+  if (!artOpening && !custom?.context && host.requiresArtSource?.(item) === true) {
     closeDialog('dismiss');
     return;
   }
   if (transaction?.pending) {
     const base = dialogBase();
     manualDraft = {};
+    for (const key of Object.keys(typographyDraft)) delete typographyDraft[key];
+    for (const key of SHRINK_KEYS) fitChoices[key] = null;
     for (const field of FIELDS) {
       if (field.applies(base)) field.write(fieldValues(base, field));
     }
@@ -2229,6 +2600,8 @@ async function resetAllEdits() {
       custom.userTypeLine = { ...custom.savedTypeLine };
     }
     composition.ui.render();
+    nameStyleControls?.render();
+    invalidateTextFit();
     refreshEditState();
     return;
   }
@@ -2236,10 +2609,7 @@ async function resetAllEdits() {
     await commitBoundArt({}, null);
     return;
   }
-  const key = editKeyOf(item);
-  host.overrides.delete(key);
-  closeDialog('save');
-  await host.onChange(key);
+  await commitUnboundEdit({}, dialogBase(), { resetAll: true });
 }
 
 /**
@@ -2253,6 +2623,7 @@ async function resetAllEdits() {
  *   getArtSource?: (item: object) => object|null,
  *   requiresArtSource?: (item: object) => boolean,
  *   commitArtEdits?: (submission: object) => Promise<{ok: boolean, reason?: string}>,
+ *   prepareEditSave?: (submission: object) => Promise<{ok: boolean, isCurrent?: () => boolean, reason?: string}>,
  *   getEditScope?: (item: object) => { copies: number, tiles: number } }} options overrides,
  *   keepFitApprovals and onChange take the key of editKeyOf (the edit group); getAssetMode gives
  *   the card images (Lo-Fi 'standard' or Hi-Fi 'lossless') the pickers and the preview show, and
@@ -2271,6 +2642,11 @@ export function initCardEditDialog(options) {
   dom.closeBtn = $('card-edit-close-btn');
   dom.cancelBtn = $('card-edit-cancel-btn');
   dom.saveBtn = $('card-edit-save-btn');
+  dom.saveNotice = document.createElement('p');
+  dom.saveNotice.className = 'edit-hint is-warning';
+  dom.saveNotice.setAttribute('role', 'status');
+  dom.saveNotice.hidden = true;
+  dom.saveBtn.parentElement.before(dom.saveNotice);
   dom.resetAllBtn = $('card-edit-restore-btn');
   dom.preview = $('card-edit-preview-canvas');
   dom.previewStatus = $('card-edit-preview-status');
@@ -2287,6 +2663,9 @@ export function initCardEditDialog(options) {
   dom.artNextBtn = $('card-edit-art-next');
   dom.artLabel = $('card-edit-art-label');
   dom.name = $('card-edit-name');
+  dom.nameStyle = document.createElement('div');
+  dom.nameStyle.className = 'form-group card-edit-name-style';
+  fieldEl('name').after(dom.nameStyle);
   dom.typeLine = $('card-edit-typeline');
   dom.typeSlotsBox = $('card-edit-type-slots');
   dom.typeRace = $('card-edit-type-race');
@@ -2294,6 +2673,9 @@ export function initCardEditDialog(options) {
   dom.typeSlots = [...dom.typeSlotsBox.querySelectorAll('select')];
   dom.typeCustom = $('card-edit-type-custom');
   dom.pendDesc = $('card-edit-pend');
+  dom.pendulumSize = document.createElement('div');
+  dom.pendulumSize.className = 'card-edit-pendulum-size';
+  fieldEl('pendDesc').prepend(dom.pendulumSize);
   dom.desc = $('card-edit-desc');
   dom.descFit = $('card-edit-desc-fit');
   dom.pendDescFit = $('card-edit-pend-fit');
@@ -2364,14 +2746,18 @@ export function initCardEditDialog(options) {
     });
   }
 
-  // Any typing, picking or ticking updates the edited marks and the preview (the composition
-  // controls tell refreshEditState of their own changes)
-  dom.form.addEventListener('input', (e) => {
-    if (!isCompositionControl(e.target) && !dom.artEditorContainer?.contains(e.target)) refreshEditState();
+  dom.editionCustom.addEventListener('input', () => {
+    if (typographyDraft && stillOpen(openings)) typographyDraft.editionCustom = dom.editionCustom.value;
   });
-  dom.form.addEventListener('change', (e) => {
-    if (!isCompositionControl(e.target) && !dom.artEditorContainer?.contains(e.target)) refreshEditState();
-  });
+
+  // Composition, typography and artwork controls report their own draft changes.
+  const refreshFormEdit = (event) => {
+    const path = event.composedPath();
+    if (!isCompositionControl(event.target) && !path.includes(dom.nameStyle) &&
+        !path.includes(dom.pendulumSize) && !dom.artEditorContainer?.contains(event.target)) refreshEditState();
+  };
+  dom.form.addEventListener('input', refreshFormEdit);
+  dom.form.addEventListener('change', refreshFormEdit);
 
   for (const key of CARD_TEXT_KEYS) {
     dom[`${key}Choice`].addEventListener('change', () => syncCardTextCustom(key));

@@ -48,9 +48,10 @@ import { resolveDeckCards, fetchAllArtworks, buildCorsSafeImageUrls } from './ap
 import {
   mapYgoProToRenderModel, compositionSources, compositionBase,
   COMPOSITION_VERSION, CompositionError, validateCompositionRecord,
-  generatedSourcePrintedOriginal, nameRecipeProviderMatches, setCodeReceiptOf, catalogArtworkSelectionOf, checkedFrontProjection,
+  generatedSourcePrintedOriginal, nameRecipeProviderMatches, setCodeReceiptOf, catalogArtworkSelectionOf,
+  checkedFrontProjection, frameSourceId, selectedTitlePlan, selectedTitleSharedSourceEntries,
 } from './model.js';
-import { defaultTypography, normalizeEditionChoice, resolveEdition, validateTypographyRecord,
+import { PENDULUM_SIZES, defaultTypography, normalizeEditionChoice, resolveEdition, validateTypographyRecord,
   OrdinaryTextUnavailable } from './typography.js';
 import { planCheckedProjectResources, prepareCheckedOwnerInputs, isPreparedOwnerInputBound,
   prepareCheckedMaterialInputs, discardPreparedOwnerInputs, immutablePdfValue, createPdfClickOwner,
@@ -79,7 +80,7 @@ import {
   ASSET_FETCH_TIMEOUT_MS,
   createConvertedArtworkAdmission,
   retryAssetSources,
-  backSource, sourceGeneration, sourceVariants, variantFor,
+  backSource, isKnownSource, resolveSource, sourceGeneration, sourceVariants, variantFor,
 } from './assets.js';
 import {
   CARD_WIDTH,
@@ -87,6 +88,8 @@ import {
   prepareCard,
   prepareRetainedCatalogCard,
   prepareCheckedFront,
+  prepareSelectedTitle,
+  assertSelectedTitleCurrent,
   measureCardText,
   textFitLayouts,
   fitApproval,
@@ -1601,7 +1604,7 @@ function receiveSelectedArtworkHandoff(item, next, handoff) {
   }
 }
 
-function beginSelectedArtworkRead(item, currentBase, model, paintCurrent) {
+function beginSelectedArtworkRead(item, currentBase, model, paintCurrent, artGroup) {
   const state = selectedArtworkState(item);
   const owner = state?.owner;
   if (!owner || !selectedOwnerIsCurrent(item, state, owner)) return null;
@@ -1614,10 +1617,26 @@ function beginSelectedArtworkRead(item, currentBase, model, paintCurrent) {
       model.artIndex !== selection.artIndex || model.artworkUrl !== selection.artworkUrl ||
       model.artworkFallbackUrl !== selection.address || !canvas?.isConnected || !paintCurrent()) return null;
 
+  // A committed placement still needs a hidden preliminary draw of its
+  // selected base. The checked compositor alone reveals the transformed tile.
+  const committedBase = artGroup?.bases.get(owner.tileId);
+  const committedBaseIsCurrent = () => !artGroup ||
+    (committedArtGroups.get(owner.editGroupId) === artGroup && artGroup.bases.get(owner.tileId) === committedBase);
+  if (artGroup) {
+    if (!committedBaseIsCurrent() || artGroup.group.foreground !== null || !committedBase ||
+        committedBase.artworkId !== source.artworkId || committedBase.attachmentId !== source.attachment.id) return null;
+    const marked = Object.hasOwn(committedBase, 'provenance');
+    const matchesOrigin = marked
+      ? committedBase.provenance === CONVERTED_CATALOG_PROVENANCE && source.pictureOrigin === CONVERTED_CATALOG_PROVENANCE
+      : source.pictureOrigin === DIRECT_CATALOG_ORIGINAL;
+    if (!matchesOrigin || !source.matchesBytes(committedBase.bytes)) return null;
+  }
+
   abortSelectedArtworkRead(state);
   const controller = new AbortController();
   const isCurrent = () => state.read === read && !controller.signal.aborted && paintCurrent() &&
-    canvas === item.canvas && canvas.isConnected && selectedOwnerIsCurrent(item, state, owner);
+    canvas === item.canvas && canvas.isConnected && selectedOwnerIsCurrent(item, state, owner) &&
+    committedBaseIsCurrent();
   const lease = Object.freeze({
     pictureOrigin: source.pictureOrigin, selection, canvas, signal: controller.signal,
     instance: owner.doc.instance, deckRevision: owner.doc.revision,
@@ -1789,21 +1808,48 @@ function generatedArtworkSource(item, binding, currentBase, model, draw, paintCu
   return catalogImageBase(source, DIRECT_CATALOG_ORIGINAL, { original });
 }
 
-// C08 stores the durable choices of the accepted generation. Legacy implicit
-// defaults are defined by C08; measured font/style/fit requirements are separate.
-function acceptedTypography(binding, model, view) {
-  const row = defaultTypography(binding.editGroupId);
-  for (const key of Object.keys(row)) {
-    if (key !== 'editGroupId' && key !== 'edition') row[key] = model[key] ?? row[key];
+const EDITOR_TYPOGRAPHY_FIELDS = ['namePreset', 'namePattern', 'pendulumSize'];
+const TITLE_FIELDS = ['namePreset', 'namePattern', 'nameFont'];
+const hasTitleChoices = (edits) => TITLE_FIELDS.some((key) => Object.hasOwn(edits ?? {}, key));
+const hasPendulumSize = (edits) => Object.hasOwn(edits ?? {}, 'pendulumSize');
+const needsEditedTypography = (edits, previous) =>
+  hasTitleChoices(edits) || hasPendulumSize(edits) || hasPendulumSize(previous);
+
+function checkedPendulumSize(model, edits, defaultSize) {
+  const explicit = hasPendulumSize(model);
+  const size = explicit ? model.pendulumSize : defaultSize;
+  if (!PENDULUM_SIZES.includes(size) ||
+      (hasPendulumSize(edits) && (!explicit || !Object.is(size, edits.pendulumSize)))) {
+    throw new CompositionError('pendulumSize', 'unavailable');
   }
-  const edits = binding.edits;
+  return size;
+}
+
+// C08 stores the durable choices of the accepted generation. Omitted live
+// choices are implicit; a present value must agree with the actual draw.
+function acceptedTypography(binding, model, view) {
+  const { editGroupId, edits } = binding;
+  const row = defaultTypography(editGroupId);
+  row.pendulumSize = checkedPendulumSize(model, edits, row.pendulumSize);
+  for (const key of Object.keys(row)) {
+    if (key === 'editGroupId' || key === 'edition' || key === 'pendulumSize') continue;
+    if (Object.hasOwn(edits ?? {}, key) && (!Object.hasOwn(model, key) || !Object.is(edits[key], model[key]))) {
+      throw new CompositionError(key, 'unavailable');
+    }
+    if (Object.hasOwn(model, key)) row[key] = model[key];
+  }
   row.edition = Object.freeze({
     choice: normalizeEditionChoice(edits?.editionChoice, { group: true }),
     custom: edits?.editionCustom ?? '',
   });
-  const printed = resolveEdition(row.edition, {
+  const globalEdition = {
     choice: normalizeEditionChoice(view.cardText.editionChoice), custom: view.cardText.editionCustom,
+  };
+  const issues = validateTypographyRecord({ globalEdition, byEdit: [row] }, {
+    editGroupIds: [editGroupId], text: { byEdit: [{ editGroupId, manual: edits ?? {} }] },
   });
+  if (issues.length) throw new CompositionError(issues[0].path, issues[0].reason);
+  const printed = resolveEdition(row.edition, globalEdition);
   if ((model.edition ?? '') !== printed.text || Boolean(model.editionIsCustom) !== printed.isCustom) {
     throw new Error('Accepted edition changed');
   }
@@ -2604,8 +2650,8 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
       const retainedTargetIsCurrent = () => current() && item.canvas === canvas && canvas.isConnected &&
         state.assetMode === assetMode && sameSourceValue(state.watermark, view.watermark);
       const retainedPaintCurrent = () => retainedTargetIsCurrent() && sourcesAreCurrent();
-      if (fence && !localPhoto && !binding.artGroup) {
-        retainedRead = beginSelectedArtworkRead(item, currentBase, model, retainedPaintCurrent);
+      if (fence && !localPhoto) {
+        retainedRead = beginSelectedArtworkRead(item, currentBase, model, retainedPaintCurrent, binding.artGroup);
       }
       if (!retainedRead) {
         admission = admitSelectedArtwork(item, artworkAction, currentBase, model, paintCurrent);
@@ -3312,7 +3358,7 @@ async function unsettledTextFit(snapshot, viaServer, allowOmission, bases, extra
       // this actual measured model. Absent selected-title fields stay absent.
       const defaults = defaultTypography(key);
       const model = immutablePdfValue({ ...effective,
-        pendulumSize: effective.pendulumSize ?? defaults.pendulumSize,
+        pendulumSize: checkedPendulumSize(effective, input.edits, defaults.pendulumSize),
         descSyntax: effective.descSyntax ?? defaults.descSyntax,
         pendDescSyntax: effective.pendDescSyntax ?? defaults.pendDescSyntax,
         descShrink: effective.descShrink ?? defaults.descShrink,
@@ -3691,10 +3737,9 @@ function reportDeckError(err, owner = null) {
  * section its type or the header's destination gives, or right after the tile `after` in that
  * tile's section (a custom copy of it).
  */
-async function appendMadeHere(item, after = null) {
-  const source = after && state.deck.includes(after) ? after : null;
+function addMadeHereTo(doc, item, source) {
   const section = source ? source.section : sectionForMadeHere(item, currentDestination());
-  const spec = {
+  return appendTiles(doc, [{
     section,
     kind: kindOf(item.cardJson),
     canonicalId: null,
@@ -3703,10 +3748,14 @@ async function appendMadeHere(item, after = null) {
     qty: 1,
     defaultKey: null,
     editGroupId: item.editKey ?? deckIds.group(),
-  };
+  }], deckIds, { after: source?.tileId ?? null });
+}
+
+async function appendMadeHere(item, after = null) {
+  const source = after && state.deck.includes(after) ? after : null;
   const added = new Map();
   const done = commitChange((doc) => {
-    const result = appendTiles(doc, [spec], deckIds, { after: source?.tileId ?? null });
+    const result = addMadeHereTo(doc, item, source);
     added.set(result.tileIds[0], item);
     return result;
   }, added);
@@ -3893,13 +3942,93 @@ function openCustomCopy(source, photo) {
   const art = photo ? URL.createObjectURL(photo) : null;
   const item = newItem({ uid, cardJson: copy, artIndex: model.artIndex, model, editKey: deckIds.group() });
   invalidateMarkedLiveFrontCohort();
+  const request = editorRequest;
   return openCardEditDialog(item, {
     context: 'copy',
     art,
     // The source group's record, so the copy starts from its choices (dormant ones included, P05)
     edits: state.textOverrides.get(editKeyOf(source)),
-    onCreate: (created) => appendMadeHere(created, source),
+    commitCopy: (submission) => commitCustomCopy(item, source, request, submission),
   });
+}
+
+/** Publish the editor's detached copy only after its new group and resources
+ * have been accepted. The dialog keeps custody of the photo until then. */
+async function commitCustomCopy(item, after, request, submission) {
+  const { item: submitted, cardJson, artIndex, customArtUrl, edits, isCurrent } = submission;
+  const doc = deckDoc;
+  const root = tilesById;
+  const editStore = state.textOverrides;
+  const initialCard = item.cardJson;
+  const key = item.editKey;
+  const view = cardView();
+  const assetMode = state.assetMode;
+  const anchor = root.get(after.tileId) === after ? after : null;
+  const destination = currentDestination();
+  const current = () => submitted === item && request === editorRequest && doc === deckDoc &&
+    root === tilesById && editStore === state.textOverrides && item.cardJson === initialCard &&
+    item.editKey === key && item.tileId === null && !Object.hasOwn(doc.editGroups, key) &&
+    !editStore.has(key) && !state.photosByGroup.has(key) && !state.customTypesByGroup.has(key) &&
+    !committedArtGroups.has(key) && !state.errataByGroup.has(key) &&
+    (anchor !== null || currentDestination() === destination) && assetMode === state.assetMode &&
+    sameSourceValue(view, cardView()) && !projectRollbackFailure && !quantityTransaction && !quantityViewIncomplete &&
+    typeof isCurrent === 'function' && isCurrent() === true;
+  const stale = { ok: false, reason: 'stale' };
+  const refused = { ok: false, reason: 'refused' };
+  if (!current()) return stale;
+  if (!validEditCard(item, cardJson, artIndex, customArtUrl) || !edits || typeof edits !== 'object' ||
+      Array.isArray(edits) || (customArtUrl && photoOriginals.has(customArtUrl))) return refused;
+
+  const card = { ...initialCard, customCard: cardJson.customCard };
+  let added, next, nextEdits, photo;
+  try {
+    next = addMadeHereTo(doc, { cardJson: card, editKey: key }, anchor);
+    added = tileOf(next.doc, next.tileIds[0]);
+    if (!added || added.editGroupId !== key || added.kind !== 'custom' || added.qty !== 1 ||
+        root.has(added.tileId)) return stale;
+    const acceptedEdits = immutablePdfValue(edits);
+    const base = needsEditedTypography(acceptedEdits)
+      ? await generateCurrentModel({ cardJson: card, artIndex }, view) : null;
+    if (!current()) return stale;
+    const assertTypography = await prepareEditedTypography(key, base, acceptedEdits, view, assetMode);
+    if (!current()) return stale;
+    if (customArtUrl) {
+      photo = await readPhoto({ customArtUrl });
+      if (!current()) return stale;
+      if (!(photo instanceof Blob) || !photo.size || photoOriginals.has(customArtUrl) ||
+          [...state.photosByGroup.values()].includes(customArtUrl)) return refused;
+    }
+    assertTypography?.();
+    if (!current()) return stale;
+    nextEdits = editStore.withEdit(key, acceptedEdits);
+  } catch (error) {
+    if (!current()) return stale;
+    if (error instanceof DeckStateError) reportDeckError(error);
+    else console.warn('[Creator] Custom copy preparation refused:', error);
+    return refused;
+  }
+
+  // No callback or await between adopting the detached item and its C01 publication.
+  quantityViewIncomplete = true;
+  item.cardJson = card;
+  item.artIndex = artIndex;
+  item.customArtUrl = customArtUrl;
+  state.textOverrides = nextEdits;
+  if (photo) {
+    state.photosByGroup.set(key, customArtUrl);
+    photoOriginals.set(customArtUrl, { url: customArtUrl, pending: false, blob: photo });
+    photoSourceEpoch++;
+  }
+  try {
+    applyDoc(next.doc, new Map([[added.tileId, item]]));
+    void renderDeckItem(item).then(() => {
+      if (tilesById.get(added.tileId) === item) item.cardEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }).catch((error) => console.warn('[Creator] Accepted custom copy redraw failed:', error));
+  } catch (error) {
+    scheduleImagePublication();
+    console.warn('[Creator] Accepted custom copy publication incomplete:', error);
+  }
+  return { ok: true };
 }
 
 /**
@@ -5752,6 +5881,37 @@ function imageFailureIsCurrent(failure) {
     !state.deck.some((item) => item.drawn || item.qualityRefreshing || photoOriginals.get(item.customArtUrl)?.pending);
 }
 
+// A converted placement opening belongs to a settled paint of the selected
+// tile. Shared edits still need current custody for each converted member.
+function convertedEditorPlacement(root, source) {
+  const members = new Map();
+  const reference = currentHistoryContext();
+  for (const row of root.frame.tiles) {
+    if (row.editGroupId !== source.editKey) continue;
+    const { tileId, base } = row;
+    const item = tilesById.get(tileId);
+    if (!isConvertedImageSource(base) && selectedArtworkFence(item) !== 'converted') continue;
+    const receipt = acceptedConvertedBaseOf(base);
+    const tile = tileOf(root.frame.doc, tileId);
+    if (!receipt || tile?.kind !== 'catalog' || tile.editGroupId !== row.editGroupId ||
+        tile.canonicalId !== row.canonicalId || tile.artworkId !== row.artworkId ||
+        !sameSourceValue(tile.copyIds, row.copyIds) || !sameSourceValue(tile.copyIds, receipt.copyIds)) return null;
+    const owner = liveCheckedSourceOwner(tile, reference, state.watermark, state.assetMode);
+    if (owner.item !== item || owner.entry !== row.entry || owner.converted !== receipt ||
+        !owner.sourceReady || !owner.targetReady || item.drawn || item.qualityRefreshing ||
+        owner.canvas.style.visibility === 'hidden') return null;
+    members.set(tileId, { base, item, canvas: owner.canvas, receipt });
+  }
+  if (!members.size) return undefined;
+  const selected = members.get(source.tileId);
+  if (!selected) return null;
+  return Object.freeze({ members, attachment: selected.receipt.attachment,
+    isCurrent: () => imagePublication === root && [...members.entries()].every(([tileId, member]) =>
+      tilesById.get(tileId) === member.item && member.item.canvas === member.canvas &&
+      member.canvas.style.visibility !== 'hidden' && acceptedConvertedBaseOf(member.base) === member.receipt),
+  });
+}
+
 // Expose a draft source only from the current complete C07 publication. A
 // split edits through the still-committed source tile until its own commit.
 function editorArtSource(item) {
@@ -5765,13 +5925,14 @@ function editorArtSource(item) {
       root.publication.doc !== deckDoc || root.publication.operation !== root.operation ||
       !imageFrameIsCurrent(root.frame)) return null;
   try {
-    if (root.frame.tiles.some(({ tileId, editGroupId, base }) =>
-      editGroupId === source.editKey && (isConvertedImageSource(base) || selectedArtworkFence(tilesById.get(tileId)) === 'converted'))) return null;
-    const token = root.publication.editorSource(source.tileId, source.editKey);
+    const convertedPlacement = convertedEditorPlacement(root, source);
+    if (convertedPlacement === null) return null;
+    const token = root.publication.editorSource(source.tileId, source.editKey, { convertedPlacement });
     if (imagePublication !== root || !imageFrameIsCurrent(root.frame) || imageCleanup.size ||
         token.doc !== deckDoc || token.operation !== root.operation || token.tileId !== source.tileId ||
-        token.editGroupId !== source.editKey || !sameSourceValue(token.copyIds, source.copyIds)) return null;
-    issuedArtSources.set(token, { item, source, root, split, request: editorRequest });
+        token.editGroupId !== source.editKey || !sameSourceValue(token.copyIds, source.copyIds) ||
+        (convertedPlacement && (token.kind !== 'converted-placement' || !convertedPlacement.isCurrent()))) return null;
+    issuedArtSources.set(token, { item, source, root, split, convertedPlacement, request: editorRequest });
     return token;
   } catch {
     return null;
@@ -7772,7 +7933,8 @@ function prepareProjectHistory(frame) {
     if (Object.keys(compositionRow.overrides).length) record.composition = compositionRow.overrides;
     const defaults = defaultTypography(editGroupId);
     for (const key of Object.keys(defaults)) {
-      if (key !== 'editGroupId' && key !== 'edition' && typographyRow[key] !== defaults[key]) {
+      if (key === 'editGroupId' || key === 'edition' || !Object.hasOwn(typographyRow, key)) continue;
+      if (EDITOR_TYPOGRAPHY_FIELDS.includes(key) || typographyRow[key] !== defaults[key]) {
         record[key] = typographyRow[key];
       }
     }
@@ -8362,16 +8524,16 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
       const cardJson = catalogSource?.cardJson ?? restoredLocalCard(row, front, uid);
       if (!cardJson) throw new ProjectError('binding-unavailable', { ...where,
         reason: row.kind === 'custom' ? 'restore-source-gallery' : 'restore-catalog-source' });
-      // The current native editor has no inputs for these C08 choices and
-      // drops dormant custom printed strings on Save. Preserve them by
-      // withholding installation until their editor owner can represent them.
+      // Edition keeps its hidden custom text and Shrink keeps its value
+      // when the Pendulum effect box is inactive. Keep refusing choices the
+      // installed editor cannot represent.
       const typography = row.group.typographyRow;
-      const choices = [typography.edition, row.group.settingsRow.setCode,
-        row.group.settingsRow.passcode, row.group.settingsRow.watermarkText];
-      if (['pendulumSize', 'namePreset', 'namePattern', 'nameFont', 'descSyntax', 'pendDescSyntax']
+      const otherFooterChoices = [row.group.settingsRow.setCode, row.group.settingsRow.passcode,
+        row.group.settingsRow.watermarkText];
+      if (['nameFont', 'descSyntax', 'pendDescSyntax']
           .some((key) => typography[key] !== defaults[key]) ||
-          (typography.pendDescShrink && !front.base.isPendulum) ||
-          choices.some(({ choice, custom }) => (choice !== 'custom' && custom !== '') || /[\r\n]/.test(custom)) ||
+          /[\r\n]/.test(typography.edition.custom) ||
+          otherFooterChoices.some(({ choice, custom }) => (choice !== 'custom' && custom !== '') || /[\r\n]/.test(custom)) ||
           (front.base.cardCategory === 'skill' && row.group.settingsRow.passcode.choice !== 'inherit')) {
         throw new ProjectError('binding-unavailable', { ...where, reason: 'restore-editor-choices' });
       }
@@ -8650,6 +8812,12 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
             restoredSource, customArtUrl: photo?.url ?? null });
           item.resetArtBtn.hidden = photo === null;
           assertOwners();
+          item.historyControl?.update(historyRow, {
+            lang: locale,
+            globalMode: history.book.globalMode,
+            edits,
+            copies: item.qtyPlacement.groupCopies,
+          });
           const watch = watchCheckedTarget(canvas, { tileId: tile.tileId, editGroupId: tile.editGroupId });
           targetWatches.set(tile.tileId, watch);
           const layer = await prepareCheckedFront(front, material, { assetMode,
@@ -8818,7 +8986,8 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         const offlineMatches = !offline || (recordedBase?.artworkId === tile.artworkId &&
           (offline.convertedRow ? acceptedConvertedBaseOf(recordedBase)?.attachment === offline.convertedRow
             : genuineCatalogOriginalOf(recordedBase)?.id === offline.originalRow.id));
-        if (!entry.row || !entry.textSource || !entry.textRow || !entry.typographyRow || !recordedBase ||
+        if (!entry.row || !entry.textSource || !entry.textRow ||
+            !sameSourceValue(entry.typographyRow, row.group.typographyRow) || !recordedBase ||
             entry.imageSource.photo !== ready.photo || recordedBase.dataUrl !== ready.currentBase.artworkUrl || !offlineMatches ||
             entry.printedSource.sourceId !== null || entry.printedSource.setNumber !== row.settingsRow.setNumber ||
             entry.printedSource.sourcePrintedOriginal !== null ||
@@ -8852,7 +9021,7 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
       const publication = Object.freeze({
         doc: frame.nextDoc,
         operation: Object.freeze({}),
-        editorSource(tileId, editGroupId) {
+        editorSource(tileId, editGroupId, { convertedPlacement } = {}) {
           requirePublished();
           return bundle.art.editorSource(frame.nextDoc, tileId, editGroupId, {
             operation: publication.operation,
@@ -8861,6 +9030,7 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
               return doc === frame.nextDoc && operation === publication.operation;
             },
             acceptsBlank: () => false,
+            convertedPlacement,
           });
         },
         capture() {
@@ -9889,10 +10059,15 @@ async function finishCreator(creator, edits) {
   const { item } = creator;
   const card = item.cardJson;
   const photo = item.customArtUrl;
+  const view = cardView();
+  const assetMode = state.assetMode;
   let prepared, nextEdits, nextPhotos, nextOriginals, original, base;
   try {
     if (!creatorIsCurrent(creator)) throw new ProjectError('changed');
+    const acceptedEdits = immutablePdfValue(edits);
     prepared = await prepareCreatorProposal(creator, card);
+    base = creator.base;
+    const assertTypography = await prepareEditedTypography(item.editKey, base, acceptedEdits, view, assetMode);
     if (photo) {
       if (!photo.startsWith('blob:') || photoOriginals.has(photo)) throw new ProjectError('changed');
       original = await readPhoto(item);
@@ -9902,8 +10077,11 @@ async function finishCreator(creator, edits) {
         state.textOverrides.has(item.editKey) || state.photosByGroup.has(item.editKey) ||
         state.customTypesByGroup.has(item.editKey) || committedArtGroups.has(item.editKey) ||
         tilesById.has(item.tileId) || (photo && photoOriginals.has(photo))) throw new ProjectError('changed');
-    base = creator.base;
-    nextEdits = state.textOverrides.withEdit(item.editKey, immutablePdfValue(edits));
+    if (assertTypography && (assetMode !== state.assetMode || !sameSourceValue(view, cardView()))) {
+      throw new ProjectError('changed');
+    }
+    assertTypography?.();
+    nextEdits = state.textOverrides.withEdit(item.editKey, acceptedEdits);
     nextPhotos = state.photosByGroup;
     nextOriginals = photoOriginals;
     if (photo) {
@@ -9993,12 +10171,16 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
   // As with an ordinary submitted Add, a competing editor cannot cancel
   // this reservation while its retained originals are being validated.
   creator.submitting = true;
+  const view = cardView();
+  const assetMode = state.assetMode;
   try {
     if (!edits || typeof edits !== 'object' || Array.isArray(edits)) return refused();
     const key = creator.editGroupId;
     const acceptedEdits = immutablePdfValue(edits);
     const base = creator.base;
     captureCompositionRow(key, base, acceptedEdits);
+    const assertTypography = await prepareEditedTypography(key, base, acceptedEdits, view, assetMode);
+    if (!current()) return stale();
     const group = immutablePdfValue(artDraft.group());
     const values = artDraft.values();
     if (validateImagesRecord({ byEdit: [{ ...group, editGroupId: key }] }).length ||
@@ -10056,7 +10238,10 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
       nextArt.set(key, Object.freeze({ group, values: Object.freeze(retained),
         bases: new Map([[tile.tileId, hiddenBase]]) }));
     }
-    if (!current()) return stale();
+    if (!current() || (assertTypography && (assetMode !== state.assetMode || !sameSourceValue(view, cardView())))) {
+      return stale();
+    }
+    assertTypography?.();
 
     // One synchronous logical acceptance, followed by the ordinary live
     // history/draw/publication pipeline. No old editor callback can observe
@@ -10098,6 +10283,145 @@ function splitSourceIsCurrent(split) {
     (!split.offlineSource || currentRestoredArtworkSource(source) === split.offlineSource);
 }
 
+function validEditCard(item, card, artIndex, photo) {
+  if (!card || !Number.isInteger(artIndex) || artIndex < 0 ||
+      !(photo === null || (typeof photo === 'string' && photo.startsWith('blob:')))) return false;
+  if (!isCustomCard(item.cardJson)) {
+    return sameSourceValue(card, item.cardJson) && artIndex === item.artIndex && photo === item.customArtUrl;
+  }
+  return Object.hasOwn(CUSTOM_CARD_TYPES, card.customCard) &&
+    sameSourceValue(card, { ...item.cardJson, customCard: card.customCard }) &&
+    artIndex < (card.card_images?.length || 1);
+}
+
+async function prepareTypographyImage(assetId, assetMode, field) {
+  if (!isKnownSource(assetId)) throw new CompositionError(field, 'unavailable');
+  const { image, result } = await resolveSource(assetId, assetMode, 'requested');
+  if (!image || result.drawn !== variantFor(assetId, assetMode) || result.failures.length) {
+    throw new CompositionError(field, 'unavailable');
+  }
+}
+
+/** Check the exact projected typography and its selected materials. A
+ * dormant Pendulum size does not select a frame. Clearing a live edit
+ * record separately requires the replacement frame of each member. */
+async function prepareEditedTypography(editGroupId, base, edits, view, assetMode, previous, checkDefaultFrame = false) {
+  if (!checkDefaultFrame && !needsEditedTypography(edits, previous)) return null;
+  captureCompositionRow(editGroupId, base, edits);
+  const model = applyCardEdits({ ...base }, edits, view.lang, { magicWording: view.useMagicWording });
+  applyCardText(model, view.cardText, edits);
+  acceptedTypography({ editGroupId, edits }, model, view);
+
+  const plan = hasTitleChoices(edits) ? selectedTitlePlan(model) : null;
+  const patternId = plan?.patternId;
+  const checkPendulumFrame = model.isPendulum && (hasPendulumSize(edits) || hasPendulumSize(previous));
+  const frameId = checkDefaultFrame || checkPendulumFrame ? frameSourceId(model) : null;
+  const assetIds = selectedTitleSharedSourceEntries(plan).map(({ assetId }) => assetId);
+  if (patternId) assetIds.push(patternId);
+  if (frameId) assetIds.push(frameId);
+  const generations = assetIds.map((id) => [id, sourceGeneration(id)]);
+  const assertGenerations = () => {
+    if (generations.some(([id, generation]) => sourceGeneration(id) !== generation)) throw new ProjectError('changed');
+  };
+
+  let title;
+  try {
+    title = plan ? await prepareSelectedTitle(plan, assetMode) : null;
+    if (patternId) await prepareTypographyImage(patternId, assetMode, 'namePattern');
+    if (frameId) await prepareTypographyImage(frameId, assetMode, 'frame');
+  } finally {
+    assertGenerations();
+  }
+  assertSelectedTitleCurrent(title);
+  return () => {
+    assertGenerations();
+    assertSelectedTitleCurrent(title);
+  };
+}
+
+function editSaveRefusalReason(error) {
+  if (error instanceof CompositionError) {
+    const field = error.field.split('.').at(-1);
+    if (field === 'name' || TITLE_FIELDS.includes(field)) return 'title';
+    if (field === 'frame' || field === 'pendulumSize') return 'frame';
+  }
+  if (error instanceof AssetSourceError && error.results?.some(({ role }) =>
+    role === 'name-recipes' || role === 'name-font' || role === 'name-pattern')) return 'title';
+  return 'refused';
+}
+
+/** Ordinary Save, Reset All and split Save write synchronously after
+ * checking this proof. Preparation leaves live and draft records alone. */
+async function prepareEditSave({ item, transaction, cardJson, artIndex, customArtUrl, edits, isCurrent }) {
+  const doc = deckDoc;
+  const request = editorRequest;
+  const root = tilesById;
+  const editStore = state.textOverrides;
+  const view = cardView();
+  const assetMode = state.assetMode;
+  const split = pendingSplit?.item === item ? pendingSplit : null;
+  const source = split?.source ?? item;
+  if (!source || !edits || typeof edits !== 'object' || Array.isArray(edits) ||
+      !validEditCard(item, cardJson, artIndex, customArtUrl)) return { ok: false, reason: 'refused' };
+
+  const acceptedEdits = immutablePdfValue(edits);
+  const key = item.editKey;
+  const owners = split ? [tileOf(doc, source.tileId)] : tilesOf(doc).filter((tile) => tile.editGroupId === key);
+  const members = owners.map((tile) => {
+    const member = tile && root.get(tile.tileId);
+    return { tile, member, base: member?.baseModel, binding: member && compositionBinding(member) };
+  });
+  const current = () => doc === deckDoc && request === editorRequest && root === tilesById &&
+    editStore === state.textOverrides && key === item.editKey && root.get(source.tileId) === source &&
+    !committedArtGroups.has(source.editKey) && !projectRollbackFailure && !quantityTransaction && !quantityViewIncomplete &&
+    assetMode === state.assetMode && sameSourceValue(view, cardView()) &&
+    (split ? pendingSplit === split && split.transaction === transaction && transaction.isCurrent() === true &&
+        item.tileId === split.tileId && item.editKey === split.editGroupId && sameSourceValue(item.copyIds, [split.copyId]) &&
+        item.cardJson === source.cardJson && item.artworkId === source.artworkId && item.customArtUrl === split.photoUrl &&
+        !root.has(item.tileId) && !Object.hasOwn(doc.editGroups, key)
+      : transaction == null && pendingSplit === null) &&
+    typeof isCurrent === 'function' && isCurrent() === true && sameSourceValue(acceptedEdits, edits) &&
+    members.length > 0 && members.every(({ tile, member, base, binding }) => member && tile.editGroupId === source.editKey &&
+      member.editKey === tile.editGroupId && member.artworkId === tile.artworkId && member.baseModel === base &&
+      sameSourceValue(member.copyIds, tile.copyIds) && compositionBindingIsCurrent(member, binding));
+  const stale = { ok: false, reason: 'stale' };
+  if (!current()) return stale;
+  const checks = [];
+  const preparedCurrent = () => {
+    if (!current()) return false;
+    try {
+      for (const check of checks) check();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const previous = editStore.get(source.editKey);
+    const checkDefaultFrame = !split && editStore.has(key) && Object.keys(acceptedEdits).length === 0;
+    if (checkDefaultFrame || needsEditedTypography(acceptedEdits, previous)) {
+      for (const { member, base: currentBase } of members) {
+        const index = member === source ? artIndex : member.artIndex;
+        let base = currentBase;
+        if (isCustomCard(member.cardJson) && (member.cardJson.customCard !== cardJson.customCard || index !== member.artIndex)) {
+          base = await generateCurrentModel({
+            cardJson: { ...member.cardJson, customCard: cardJson.customCard },
+            artIndex: index, restoredSource: member.restoredSource,
+          }, view);
+          if (!current()) return stale;
+        }
+        checks.push(await prepareEditedTypography(key, base, acceptedEdits, view, assetMode, previous, checkDefaultFrame));
+        if (!current()) return stale;
+      }
+    }
+  } catch (error) {
+    if ((error instanceof ProjectError && error.code === 'changed') || !preparedCurrent()) return stale;
+    console.warn('[CardEdit] Edit preparation refused:', error);
+    return { ok: false, reason: editSaveRefusalReason(error) };
+  }
+  return preparedCurrent() ? { ok: true, isCurrent: preparedCurrent } : stale;
+}
+
 /** Prepare accepted text and artwork together. Nothing in the old document,
  * group maps or split reservation changes until the final currentness check.
  */
@@ -10109,12 +10433,14 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
   const split = issued?.split;
   const source = issued?.source;
   const root = issued?.root;
+  const convertedPlacement = issued?.convertedPlacement;
   const current = () => {
     try {
       return Boolean(issued && issued.item === item && issued.request === editorRequest &&
         issuedArtSources.get(artSource) === issued &&
         imagePublication === root && root.publication.doc === deckDoc && artSource.doc === deckDoc &&
         artSource.operation === root.operation && !imageCleanup.size && !isBusy() && imageFrameIsCurrent(root.frame) &&
+        (!convertedPlacement || convertedPlacement.isCurrent()) &&
         tilesById.get(source.tileId) === source && source.tileId === artSource.tileId &&
         source.editKey === artSource.editGroupId && sameSourceValue(source.copyIds, artSource.copyIds) &&
         transaction === (split?.transaction ?? null) && pendingSplit === split &&
@@ -10135,6 +10461,8 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
   if (artDraft === null && (split || !edits || Object.keys(edits).length)) return refused();
 
   const key = split ? split.editGroupId : source.editKey;
+  const view = cardView();
+  const assetMode = state.assetMode;
   let nextDoc;
   let nextEdits;
   let nextArt;
@@ -10144,7 +10472,16 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
     if (!edits || typeof edits !== 'object' || Array.isArray(edits)) return refused();
     const acceptedEdits = immutablePdfValue(edits);
     const members = split ? [source] : state.deck.filter((member) => member.editKey === key);
-    for (const member of members) captureCompositionRow(key, member.baseModel, acceptedEdits);
+    const previous = state.textOverrides.get(source.editKey);
+    const typographyChecks = [];
+    for (const member of members) {
+      if (needsEditedTypography(acceptedEdits, previous)) {
+        typographyChecks.push(await prepareEditedTypography(key, member.baseModel, acceptedEdits, view, assetMode, previous));
+        if (!current()) return stale();
+      } else {
+        captureCompositionRow(key, member.baseModel, acceptedEdits);
+      }
+    }
     nextEdits = state.textOverrides.withEdit(key, acceptedEdits);
     nextArt = new Map(committedArtGroups);
     nextPhotos = new Map(state.photosByGroup);
@@ -10158,6 +10495,8 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
       const values = artDraft.values();
       if (validateImagesRecord({ byEdit: [{ ...group, editGroupId: key }] }).length ||
           !sameGroupImages(group, cloneGroupImages(values))) return refused();
+      if (convertedPlacement && ['foreground', 'background'].some((layer) =>
+        !sameSourceValue(group[layer], oldRow[layer]))) return refused();
       const retained = { ...group };
       for (const layer of ['foreground', 'background']) {
         const ref = group[layer];
@@ -10178,12 +10517,18 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
       // C07 inputs and the exact per-tile hidden bases accepted at this edit.
       if (changed || prior) {
         const bases = new Map();
-        const capturedBases = new Map(captured.record.byTile.map((row) => [row.tileId, row.base]));
+        const capturedBases = new Map(captured.record.byTile.map((row) => [row.tileId, row]));
+        const convertedRows = new Map(captured.convertedCatalogRows?.map((row) => [row.tileId, row]));
         const tiles = split ? [tileOf(deckDoc, source.tileId)] : tilesOf(deckDoc).filter((tile) => tile.editGroupId === key);
         for (const tile of tiles) {
-          const base = capturedBases.get(tile.tileId);
+          const row = capturedBases.get(tile.tileId);
+          const base = row?.base;
           const bytes = base && captured.originals.get(base.attachmentId);
           if (!base || base.artworkId !== tile.artworkId || !(bytes instanceof Uint8Array) || !bytes.byteLength) return refused();
+          const marked = convertedPlacement?.members.get(tile.tileId);
+          if (marked && !matchesConvertedImageRow(tile, row, convertedRows.get(tile.tileId), captured.originals, marked.receipt)) {
+            return refused();
+          }
           // capture() returned independently owned originals; retain that
           // exact byte copy without duplicating it for shared attachment IDs.
           bases.set(split ? split.tileId : tile.tileId, Object.freeze({ ...base, bytes }));
@@ -10214,6 +10559,8 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
         return !owner.sourceReady || !owner.targetReady || owner.item.drawn || owner.item.qualityRefreshing;
       })) return refused();
     }
+    if (typographyChecks.length && (assetMode !== state.assetMode || !sameSourceValue(view, cardView()))) return stale();
+    for (const check of typographyChecks) check();
   } catch (error) {
     console.warn('[Images] Artwork edit preparation refused:', error);
     return current() ? refused() : stale();
@@ -11268,6 +11615,7 @@ function bindEvents() {
     requiresArtSource: (item) => Boolean(item && committedArtGroups.has(
       pendingSplit?.item === item ? pendingSplit.sourceGroupId : item.editKey)),
     commitArtEdits,
+    prepareEditSave,
     onLosslessError: viewSourceProblem,
     refreshQualitySubscribers,
     keepFitApprovals,

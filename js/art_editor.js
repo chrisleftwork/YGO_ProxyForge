@@ -430,7 +430,7 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
      * The editor may retain originals and prepare a draft; it cannot change this
      * published document through this token.
      */
-    editorSource(doc, tileId, editGroupId, { operation, isCurrent, acceptsBlank } = {}) {
+    editorSource(doc, tileId, editGroupId, { operation, isCurrent, acceptsBlank, convertedPlacement } = {}) {
       live();
       if (operation === null || !['object', 'symbol'].includes(typeof operation) ||
           typeof isCurrent !== 'function' || typeof doc?.instance !== 'string' || doc.instance === '' ||
@@ -450,19 +450,27 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
       liveArtPlan(doc, record);
       const base = self.baseOf(tileId);
       const group = self.groupOf(editGroupId);
+      const converted = isConvertedCatalogBase(base);
+      if (converted !== Boolean(convertedPlacement) ||
+          (converted && (group.foreground !== null || typeof convertedPlacement.isCurrent !== 'function' ||
+            !sameAttachment(store.row(base.attachmentId), convertedPlacement.attachment)))) {
+        throw new ArtStateError('invalid', { tileId, editGroupId, reason: 'converted-editor-owner' });
+      }
       const unchanged = () => !released && captures.size === 0 && bases.has(tileId) &&
         sameBase(base, bases.get(tileId)) && sameGroupImages(group, self.groupOf(editGroupId));
       const current = () => {
         if (!unchanged()) return false;
         try {
           return isCurrent(doc, operation) === true &&
+            (!converted || convertedPlacement.isCurrent() === true) &&
             (base !== null || (typeof acceptsBlank === 'function' && acceptsBlank(tileId) === true)) && unchanged();
         } catch {
           return false;
         }
       };
       if (!current()) throw new ArtStateError('changed', { tileId, editGroupId, reason: 'editor-owner' });
-      const source = Object.freeze({ doc, operation, tileId, editGroupId, copyIds: Object.freeze(tile.copyIds) });
+      const source = Object.freeze({ doc, operation, tileId, editGroupId, copyIds: Object.freeze(tile.copyIds),
+        ...(converted ? { kind: 'converted-placement' } : {}) });
       editorSources.set(source, { store, base, group, isCurrent: current });
       return source;
     },
@@ -912,7 +920,7 @@ export async function prepareLiveDocumentArt(doc, {
   const publication = Object.freeze({
     doc,
     operation,
-    editorSource(tileId, editGroupId) {
+    editorSource(tileId, editGroupId, { convertedPlacement } = {}) {
       requireState('published');
       return art.editorSource(doc, tileId, editGroupId, {
         operation,
@@ -921,6 +929,7 @@ export async function prepareLiveDocumentArt(doc, {
           return true;
         },
         acceptsBlank: (id) => blanks.has(id),
+        convertedPlacement,
       });
     },
     capture() {
@@ -1374,6 +1383,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   const mode = () => session.group.mode;
   const editable = () => session && !session.closing &&
     (session.artSource === undefined || session.isCurrent());
+  const canEditSources = () => editable() && session.artSource?.kind !== 'converted-placement';
   const blocked = (opening) => opening.pending > 0 ? 'pending'
     : opening.failure ? 'failed' : opening.intake.blocked();
   const dest = (m = mode()) => (m === 'overframe' ? [...OVERFRAME_RECT] : [...session.normalRect]);
@@ -1446,7 +1456,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   /** Runs one intake call (a request or a retry) and applies its result if it is still current */
   async function attempt(call) {
-    if (!editable()) return;
+    if (!canEditSources()) return;
     const current = session;
     // The intake announces ready just before its result is applied to the draft.
     // Keep Save blocked until that actual source/value update has finished.
@@ -1489,6 +1499,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   // ----- Actions
 
   function useCardArt() {
+    if (!canEditSources()) return;
     const current = session;
     current.gesture = null;
     current.intake.reset('foreground');
@@ -1499,6 +1510,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   }
 
   function removeBackground() {
+    if (!canEditSources()) return;
     const current = session;
     current.gesture = null;
     current.intake.reset('background');
@@ -1517,7 +1529,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   }
 
   const actions = {
-    file: () => dom.fileInput.click(),
+    file: () => canEditSources() && dom.fileInput.click(),
     load: loadLink,
     retry: () => attempt((intake) => intake.retry(role())),
     // Cancels a pending load or clears a failure: the last good picture stays
@@ -1895,6 +1907,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (!session || session.closing) return;
     translate();
     const s = session;
+    dom.source.hidden = s.artSource?.kind === 'converted-placement';
     dom.scope.textContent = s.shared ? t('artScopeShared', { count: s.copies }) : t('artScopeOwn');
     for (const input of dom.layer.querySelectorAll('input')) input.checked = input.value === s.role;
     for (const input of dom.mode.querySelectorAll('input')) input.checked = input.value === s.group.mode;
