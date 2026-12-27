@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from _support import (
     BASELINE_REF,
+    REPO,
     Server,
     WATERMARK,
     baseline_available,
@@ -71,7 +73,8 @@ class HttpTest(unittest.TestCase):
 
     def test_health(self):
         health = self.server.get("/api/health")
-        self.assertEqual(health, {"status": "ok", "engine": "python-pillow-reportlab", "api": 2, "losslessAssets": True})
+        self.assertEqual(health, {"status": "ok", "engine": "python-pillow-reportlab", "api": 3, "losslessAssets": True,
+                                  "capabilities": {}})
 
     @unittest.skipUnless(baseline_available(), f"baseline {BASELINE_REF} not in this clone")
     def test_old_server_health_has_no_field(self):
@@ -105,28 +108,68 @@ class HttpTest(unittest.TestCase):
         status, ctype, _ = self._pdf(payload, None)
         self.assertEqual((status, ctype), (200, "application/pdf"))
 
-    def test_missing_cases_hide_and_reject(self):
+    def test_only_a_missing_file_the_request_draws_rejects_it(self):
         payload = pdf_payloads(self.models[:2])[0]
-        # Warm the server's caches in lossless mode first: the recheck must still catch each case
+        # Warm the server in lossless mode first: each request must still read its files again
         self.assertEqual(self._pdf(payload, "lossless")[0], 200)
+        # (file, contents or None to remove it, whether the first card draws it, whether the PDF does)
         cases = [
-            ("lossless frames/link frames/link-4/Card-link-TL-T-TR-BR.webp", None),
-            ("lossless icons/Level1_Star.png", None),
-            ("lossless backs/Back_card_yugioh_OG.webp", None),
-            ("lossless frames/Card-effect.webp", b""),
+            ("lossless frames/link frames/link-4/Card-link-TL-T-TR-BR.webp", None, False, False),
+            ("lossless icons/Level1_Star.png", None, True, True),
+            ("lossless backs/Back_card_yugioh_OG.webp", None, False, True),
+            ("lossless frames/Card-effect.webp", b"", True, True),
         ]
-        for rel, data in cases:
+        for rel, data, on_card, on_sheet in cases:
             with self.subTest(rel=rel, empty=data is not None):
                 self._break(rel, data)
                 self.assertIs(self.server.get("/api/health")["losslessAssets"], False)
-                self._assert_409(self._card(self.models[0], assetMode="lossless"))
-                self._assert_409(self._pdf(payload, "lossless"))
+                card, sheet = self._card(self.models[0], assetMode="lossless"), self._pdf(payload, "lossless")
+                if on_card:
+                    self._assert_409(card)
+                else:
+                    self.assertEqual(card[0], 200)
+                if on_sheet:
+                    self._assert_409(sheet)
+                else:
+                    self.assertEqual(sheet[0], 200)
                 # Lo-Fi keeps working
                 self.assertEqual(self._card(self.models[0])[0], 200)
                 self.assertEqual(self._pdf(payload)[0], 200)
                 restore_entry(self.assets, rel)
                 self.assertIs(self.server.get("/api/health")["losslessAssets"], True)
                 self.assertEqual(self._pdf(payload, "lossless")[0], 200)
+
+    def test_job_names_the_copies_and_reads_again_after_repair(self):
+        rel = "lossless frames/Card-effect.webp"
+        payload = {
+            "items": [{"qty": 2, "model": self.models[0], "copyIds": ["A", "B"]},
+                      {"qty": 1, "model": self.models[3], "copyIds": ["C"]}],
+            "options": {"format": "a4", "backMode": "tcg", "watermark": WATERMARK, "assetMode": "lossless"},
+        }
+
+        def export(attempt, policy="requested", approved=()):
+            job = {"v": 1, "jobId": "j7", "attempt": attempt, "policy": policy, "approved": list(approved)}
+            request = urllib.request.Request(
+                self.server.base + "/api/export-pdf", data=json.dumps({**payload, "job": job}).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=120) as resp:
+                self.assertEqual(resp.headers["Content-Type"], "application/pdf")
+                self.assertEqual([resp.headers[n] for n in ("X-PF-Job", "X-PF-Attempt", "X-PF-Policy")],
+                                 ["j7", str(attempt), policy])
+                self.assertTrue(resp.read().startswith(b"%PDF"))
+
+        self._break(rel, (REPO / "assets" / rel).read_bytes()[:300])
+        status, _, body = self.server.post("/api/export-pdf", {**payload, "job": {"v": 1, "jobId": "j7", "attempt": 0}})
+        self.assertEqual(status, 409, body[:200])
+        detail = json.loads(body)["detail"]
+        self.assertEqual((detail["code"], detail["jobId"], detail["attempt"]), (CODE, "j7", 0))
+        self.assertEqual(detail["issues"], [{"assetId": "frame:effect", "copyIds": ["A", "B"],
+                                             "failures": [{"variant": "lossless", "reason": "invalid"}],
+                                             "standardUsable": True}])
+        self.assertNotIn(str(self.assets), body.decode())
+        export(1, "mixed", [{"assetId": "frame:effect", "copyIds": ["A", "B"]}])
+        restore_entry(self.assets, rel)
+        export(2)
 
     def test_missing_directory_and_wrong_name(self):
         d = self.assets / "lossless attributes"

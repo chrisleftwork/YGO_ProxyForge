@@ -10,7 +10,7 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from _support import REPO, symlink_or_skip, tracked_lossless_paths  # noqa: F401  (puts the repo on sys.path)
+from _support import REPO, git, symlink_or_skip, tracked_lossless_paths
 
 from server import config
 from server.config import (
@@ -24,22 +24,42 @@ from server.config import (
 )
 
 
+LOSSLESS_PATH_COUNT = 401
+
+
 class InventoryTest(unittest.TestCase):
     def test_equals_tracked_set(self):
         paths = lossless_asset_paths()
-        self.assertEqual(len(paths), 299)
-        self.assertEqual(len(set(paths)), 299, "no path twice")
+        self.assertEqual(len(paths), LOSSLESS_PATH_COUNT)
+        self.assertEqual(len(set(paths)), LOSSLESS_PATH_COUNT, "no path twice")
         self.assertEqual(set(paths), tracked_lossless_paths())
+        for path in paths:
+            self.assertTrue((REPO / "assets" / path).is_file(), path)
+
+    def test_equals_present_lossless_files(self):
+        listed = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "assets/lossless *")
+        present = [
+            path.removeprefix("assets/")
+            for path in listed.split("\0")
+            if path and (REPO / path).is_file()
+        ]
+        self.assertCountEqual(lossless_asset_paths(), present)
 
     def test_counts_by_kind(self):
         paths = lossless_asset_paths()
         link = [p for p in paths if p.startswith("lossless frames/link frames/")]
-        self.assertEqual(len(link), 255)
-        self.assertEqual(Counter(p.split("/")[2] for p in link),
+        self.assertEqual(len(link), 257)
+        base = "lossless frames/link frames/Card-link-base.webp"
+        protected_base = "lossless frames/link frames/Card-link-protected-base.webp"
+        self.assertIn(base, link)
+        self.assertIn(protected_base, link)
+        combinations = [p for p in link if p not in (base, protected_base)]
+        self.assertEqual(len(combinations), 255)
+        self.assertEqual(Counter(p.split("/")[2] for p in combinations),
                          {f"link-{n}": c for n, c in zip(range(1, 9), (8, 28, 56, 70, 56, 28, 8, 1))})
-        self.assertEqual(sum(p.startswith("lossless frames/") for p in paths) - len(link), 25)
-        self.assertEqual(sum(p.startswith("lossless attributes/") for p in paths), 9)
-        self.assertEqual(sum(p.startswith("lossless icons/") for p in paths), 9)
+        self.assertEqual(sum(p.startswith("lossless frames/") for p in paths) - len(link), 65)
+        self.assertEqual(sum(p.startswith("lossless attributes/") for p in paths), 15)
+        self.assertEqual(sum(p.startswith("lossless icons/") for p in paths), 63)
         self.assertEqual([p for p in paths if p.startswith("lossless backs/")],
                          ["lossless backs/Back_card_yugioh_OG.webp"])
 
@@ -142,7 +162,7 @@ class AvailabilityTest(unittest.TestCase):
     def test_wrong_name_same_count(self):
         p = self.root / "lossless frames/Card-pendulum-xyz.webp"
         p.rename(p.with_name("Card-pendulum-xyz.png"))
-        self.assertEqual(sum(1 for _ in self.root.rglob("*") if _.is_file()), 299)
+        self.assertEqual(sum(1 for _ in self.root.rglob("*") if _.is_file()), LOSSLESS_PATH_COUNT)
         self.assertFalse(lossless_assets_available(self.root))
 
     def test_symlinked_file_counts(self):

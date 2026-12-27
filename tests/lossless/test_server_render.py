@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +28,12 @@ from PIL import Image
 from reportlab import rl_config
 
 from server import config, renderer
-from server.config import AssetModeError, LosslessAssetsUnavailableError, lossless_asset_paths
+from server.config import (
+    AssetModeError,
+    LosslessAssetsUnavailableError,
+    RequiredAssetUnavailableError,
+    lossless_asset_paths,
+)
 from server.pdf_builder import build_deck_pdf
 from server.renderer import render_card_image
 
@@ -215,25 +221,54 @@ class MissingPackTest(unittest.TestCase):
         self.assertTrue(config.lossless_assets_available())
         self.assertTrue(build_deck_pdf(_with_mode(self.payload, "lossless")).startswith(b"%PDF"))
 
-    def test_incomplete_pack_rejects_before_cache(self):
+    def test_unused_missing_master_succeeds_and_a_used_one_is_refused(self):
         # Warm every cache in lossless mode, then take away a master the deck does not even use
         build_deck_pdf(_with_mode(self.payload, "lossless"))
         self._break("lossless frames/link frames/link-7/Card-link-TL-T-TR-L-R-BL-B.webp")
+        self.assertTrue(build_deck_pdf(_with_mode(self.payload, "lossless")).startswith(b"%PDF"))
+        # One it does use is read again and refused
+        self._break("lossless frames/Card-effect.webp")
         with self.assertRaises(LosslessAssetsUnavailableError):
             build_deck_pdf(_with_mode(self.payload, "lossless"))
-        with self.assertRaises(LosslessAssetsUnavailableError):
-            renderer.checked_asset_mode("lossless")
         # Lo-Fi is unaffected
         self.assertTrue(build_deck_pdf(self.payload).startswith(b"%PDF"))
-        self.assertEqual(renderer.checked_asset_mode(None), "standard")
+        self._restore("lossless frames/Card-effect.webp")
+        self.assertTrue(build_deck_pdf(_with_mode(self.payload, "lossless")).startswith(b"%PDF"))
 
     def test_each_missing_case(self):
         for rel in ("lossless icons/Level1_Star.png", "lossless backs/Back_card_yugioh_OG.webp",
-                    "lossless attributes/Water_cn.webp"):
+                    "lossless attributes/Dark_cn.webp"):
             with self.subTest(rel=rel):
                 self._break(rel)
                 with self.assertRaises(LosslessAssetsUnavailableError):
                     build_deck_pdf(_with_mode(self.payload, "lossless"))
+                self._restore(rel)
+
+    def test_damaged_and_transparent_frames(self):
+        def webp(image):
+            buf = io.BytesIO()
+            image.save(buf, format="WEBP", lossless=True)
+            return buf.getvalue()
+
+        window = Image.new("RGBA", (40, 60), (90, 60, 30, 255))
+        window.paste((0, 0, 0, 0), (5, 10, 35, 45))
+        for variant, rel, error in (
+            ("lossless", "lossless frames/Card-effect.webp", LosslessAssetsUnavailableError),
+            ("standard", "frames/Card-effect.webp", RequiredAssetUnavailableError),
+        ):
+            damaged = {"first 300 bytes": (REPO / "assets" / rel).read_bytes()[:300],
+                       "nothing visible": webp(Image.new("RGBA", (40, 60), (0, 0, 0, 0)))}
+            for name, data in damaged.items():
+                with self.subTest(rel=rel, control=name):
+                    self._break(rel, data)
+                    with self.assertRaises(error) as ctx:
+                        build_deck_pdf(_with_mode(self.payload, variant))
+                    self.assertEqual([i["failures"][0] for i in ctx.exception.issues],
+                                     [{"variant": variant, "reason": "invalid"}])
+                    self._restore(rel)
+            with self.subTest(rel=rel, control="clear window"):
+                self._break(rel, webp(window))
+                self.assertTrue(build_deck_pdf(_with_mode(self.payload, variant)).startswith(b"%PDF"))
                 self._restore(rel)
 
     def test_master_that_fails_to_open(self):

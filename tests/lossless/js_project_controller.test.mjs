@@ -1,0 +1,708 @@
+// P13 project controller with inline project data and injected host operations.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+
+import { archiveParts, openArchive, ProjectError } from '../../js/project/archive.js';
+import { createProjectController } from '../../js/project/controller.js';
+import {
+  DEFAULT_SETTINGS,
+  PROJECT_FORMAT,
+  SETTINGS_SLOT_VERSION,
+  SLOTS,
+  buildManifest,
+  checkOpenDocument,
+  readDeclaration,
+  settingsDataOf,
+  validateManifest,
+} from '../../js/project/bindings.js';
+
+function manifestEnvelope(version, settingsVersion = version === 2 ? SETTINGS_SLOT_VERSION : 1) {
+  return {
+    format: PROJECT_FORMAT,
+    version,
+    records: Object.fromEntries(SLOTS.map((slot) => [slot, {
+      v: slot === 'settings' ? settingsVersion : 1,
+      data: {},
+    }])),
+    attachments: [],
+    requires: [],
+  };
+}
+
+function emptyRecords() {
+  return {
+    deck: { version: 1, copies: [], editGroups: [] },
+    selection: { formatId: null, banlistId: null, snapshot: null, byTile: [] },
+    quality: { assetMode: 'standard' },
+    composition: { byEdit: [] },
+    text: { globalMode: 'none', byEdit: [] },
+    images: { byTile: [], byEdit: [] },
+    typography: { globalEdition: { choice: 'none', custom: '' }, byEdit: [] },
+    settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+  };
+}
+
+function legacySourcedCustomParts() {
+  const tileId = 'tile-custom-1';
+  const editGroupId = 'group-custom-1';
+  const copyId = 'copy-custom-1';
+  const inherited = () => ({ choice: 'inherit', custom: '' });
+  const records = emptyRecords();
+  records.deck = {
+    version: 1,
+    copies: [{
+      copyId, section: 'main', tileId, editGroupId, artLinkId: null, kind: 'custom',
+      rawPasscode: null, canonicalId: null, artworkId: null, sourceId: '89631139',
+    }],
+    editGroups: [{ editGroupId, sharingKey: null, generator: {
+      type: 'Effect', race: 'Warrior', typeline: null, customType: null,
+    } }],
+  };
+  records.composition.byEdit = [{ editGroupId }];
+  records.text.byEdit = [{ editGroupId }];
+  records.images.byTile = [{ tileId, base: null }];
+  records.images.byEdit = [{ editGroupId }];
+  records.typography.byEdit = [{ editGroupId }];
+  records.settings.byTile = [{ tileId, setNumber: null }]; // v1 has no independently retained original fact
+  records.settings.byEdit = [{
+    editGroupId, setCode: inherited(), passcode: inherited(), watermarkText: inherited(),
+  }];
+  const manifest = {
+    ...manifestEnvelope(1),
+    records: Object.fromEntries(SLOTS.map((slot) => [slot, { v: 1, data: records[slot] }])),
+  };
+  return validateManifest(manifest);
+}
+
+function currentSourcedCustomRecords({ original, imageBase = null }) {
+  const tileId = 'tile-custom-1';
+  const editGroupId = 'group-custom-1';
+  const copyId = 'copy-custom-1';
+  const inherited = () => ({ choice: 'inherit', custom: '' });
+  const records = emptyRecords();
+  records.deck = {
+    version: 1,
+    copies: [{
+      copyId, section: 'main', tileId, editGroupId, artLinkId: null, kind: 'custom',
+      rawPasscode: null, canonicalId: null, artworkId: null, sourceId: '89631139',
+    }],
+    editGroups: [{ editGroupId, sharingKey: null, generator: {
+      type: 'Effect', race: 'Warrior', typeline: null, customType: null,
+    } }],
+  };
+  records.composition.byEdit = [{ editGroupId }];
+  records.text.byEdit = [{ editGroupId }];
+  records.images.byTile = [{ tileId, base: imageBase }];
+  records.images.byEdit = [{ editGroupId }];
+  records.typography.byEdit = [{ editGroupId }];
+  records.settings.byTile = [{ tileId, setNumber: null, sourcePrintedOriginal: original }];
+  records.settings.byEdit = [{
+    editGroupId, setCode: inherited(), passcode: inherited(), watermarkText: inherited(),
+  }];
+  return records;
+}
+
+function projectFile(records, attachments = [], images = []) {
+  const manifest = buildManifest({ records, attachments, requires: [] });
+  return new Blob(archiveParts({ manifest, images }), { type: 'application/octet-stream' });
+}
+
+function emptyProjectFile() {
+  const manifest = buildManifest({ records: emptyRecords(), attachments: [], requires: [] });
+  return new Blob(archiveParts({ manifest, images: [] }), { type: 'application/octet-stream' });
+}
+
+function onePixelPng() {
+  return Uint8Array.from(Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+    'base64',
+  ));
+}
+
+function fixture(overrides = {}) {
+  const calls = {
+    commitDrafts: 0,
+    capture: 0,
+    download: 0,
+    prepare: 0,
+    install: 0,
+    discard: 0,
+    fileRead: 0,
+    fileReadPaths: [],
+    status: [],
+    dialogs: [],
+    focus: 0,
+    returnFocus: 0,
+  };
+  const live = { instance: {}, revision: 1 };
+  const host = {
+    t: (key) => key,
+    live: () => ({ instance: live.instance, revision: live.revision }),
+    pending: () => [],
+    commitDrafts: () => { calls.commitDrafts++; return { ok: true }; },
+    capture: () => { calls.capture++; throw new Error('unexpected capture'); },
+    env: { readFile: async (path) => { calls.fileRead++; calls.fileReadPaths.push(path); throw new Error('unexpected read'); } },
+    prepare: async () => { calls.prepare++; return {}; },
+    install: () => { calls.install++; },
+    discard: () => { calls.discard++; },
+    download: () => { calls.download++; },
+    labelOf: () => 'Main 1',
+    reveal: () => {},
+    restoredHeading: () => null,
+    ...overrides.host,
+  };
+  const ui = {
+    status: (text, options) => calls.status.push({ text, options }),
+    busy: () => {},
+    idle: () => {},
+    dialog: async (options) => { calls.dialogs.push(options); return 'cancel'; },
+    focus: () => { calls.focus++; },
+    returnFocus: () => { calls.returnFocus++; },
+    ...overrides.ui,
+  };
+  return { calls, live, host, ui, controller: createProjectController(host, { ui }) };
+}
+
+function validators() {
+  return Object.fromEntries(['composition', 'images', 'text', 'typography']
+    .map((slot) => [slot, () => []]));
+}
+
+function materialFixture({ declarationVersion = 'font-fixture-v1', declarationPath = 'assets/test-font.bin',
+  declarationHash = null, actualBytes = Uint8Array.of(0x50, 0x46, 0x2d, 0x31) } = {}) {
+  const bytes = Uint8Array.of(0x50, 0x46, 0x2d, 0x31);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const expected = { kind: 'font', id: 'fixture-font', version: 'font-fixture-v1',
+    path: 'assets/test-font.bin', sha256 };
+  const records = currentSourcedCustomRecords({
+    original: { state: 'digits', digits: '0089631139' },
+  });
+  const parts = validateManifest(buildManifest({
+    records,
+    attachments: [],
+    requires: [{ kind: expected.kind, id: expected.id, version: expected.version }],
+  }));
+  const declaration = readDeclaration({ version: 1, resources: [{
+    kind: expected.kind,
+    id: expected.id,
+    version: declarationVersion,
+    files: [{ path: declarationPath, sha256: declarationHash || sha256 }],
+  }] });
+  const reads = [];
+  const context = {
+    validators: validators(),
+    declaration,
+    readFile: async (path) => { reads.push(path); return actualBytes.slice(); },
+    assetRequirements: (checkedRecords, owners) => {
+      assert.deepEqual(owners.tileOrder, ['tile-custom-1']);
+      assert.equal(checkedRecords.settings.byTile[0].sourcePrintedOriginal.digits, '0089631139');
+      return [{
+        kind: expected.kind,
+        id: expected.id,
+        version: expected.version,
+        files: [{ path: expected.path, sha256: expected.sha256 }],
+      }];
+    },
+  };
+  return { parts, context, expected, bytes, reads, sha256 };
+}
+
+test('the only accepted envelope tuples are v1/settings-v1 and v2/settings-v2', () => {
+  assert.equal(validateManifest(manifestEnvelope(1)).version, 1);
+  assert.equal(validateManifest(manifestEnvelope(2)).version, 2);
+  assert.throws(() => validateManifest(manifestEnvelope(1, 2)), (error) =>
+    error instanceof ProjectError && error.code === 'slot-version' && error.details.slot === 'settings');
+  assert.throws(() => validateManifest(manifestEnvelope(2, 1)), (error) =>
+    error instanceof ProjectError && error.code === 'slot-version' && error.details.slot === 'settings');
+});
+
+test('settings capture preserves each tile original fact, including explicit known absence', () => {
+  const doc = { copies: [
+    { tileId: 'tile-a', editGroupId: 'group-a' },
+    { tileId: 'tile-b', editGroupId: 'group-b' },
+  ] };
+  const result = settingsDataOf({}, {
+    doc,
+    setNumberOf: () => null,
+    sourcePrintedOriginalOf: (tileId) => tileId === 'tile-a'
+      ? { state: 'digits', digits: '0089631139' }
+      : { state: 'absent' },
+  });
+  assert.deepEqual(result.byTile, [
+    { tileId: 'tile-a', setNumber: null, sourcePrintedOriginal: { state: 'digits', digits: '0089631139' } },
+    { tileId: 'tile-b', setNumber: null, sourcePrintedOriginal: { state: 'absent' } },
+  ]);
+});
+
+test('ambiguous sourced-v1 custom refuses before resource planning or migration', async () => {
+  const parts = legacySourcedCustomParts();
+  let resourcePlans = 0;
+  const validators = Object.fromEntries(['composition', 'images', 'text', 'typography']
+    .map((slot) => [slot, () => []]));
+  await assert.rejects(checkOpenDocument(parts, {
+    validators,
+    declaration: null,
+    readFile: async () => { throw new Error('no installed read expected'); },
+    assetRequirements: () => { resourcePlans++; return []; },
+  }), (error) => error instanceof ProjectError && error.code === 'slot' &&
+    error.details.slot === 'settings' && error.details.reason === 'legacy-original-unavailable' &&
+    error.details.tileId === 'tile-custom-1' && error.details.editGroupId === 'group-custom-1');
+  assert.equal(resourcePlans, 0, 'refusal precedes derived resource planning');
+});
+
+test('a missing v2 original fact refuses before resource planning', async () => {
+  const records = currentSourcedCustomRecords({ original: { state: 'unknown' } });
+  const parts = validateManifest(buildManifest({ records, attachments: [], requires: [] }));
+  let resourcePlans = 0;
+  const validators = Object.fromEntries(['composition', 'images', 'text', 'typography']
+    .map((slot) => [slot, () => []]));
+  await assert.rejects(checkOpenDocument(parts, {
+    validators,
+    declaration: null,
+    readFile: async () => { throw new Error('no installed read expected'); },
+    assetRequirements: () => { resourcePlans++; return []; },
+  }), (error) => error instanceof ProjectError && error.code === 'slot' &&
+    error.details.slot === 'settings' && error.details.reason === 'original-unavailable' &&
+    error.details.tileId === 'tile-custom-1');
+  assert.equal(resourcePlans, 0);
+});
+
+test('checked material identity returns verified bytes only as isolated copies', async () => {
+  const f = materialFixture();
+  const { checked } = await checkOpenDocument(f.parts, f.context);
+  assert.deepEqual(checked.verifiedMaterials.entries, [f.expected]);
+  assert.deepEqual(f.reads, [f.expected.path], 'only the exact pinned local path is read');
+
+  const first = checked.verifiedMaterials.copyBytes(f.expected);
+  assert.deepEqual(first, f.bytes);
+  first.fill(0);
+  assert.deepEqual(checked.verifiedMaterials.copyBytes(f.expected), f.bytes,
+    'mutating a returned copy cannot change the retained verified snapshot');
+
+  for (const changed of [
+    { ...f.expected, version: 'other-version' },
+    { ...f.expected, path: 'assets/other-font.bin' },
+    { ...f.expected, sha256: '0'.repeat(64) },
+  ]) {
+    assert.throws(() => checked.verifiedMaterials.copyBytes(changed), (error) =>
+      error instanceof ProjectError && error.code === 'requires' && error.details.reason === 'material-identity');
+  }
+});
+
+test('installed material version, path, declaration digest, and actual bytes must all match independently', async () => {
+  const failures = [
+    [materialFixture({ declarationVersion: 'font-fixture-other' }), 'version'],
+    [materialFixture({ declarationPath: 'assets/other-font.bin' }), 'inconsistent'],
+    [materialFixture({ declarationHash: '0'.repeat(64) }), 'hash'],
+    [materialFixture({ actualBytes: Uint8Array.of(0x50, 0x46, 0x2d, 0x32) }), 'hash'],
+  ];
+  for (const [f, reason] of failures) {
+    await assert.rejects(checkOpenDocument(f.parts, f.context), (error) =>
+      error instanceof ProjectError && error.code === 'requires' && error.details.reason === reason);
+  }
+});
+
+test('Save refuses an invalid quantity draft before capture or download and focuses its guarded target', async () => {
+  let focused = 0;
+  const f = fixture({ host: {
+    commitDrafts: () => { f.calls.commitDrafts++; return { ok: false, focus: { focus: () => { focused++; return true; } } }; },
+  } });
+  assert.equal(await f.controller.save(), false);
+  assert.equal(f.calls.commitDrafts, 1);
+  assert.equal(f.calls.capture, 0);
+  assert.equal(f.calls.download, 0);
+  assert.equal(focused, 1);
+  assert.equal(f.calls.returnFocus, 0, 'invalid Save does not invoke the raw return-focus fallback');
+  assert.ok(f.calls.status.some((row) => row.text === 'projectDraftInvalid'));
+});
+
+test('Open validates quantity drafts before reading the chosen file or preparing a replacement', async () => {
+  let focused = 0;
+  const f = fixture({ host: {
+    commitDrafts: () => { f.calls.commitDrafts++; return { ok: false, focus: { focus: () => { focused++; return true; } } }; },
+  } });
+  const blob = emptyProjectFile();
+  let sizeReads = 0;
+  let sliceReads = 0;
+  const file = {
+    name: 'incoming.pfproject',
+    get size() { sizeReads++; return blob.size; },
+    slice(start, end) { sliceReads++; return blob.slice(start, end); },
+  };
+  assert.equal(await f.controller.open(file), false);
+  assert.equal(f.calls.commitDrafts, 1);
+  assert.equal(sizeReads, 0, 'invalid draft preflight precedes even the archive size check');
+  assert.equal(sliceReads, 0, 'invalid draft preflight precedes bounded Blob reads');
+  assert.equal(f.calls.fileRead, 0, 'no installed material/declaration read precedes preflight');
+  assert.equal(f.calls.prepare, 0);
+  assert.equal(f.calls.install, 0);
+  assert.equal(focused, 1);
+  assert.equal(f.calls.returnFocus, 0, 'invalid Open does not invoke the raw return-focus fallback');
+  assert.ok(f.calls.status.some((row) => row.text === 'projectDraftInvalid'));
+});
+
+test('Save refuses a capture whose revision changed after accepted draft commit', async () => {
+  const f = fixture({ host: {
+    commitDrafts: () => { f.calls.commitDrafts++; f.live.revision++; return { ok: true }; },
+    capture: () => {
+      f.calls.capture++;
+      return { instance: f.live.instance, revision: f.live.revision - 1 };
+    },
+  } });
+  assert.equal(await f.controller.save(), false);
+  assert.equal(f.calls.capture, 1);
+  assert.equal(f.calls.download, 0);
+  assert.ok(f.calls.status.some((row) => row.text === 'projectChanged'));
+});
+
+test('Save presents a source or custody refusal with its exact owner and never downloads partial output', async () => {
+  {
+    const f = fixture({ host: {
+      capture: () => {
+        f.calls.capture++;
+        throw new ProjectError('unsupported', { issues: [{
+          code: 'attachment-missing', tileId: 'tile-a', editGroupId: 'group-a', copyId: 'copy-a',
+          slot: 'images', path: 'images/sha256:abc', reason: 'missing',
+        }] });
+      },
+    } });
+    assert.equal(await f.controller.save(), false);
+    assert.equal(f.calls.download, 0);
+    assert.equal(f.calls.dialogs.length, 1);
+    assert.equal(f.calls.dialogs[0].items[0].owner, 'Main 1');
+    assert.deepEqual(f.calls.dialogs[0].items[0].where, {
+      code: 'attachment-missing',
+      tileId: 'tile-a', editGroupId: 'group-a', copyId: 'copy-a',
+      slot: 'images', path: 'images/sha256:abc', reason: 'missing',
+    });
+  }
+
+  // Bounded actual capture -> deckRecordOf -> attachmentRefs -> describe -> checkDocument path.
+  const bytes = Uint8Array.of(0x50, 0x46, 0x2d, 0x31);
+  const attachmentId = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+  const deck = {
+    version: 1,
+    copies: [{ copyId: 'copy-custom-1', section: 'main', tileId: 'tile-custom-1',
+      editGroupId: 'group-custom-1', artLinkId: null, kind: 'custom', rawPasscode: null,
+      canonicalId: null, artworkId: null }],
+    editGroups: { 'group-custom-1': { defaultKey: null } },
+  };
+  for (const scenario of [
+    { originals: new Map(), code: 'attachment-missing', reason: undefined },
+    { originals: new Map([[attachmentId, bytes]]), code: 'attachment', reason: 'unsupported' },
+  ]) {
+    const records = currentSourcedCustomRecords({
+      original: { state: 'digits', digits: '0089631139' },
+      imageBase: { artworkId: null, attachmentId },
+    });
+    records.images.byEdit[0].foreground = { artworkId: null, attachmentId };
+    let decodes = 0;
+    const f = fixture({
+      host: {
+        labelOf: (owner) => owner.tileId || owner.editGroupId || owner.copyId || 'unowned',
+        capture: () => {
+          f.calls.capture++;
+          return {
+            instance: f.live.instance,
+            revision: f.live.revision,
+            deck,
+            generatorOf: () => ({ type: 'Effect', race: 'Warrior', typeline: null, customType: null }),
+            sourceIdOf: () => '89631139',
+            records,
+            originals: scenario.originals,
+          };
+        },
+        env: {
+          validators: validators(),
+          assetRequirements: () => [],
+          decode: async () => { decodes++; throw new Error('unsupported source must fail before decoder'); },
+          readFile: async (path) => { f.calls.fileRead++; f.calls.fileReadPaths.push(path); throw new Error('no declaration installed'); },
+        },
+      },
+    });
+    assert.equal(await f.controller.save(), false);
+    assert.equal(f.calls.capture, 1);
+    assert.equal(f.calls.download, 0);
+    assert.equal(decodes, 0, 'invalid source bytes fail in probeImage before decoder use');
+    assert.deepEqual(f.calls.fileReadPaths, ['assets/runtime-resources.json']);
+    assert.equal(f.calls.dialogs.length, 1);
+    const items = f.calls.dialogs[0].items;
+    const expected = [
+      { owner: 'tile-custom-1', where: {
+        code: scenario.code, ...(scenario.reason ? { reason: scenario.reason } : {}), attachmentId,
+        tileId: 'tile-custom-1', slot: 'images', path: 'data.byTile[0].base.attachmentId',
+      } },
+      { owner: 'group-custom-1', where: {
+        code: scenario.code, ...(scenario.reason ? { reason: scenario.reason } : {}), attachmentId,
+        editGroupId: 'group-custom-1', slot: 'images', path: 'data.byEdit[0].foreground.attachmentId',
+      } },
+    ];
+    assert.deepEqual(items.map((item) => ({ owner: item.owner, where: item.where })), expected,
+      'each missing or invalid original has exactly one primary issue for each distinct owner/path');
+  }
+});
+
+test('Save attributes a whole-project budget refusal to project-budget with limit details intact', async () => {
+  const f = fixture({ host: {
+    capture: () => {
+      f.calls.capture++;
+      throw new ProjectError('limit', {
+        limit: 'fileBytes', actual: 9001, max: 9000, scope: 'project', member: 'manifest.json',
+      });
+    },
+  } });
+  assert.equal(await f.controller.save(), false);
+  assert.equal(f.calls.download, 0);
+  const item = f.calls.dialogs[0].items[0];
+  assert.equal(item.where.role, 'project-budget');
+  assert.equal(item.where.limit, 'fileBytes');
+  assert.equal(item.where.actual, 9001);
+  assert.equal(item.where.max, 9000);
+  assert.equal(item.where.scope, 'project');
+  assert.equal(item.where.member, 'manifest.json');
+});
+
+test('Open refuses a real attachment-closure failure before prepare or install', async () => {
+  const attachmentId = `sha256:${'a'.repeat(64)}`;
+  const records = currentSourcedCustomRecords({
+    original: { state: 'digits', digits: '0089631139' },
+    imageBase: { artworkId: null, attachmentId },
+  });
+  const validators = Object.fromEntries(['composition', 'images', 'text', 'typography']
+    .map((slot) => [slot, () => []]));
+  const parts = validateManifest(buildManifest({ records, attachments: [], requires: [] }));
+  await assert.rejects(checkOpenDocument(parts, {
+    validators,
+    declaration: null,
+    readFile: async () => { throw new Error('no installed read expected'); },
+    assetRequirements: () => [],
+  }), (error) => error instanceof ProjectError && error.code === 'attachment-missing' &&
+    error.details.attachmentId === attachmentId && error.details.owner?.tileId === 'tile-custom-1');
+
+  const file = projectFile(records);
+  const f = fixture({ host: {
+    env: {
+      validators,
+      assetRequirements: () => [],
+      readFile: async () => { throw new Error('unexpected installed read'); },
+    },
+  } });
+  assert.equal(await f.controller.open(file), false);
+  assert.equal(f.calls.prepare, 0);
+  assert.equal(f.calls.install, 0);
+  assert.equal(f.calls.discard, 0);
+  const lastDialog = f.calls.dialogs[f.calls.dialogs.length - 1];
+  assert.equal(lastDialog?.title, 'projectOpenErrorTitle');
+  assert.equal(lastDialog?.items[0]?.owner, 'tile-custom-1', 'Open identifies the incoming tile owner');
+  assert.equal(lastDialog?.items[0]?.where?.tileId, 'tile-custom-1');
+});
+
+test('Open enforces sourcePixels metadata before reading or decoding the bounded original', async () => {
+  const bytes = onePixelPng();
+  const hex = createHash('sha256').update(bytes).digest('hex');
+  const attachmentId = `sha256:${hex}`;
+  const row = { id: attachmentId, mime: 'image/png', byteLength: bytes.byteLength,
+    widthPx: 40001, heightPx: 1000 };
+  const records = currentSourcedCustomRecords({
+    original: { state: 'digits', digits: '0089631139' },
+    imageBase: { artworkId: null, attachmentId },
+  });
+  const file = projectFile(records, [row], [{ hex, bytes }]);
+  let decodes = 0;
+  const translated = [];
+  const f = fixture({
+    host: {
+      t: (key, params) => { translated.push({ key, params }); return key; },
+      env: {
+        validators: validators(),
+        assetRequirements: () => [],
+        readFile: async () => { throw new Error('unexpected installed read'); },
+        decode: async () => { decodes++; throw new Error('pixel-limit must precede decode'); },
+      },
+    },
+  });
+  assert.equal(await f.controller.open(file), false);
+  assert.equal(decodes, 0);
+  assert.equal(f.calls.prepare, 0);
+  assert.equal(f.calls.install, 0);
+  const limit = translated.find((item) => item.key === 'projectReason' &&
+    item.params?.detail === 'sourcePixels');
+  assert.equal(limit?.params?.actual, 40001000);
+  assert.equal(limit?.params?.max, 40000000);
+  assert.equal(limit?.params?.scope, 'member');
+  assert.equal(limit?.params?.member, `images/${hex}`);
+});
+
+test('a late strict-only Open draft preserves the old root and discards the prepared candidate', async () => {
+  const file = emptyProjectFile();
+  const f = fixture({
+    host: {
+      env: { validators: {}, assetRequirements: () => [], readFile: async () => { throw new Error('unexpected installed read'); } },
+      pending: (options = {}) => options.includeQuantityDrafts && f.lateDraft ? ['quantity'] : [],
+      prepare: async () => { f.calls.prepare++; return { candidate: true }; },
+      install: () => { f.calls.install++; },
+      discard: () => { f.calls.discard++; },
+    },
+    ui: { dialog: async () => { f.lateDraft = true; return 'replace'; } },
+  });
+  f.lateDraft = false;
+  assert.equal(await f.controller.open(file), false);
+  assert.equal(f.calls.commitDrafts, 1, 'only the initial preflight validates drafts');
+  assert.equal(f.calls.prepare, 1);
+  assert.equal(f.calls.install, 0);
+  assert.equal(f.calls.discard, 1);
+  assert.ok(f.calls.status.some((row) => row.text === 'projectPending'));
+});
+
+test('a draft-intent epoch change during Replace refuses installation even if pending is empty', async () => {
+  const file = emptyProjectFile();
+  const f = fixture({
+    host: {
+      env: { validators: {}, assetRequirements: () => [], readFile: async () => { throw new Error('unexpected installed read'); } },
+      prepare: async () => { f.calls.prepare++; return { candidate: true }; },
+      install: () => { f.calls.install++; },
+      discard: () => { f.calls.discard++; },
+    },
+    ui: { dialog: async () => { f.live.revision++; return 'replace'; } },
+  });
+  assert.equal(await f.controller.open(file), false);
+  assert.equal(f.calls.prepare, 1);
+  assert.equal(f.calls.install, 0);
+  assert.equal(f.calls.discard, 1);
+  assert.ok(f.calls.status.some((row) => row.text === 'projectChanged'));
+});
+
+test('Save first is a child of the original Open base and needs a later explicit Replace', async () => {
+  const incomingRecords = emptyRecords();
+  incomingRecords.settings.destination = 'side';
+  const file = projectFile(incomingRecords);
+  let dialogCount = 0;
+  const sequence = [];
+  const oldRecords = emptyRecords();
+  let captured = null;
+  let installed = null;
+  let prepared = null;
+  let downloadedBlob = null;
+  const f = fixture({
+    host: {
+      env: {
+        validators: {}, assetRequirements: () => [],
+        readFile: async (path) => { f.calls.fileRead++; f.calls.fileReadPaths.push(path); throw new Error('no declaration installed'); },
+      },
+      capture: () => {
+        f.calls.capture++;
+        sequence.push('capture-old-binding');
+        captured = {
+          instance: f.live.instance,
+          revision: f.live.revision,
+          deck: { version: 1, copies: [], editGroups: {} },
+          generatorOf: () => null,
+          sourceIdOf: () => null,
+          records: oldRecords,
+          originals: new Map(),
+        };
+        return captured;
+      },
+      prepare: async () => { f.calls.prepare++; prepared = { candidate: true }; return prepared; },
+      install: (candidate) => {
+        f.calls.install++;
+        installed = candidate;
+        f.live.instance = candidate;
+        f.live.revision++;
+        sequence.push('install-staged-candidate');
+      },
+      discard: () => { f.calls.discard++; },
+      download: (blob) => { f.calls.download++; downloadedBlob = blob; sequence.push('download-old-snapshot'); },
+    },
+    ui: { dialog: async () => {
+      dialogCount++;
+      sequence.push(dialogCount === 1 ? 'first-confirmation' : 'second-confirmation');
+      return dialogCount === 1 ? 'save-first' : 'replace';
+    } },
+  });
+  const originalBinding = f.live.instance;
+  assert.equal(await f.controller.open(file), true);
+  assert.equal(f.calls.commitDrafts, 1, 'the top-level Open preflight runs once; child Save never recommits');
+  assert.equal(f.calls.capture, 1);
+  assert.equal(f.calls.download, 1, 'Save first downloads the old committed root');
+  assert.equal(f.calls.install, 1, 'replacement occurs only after explicit second Replace');
+  assert.equal(f.calls.discard, 0);
+  assert.equal(dialogCount, 2);
+  assert.deepEqual(captured.records, oldRecords, 'Save captures the exact committed old record snapshot');
+  assert.equal(captured.instance, originalBinding, 'Save captures the binding present before Open starts');
+  assert.equal(installed, prepared, 'the distinct staged candidate installs only after explicit Replace');
+  assert.equal(f.live.instance, installed, 'the accepted live binding is the fresh installed candidate');
+  assert.notEqual(f.live.instance, originalBinding, 'successful replacement advances to a different binding');
+  assert.equal(captured.records.settings.destination, 'main');
+  assert.equal(incomingRecords.settings.destination, 'side', 'incoming and old settings are distinguishable');
+  const savedArchive = await openArchive(downloadedBlob);
+  assert.equal(savedArchive.manifest.records.settings.data.destination, 'main',
+    'the downloaded Blob contains the old captured settings');
+  assert.deepEqual(sequence, [
+    'first-confirmation', 'capture-old-binding', 'download-old-snapshot',
+    'second-confirmation', 'install-staged-candidate',
+  ]);
+  assert.deepEqual(f.calls.fileReadPaths, ['assets/runtime-resources.json'],
+    'Save reads only the permitted absent declaration; empty Open performs no installed read');
+});
+
+test('Save-first child strict-pending gate stops before child capture or another dialog', async () => {
+  const file = emptyProjectFile();
+  let dialogCount = 0;
+  let lateDraft = false;
+  const f = fixture({
+    host: {
+      env: {
+        validators: {}, assetRequirements: () => [],
+        readFile: async (path) => { f.calls.fileRead++; f.calls.fileReadPaths.push(path); throw new Error('unexpected installed read'); },
+      },
+      pending: (options = {}) => options.includeQuantityDrafts && lateDraft ? ['quantity'] : [],
+      prepare: async () => { f.calls.prepare++; return { candidate: true }; },
+      install: () => { f.calls.install++; },
+      discard: () => { f.calls.discard++; },
+      download: () => { f.calls.download++; },
+    },
+    ui: { dialog: async () => {
+      dialogCount++;
+      lateDraft = true;
+      return dialogCount === 1 ? 'save-first' : 'cancel';
+    } },
+  });
+  assert.equal(await f.controller.open(file), false);
+  assert.equal(f.calls.commitDrafts, 1, 'the Save-first child must not commit the late draft');
+  assert.equal(f.calls.capture, 0);
+  assert.equal(f.calls.download, 0);
+  assert.equal(f.calls.install, 0);
+  assert.equal(f.calls.prepare, 1);
+  assert.equal(f.calls.discard, 1);
+  assert.equal(dialogCount, 1, 'the strict child pending gate stops before a second dialog');
+  assert.equal(f.calls.fileRead, 0, 'strict pending stops before Save declaration or installed-resource reads');
+  assert.deepEqual(f.calls.fileReadPaths, [], 'strict-pending callback cannot hide an unexpected read');
+  assert.ok(f.calls.status.some((row) => row.text === 'projectPending'));
+});
+
+test('an unchanged pending-free failed child returns to the parent confirmation', async () => {
+  const file = emptyProjectFile();
+  let dialogCount = 0;
+  const f = fixture({
+    host: {
+      env: { validators: {}, assetRequirements: () => [], readFile: async () => { throw new Error('unexpected installed read'); } },
+      capture: () => { f.calls.capture++; throw new ProjectError('invalid', { reason: 'bounded-child-failure' }); },
+      prepare: async () => { f.calls.prepare++; return { candidate: true }; },
+      install: () => { f.calls.install++; },
+      discard: () => { f.calls.discard++; },
+    },
+    ui: { dialog: async () => {
+      dialogCount++;
+      return dialogCount === 1 ? 'save-first' : dialogCount === 2 ? 'close' : 'cancel';
+    } },
+  });
+  assert.equal(await f.controller.open(file), false);
+  assert.equal(dialogCount, 3, 'failed child is followed by a fresh parent confirmation');
+  assert.equal(f.calls.commitDrafts, 1);
+  assert.equal(f.calls.capture, 1);
+  assert.equal(f.calls.download, 0);
+  assert.equal(f.calls.install, 0);
+  assert.equal(f.calls.discard, 1);
+});
