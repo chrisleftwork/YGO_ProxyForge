@@ -9398,10 +9398,9 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
           if (!offline) checkedLocalBases.set(currentBase, Object.freeze({ cardJson: source.cardJson,
             ...(uploadOnly && row.sourceId !== null ? { printedSource: Object.freeze({ sourceId: row.sourceId,
               sourcePrintedOriginal: row.settingsRow.sourcePrintedOriginal, setNumber: row.settingsRow.setNumber }) } : {}) }));
-          // Each linked tile keeps its own selected original, including a
-          // base hidden by the shared foreground. The group never owns a
-          // substitute base chosen from a sibling.
-          const artBase = source.artGroup && !uploadOnly ? Object.freeze({ ...source.artTile.base, bytes: original }) : null;
+          // Placement keeps the checked image row, including its converted
+          // provenance. The drawing projection carries only the selected picture.
+          const artBase = source.artGroup && !uploadOnly ? Object.freeze({ ...row.imageRow.base, bytes: original }) : null;
           if (artBase) source.artGroup.bases.set(tile.tileId, artBase);
           let photo = photoRecords.get(photos.get(tile.editGroupId)) ?? null;
           if (!source.artGroup && !photo && groupArt.foreground) {
@@ -9568,9 +9567,9 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
           const base = imageRow.base;
           const covered = base === null && frame.rows.projectVersion === CONVERTED_PROJECT_VERSION &&
             hasUploadedForeground(artGroups.get(editGroupId).group);
+          const { bytes, ...retainedBase } = retained ?? {};
           if (covered ? retained !== undefined :
-              !base || !retained || retained.artworkId !== base.artworkId || retained.attachmentId !== base.attachmentId ||
-                !matchesOriginal(base.attachmentId, retained.bytes)) {
+              !base || !sameSourceValue(retainedBase, base) || !matchesOriginal(base.attachmentId, bytes)) {
             throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'original-custody', tileId, editGroupId });
           }
         }
