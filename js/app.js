@@ -8797,9 +8797,9 @@ async function prepareProjectBack(candidate, frame, operation, signal, requireCu
  * installed image is acquired here; the complete composer still needs the
  * retained selected image entries from its verified resource producer.
  */
-function prepareProjectOriginalMaterial(candidate, frame, verified, bundle, back) {
+function prepareProjectOriginalMaterial(candidate, frame, verified, bundle, back, signal) {
   verified.assertCurrent();
-  bundle.art.assertCheckedRecord(frame.rows);
+  const assertArtCurrent = bundle.art.bindCheckedRecord(frame.rows);
   const { plan } = bundle;
   if (plan.data !== verified.artPlan.data || !sameSourceValue(plan, verified.artPlan)) {
     throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'checked-plan-association' });
@@ -8838,26 +8838,50 @@ function prepareProjectOriginalMaterial(candidate, frame, verified, bundle, back
   const art = Object.freeze({ record: plan.data, plan, rows: immutablePdfValue(rows),
     originalIds: Object.freeze([...originals.keys()]), backMode: back.mode, backAttachmentId });
   let closed = false;
-  const assertCurrent = () => {
+  let inRaster = false;
+  const requireOpen = () => {
+    if (signal.aborted) throw new ProjectError('cancelled');
     if (closed) throw new ProjectError('changed');
+  };
+  const assertCheckedMaterial = () => {
+    requireOpen();
     verified.assertCurrent();
-    bundle.art.assertCheckedRecord(frame.rows);
+    assertArtCurrent();
     verified.assertCurrent();
   };
-  assertCurrent();
-  return Object.freeze({ ...verified, art, assertCurrent,
+  assertCheckedMaterial();
+  return Object.freeze({ ...verified, art,
+    assertCurrent() {
+      if (inRaster) requireOpen();
+      else assertCheckedMaterial();
+    },
+    // Inner glyph and layer guards share one complete snapshot check during
+    // a synchronous private raster. Confirm it again before retaining pixels.
+    withCheckedRaster(paint) {
+      assertCheckedMaterial();
+      if (inRaster) throw new ProjectError('changed');
+      inRaster = true;
+      let result;
+      try {
+        result = paint();
+      } finally {
+        inRaster = false;
+      }
+      assertCheckedMaterial();
+      return result;
+    },
     copyBytes(identity) {
-      assertCurrent();
+      assertCheckedMaterial();
       return verified.copyBytes(identity);
     },
     copyOriginal(id) {
-      assertCurrent();
+      assertCheckedMaterial();
       const bytes = originals.get(id);
       if (!bytes) throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'original-custody', attachmentId: id });
       return new Uint8Array(bytes);
     },
     copyCatalogBase(row, front, provenance) {
-      assertCurrent();
+      assertCheckedMaterial();
       const index = frame.rows.tiles.indexOf(row);
       const base = row?.imageRow.base;
       const drawn = plan.tiles[index];
@@ -10090,7 +10114,7 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
       restoredOriginals.set(row.tileId, staged);
     }
     backOwner = await prepareProjectBack(candidate, frame, operation, signal, requireCurrent);
-    let material = prepareProjectOriginalMaterial(candidate, frame, verified, art.bundle, backOwner.state);
+    let material = prepareProjectOriginalMaterial(candidate, frame, verified, art.bundle, backOwner.state, signal);
     materialOwner = material;
     let recovery = null;
     const assetMode = frame.rows.records.quality.assetMode;

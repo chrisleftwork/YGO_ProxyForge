@@ -148,6 +148,7 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
   const captures = new Map(); // tileId -> unfinished capture (may also serve tiles copied from it)
   let serial = 0;
   let released = false;
+  let recordGeneration = 0;
 
   const live = () => {
     if (released) throw new ArtStateError('released');
@@ -164,7 +165,10 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
   };
 
   /** Holds exactly what the document refers to (new ones first, so nothing shared is dropped) */
-  const sync = () => holder.set(referenced());
+  const sync = () => {
+    recordGeneration++;
+    holder.set(referenced());
+  };
 
   /** Detaches a tile from its unfinished capture; abort only after its last interested tile leaves. */
   const stopCapture = (tileId) => {
@@ -182,11 +186,14 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
   // Checked Save and lease capture must observe the complete committed document, not a
   // last-good base while a new capture is still pending. The host binds the source
   // selection, printed fact and other owner records to the same generation.
-  const checkedRecord = (owners) => {
+  const requireSettled = () => {
     live();
     if (captures.size > 0) {
       throw new ArtStateError('pending', { tileId: captures.keys().next().value, reason: 'base-capture' });
     }
+  };
+  const checkedRecord = (owners) => {
+    requireSettled();
     if (!Array.isArray(owners?.tileOrder) || !Array.isArray(owners?.groupOrder)) {
       throw new ArtStateError('invalid', { reason: 'owner-rows' });
     }
@@ -343,6 +350,8 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
     /** Forgets everything that is no longer in the document */
     retain({ tileIds, editGroupIds }) {
       live();
+      // A capture abort can call back after a base has already been removed.
+      recordGeneration++;
       const tiles = new Set(tileIds);
       const groupSet = new Set(editGroupIds);
       for (const id of [...bases.keys()]) if (!tiles.has(id)) bases.delete(id);
@@ -416,6 +425,19 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
     /** Assert this document still matches the same checked logical C07 input. */
     assertCheckedRecord(rows) {
       checkedLeasePlan(rows);
+    },
+
+    /** Recheck just this document's custody after joining the host's exact checked rows.
+     * The caller must still guard the currency of those rows and its own operation. */
+    bindCheckedRecord(rows) {
+      const generation = recordGeneration;
+      checkedLeasePlan(rows);
+      const assertCurrent = () => {
+        requireSettled();
+        if (recordGeneration !== generation) throw new ArtStateError('changed', { reason: 'checked-record' });
+      };
+      assertCurrent();
+      return assertCurrent;
     },
 
     /**

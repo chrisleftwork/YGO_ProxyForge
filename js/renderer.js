@@ -3741,6 +3741,11 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
   return { fits: Object.freeze(fits), headerIcon: headerIcon && Object.freeze(headerIcon), bottomRowX };
 }
 
+// The restore material owns this optional guard for synchronous private rasters.
+function checkedRaster(material, paint) {
+  return material.withCheckedRaster ? material.withCheckedRaster(paint) : paint();
+}
+
 /**
  * Prepare the ordinary text layer of one exact owner-checked front. The owner
  * supplies its genuine retained-material lease (fronts, entries, copyBytes and
@@ -3844,8 +3849,8 @@ export async function prepareCheckedOrdinaryText(front, material) {
     ctx = layer.getContext('2d');
     if (!ctx) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
     assertCurrent();
-    const { fits, headerIcon, bottomRowX } = renderOrdinaryProjection(ctx, front.model, projection,
-      protectedInk, (id) => faces.get(id), assertCurrent, faceError);
+    const { fits, headerIcon, bottomRowX } = checkedRaster(material, () =>
+      renderOrdinaryProjection(ctx, front.model, projection, protectedInk, (id) => faces.get(id), assertCurrent, faceError));
     return Object.freeze({
       front, material, fits, headerIcon, bottomRowX,
       assertCurrent, release,
@@ -4526,14 +4531,14 @@ async function composeOwnedCheckedFront(front, material, {
       // This private stage contains the checked artwork, frame and protected
       // image passes just drawn from this exact material; the title's pattern
       // sampler receives only that actual stage.
-      title.paintTo(stage, (actualFront, actualMaterial, canvas) => {
+      checkedRaster(material, () => title.paintTo(stage, (actualFront, actualMaterial, canvas) => {
         if (actualFront !== front || actualMaterial !== material || canvas !== stage) return false;
         // The title calls this predicate from its own currentness check.
         // Verify the private stage and all other handles here; the title
         // independently checks its own face and material on this call.
         assertOwnedCurrent(title);
         return true;
-      });
+      }));
       assertCurrent();
     }
     ordinary.paintTo(stage);
