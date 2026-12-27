@@ -13,7 +13,7 @@ import { deckFromRecord, LANGS, ownerOrderOf, PROJECT_VERSION, UNRESOLVED_PROJEC
 import { ProjectError, parseStrictJson, checkLimit } from './project/archive.js';
 import { attachmentIdOf, describe, IMAGE_MIMES } from './project/attachments.js';
 import { DECLARATION_PATH, hasImageMaterialCustody, hasStageCustody } from './project/controller.js';
-import { checkedArtPlan, liveArtPlan } from './art_placement.js';
+import { checkedUploadWithoutBase, checkedArtPlan, liveArtPlan } from './art_placement.js';
 import { getReferenceState, CATALOG_SOURCE, DATASET_ID } from './reference.js';
 import { checkedFrontProjection, generatedSourcePrintedOriginal, planCheckedOrdinaryFront, planCheckedSavedEditor,
   selectedTitleFace, nameRecipeProviderMatches, CompositionError } from './model.js';
@@ -259,8 +259,17 @@ export function joinCheckedRows(records, owners, context = {}) {
  * the resource callback. P13 owns schema and attachment closure. */
 function checkConvertedOwners(rows, context) {
   let marked = 0;
+  let covered = 0;
   for (const tile of rows.tiles) {
     const base = tile.imageRow.base;
+    if (checkedUploadWithoutBase(tile, rows.projectVersion)) {
+      covered++;
+      if (['catalog', 'catalogToken'].includes(tile.kind) &&
+          (tile.canonicalId === null || !context.reference || !Array.isArray(context.unverified) ||
+            context.unverified.includes(tile.tileId))) {
+        refuse('images', 'data.byTile', 'upload-source-owner', { tileId: tile.tileId, editGroupId: tile.editGroupId });
+      }
+    }
     if (!isRecord(base) || !Object.hasOwn(base, 'provenance')) continue;
     marked++;
     const owner = { tileId: tile.tileId, editGroupId: tile.editGroupId,
@@ -284,7 +293,7 @@ function checkConvertedOwners(rows, context) {
       refuse('images', 'data.byTile', 'converted-base-owner', owner);
     }
   }
-  if (rows.projectVersion === CONVERTED_PROJECT_VERSION && marked === 0) {
+  if (rows.projectVersion === CONVERTED_PROJECT_VERSION && marked === 0 && covered === 0) {
     refuse('images', 'data.byTile', 'converted-base-required');
   }
 }
@@ -1741,7 +1750,14 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
     } else if (tile.kind === 'catalog' || tile.kind === 'catalogToken') {
       // The App issuer rechecks genuine custody. A mixed cold reopen also
       // needs the exact unmarked per-tile archive bytes, after checked transfer.
-      if (owner.offline) {
+      const group = record.byEdit.find(({ editGroupId }) => editGroupId === tile.editGroupId);
+      const upload = base === null && group?.foreground?.origin === 'upload' && group.foreground.attachmentId;
+      if (upload) {
+        if (tile.canonicalId === null || (!owner.offline?.uploadOnly && owner.live?.original !== null) ||
+            !rows.some(({ id }) => id === upload) || !originals.has(upload)) {
+          liveCheckedFail('live-upload-owner', { tileId: tile.tileId });
+        }
+      } else if (owner.offline) {
         const receipt = owner.offline;
         const attached = rows.find(({ id }) => id === base?.attachmentId);
         if (!receipt.originalRow || receipt.convertedRow || receipt.ready !== ready ||

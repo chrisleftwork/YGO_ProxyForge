@@ -20,6 +20,7 @@ import {
 import { baseTextOf } from './history_controls.js';
 import { isPreparedOwnerInputBound } from './project_host_inputs.js';
 import { attachmentIdOf, probeImage } from './project/attachments.js';
+import { checkedUploadWithoutBase } from './art_placement.js';
 import { ProjectError } from './project/archive.js';
 
 const LANGUAGES = ['en', 'it', 'fr', 'de', 'pt'];
@@ -572,19 +573,22 @@ export async function openOfflineCatalogModelSource({
     const copies = row.copies.map(({ copyId }) => copyId);
     const artTiles = material.art.plan.tiles.filter((tile) => tile.tileId === tileId);
     const artTile = artTiles[0];
+    const uploadOnly = checkedUploadWithoutBase(row, projectVersion);
     const artCopies = material.art.plan.copies.filter((copy) => copy.tileId === tileId);
     if (!frozenRecord(front) || front.tileId !== tileId || front.editGroupId !== row.editGroupId ||
         !frozenArray(front.copyIds) || !sameArray(front.copyIds, copies) ||
         artTiles.length !== 1 || !frozenRecord(artTile) || artTile.editGroupId !== row.editGroupId ||
         artCopies.some((copy) => copy.editGroupId !== row.editGroupId) ||
         !sameArray(artCopies.map(({ copyId }) => copyId), copies) ||
-        !frozenRecord(artTile.base) || artTile.base.artworkId !== row.artworkId ||
-        row.imageRow.base?.artworkId !== row.artworkId ||
-        !originalId(artTile.base.attachmentId) || row.imageRow.base.attachmentId !== artTile.base.attachmentId) {
+        (uploadOnly ? archived || artTile.base !== null ||
+          artTile.foreground?.attachmentId !== row.group.imageRow.foreground.attachmentId :
+          !frozenRecord(artTile.base) || artTile.base.artworkId !== row.artworkId ||
+          row.imageRow.base?.artworkId !== row.artworkId ||
+          !originalId(artTile.base.attachmentId) || row.imageRow.base.attachmentId !== artTile.base.attachmentId)) {
       refuse('restore-catalog-original-owner', row, 'images');
     }
-    const marked = row.imageRow.base.provenance === 'catalog-converted-jpeg';
-    const id = artTile.base.attachmentId;
+    const marked = row.imageRow.base?.provenance === 'catalog-converted-jpeg';
+    const id = uploadOnly ? artTile.foreground.attachmentId : artTile.base.attachmentId;
     const originalRows = material.art.rows.filter((entry) => entry.id === id);
     const metadata = originalRows[0];
     if (originalRows.length !== 1 || !frozenRecord(metadata) ||
@@ -618,7 +622,7 @@ export async function openOfflineCatalogModelSource({
     };
     const copySelected = async () => {
       assertTileCurrent();
-      const retained = projectVersion === 4
+      const retained = projectVersion === 4 && !uploadOnly
         ? material.copyCatalogBase(row, front, marked ? row.imageRow.base.provenance : null)
         : material.copyOriginal(id);
       if (!(retained instanceof Uint8Array) || retained.byteLength !== metadata.byteLength) {
@@ -656,7 +660,7 @@ export async function openOfflineCatalogModelSource({
       currentBase, baseModel, composition,
       printedSource: Object.freeze({ sourceId: null, sourcePrintedOriginal: null, setNumber: row.settingsRow.setNumber }),
       ordinaryOriginal, assertCurrent: assertTileCurrent,
-      ...(marked ? { convertedRow: metadata, copyConverted: copySelected }
+      ...(uploadOnly ? { uploadOnly: true } : marked ? { convertedRow: metadata, copyConverted: copySelected }
         : { originalRow: metadata, copyOriginal: copySelected }),
     });
   }

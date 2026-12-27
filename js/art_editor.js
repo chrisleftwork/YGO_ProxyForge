@@ -47,10 +47,11 @@ import {
   sameGroupImages,
   validImageBase,
   validateImagesRecord,
+  hasUploadedForeground,
   zoomAbout,
 } from './art_placement.js';
 import {
-  ART_ACCEPT, captureBytes, captureFile, captureGenerated, captureLink, catalogArtAddress,
+  ART_ACCEPT, artFailureKey, captureBytes, captureFile, captureGenerated, captureLink, catalogArtAddress,
   captureUnresolvedCatalogOriginal, createArtIntake, createArtStore,
 } from './art_sources.js';
 import { tilesOf, validateDeck } from './deck_state.js';
@@ -452,7 +453,8 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
       const group = self.groupOf(editGroupId);
       const converted = isConvertedCatalogBase(base);
       if (converted !== Boolean(convertedPlacement) ||
-          (converted && (group.foreground !== null || typeof convertedPlacement.isCurrent !== 'function' ||
+          (converted && ((group.foreground !== null && !hasUploadedForeground(group)) ||
+            typeof convertedPlacement.isCurrent !== 'function' ||
             !sameAttachment(store.row(base.attachmentId), convertedPlacement.attachment)))) {
         throw new ArtStateError('invalid', { tileId, editGroupId, reason: 'converted-editor-owner' });
       }
@@ -769,8 +771,8 @@ export async function prepareLiveDocumentArt(doc, {
   const blanks = new Map();
   const sourceAssertions = [];
   const convertedCatalogRows = [];
-  const requireBlank = (tile) => {
-    if (tile.artworkId !== null || typeof acceptsBlank !== 'function' ||
+  const requireBlank = (tile, covered) => {
+    if ((!covered && tile.artworkId !== null) || typeof acceptsBlank !== 'function' ||
         acceptsBlank(tile, doc, operation, signal) !== true) {
       throw new ArtStateError('invalid', { tileId: tile.tileId, reason: 'blank-source-unverified' });
     }
@@ -808,9 +810,13 @@ export async function prepareLiveDocumentArt(doc, {
         sourceAssertions.push(captured.assertCurrent);
         continue;
       }
-      if (base?.kind === 'blank') {
-        requireBlank(tile);
-        blanks.set(tile.tileId, tile);
+      if (base.kind === 'blank' || base.kind === 'uploaded') {
+        const covered = base.kind === 'uploaded';
+        if (covered && groupOf(tile.editGroupId)?.foreground?.origin !== 'upload') {
+          throw new ArtStateError('invalid', { tileId: tile.tileId, reason: 'upload-source-unverified' });
+        }
+        requireBlank(tile, covered);
+        blanks.set(tile.tileId, { tile, covered });
         art.setBase(tile.tileId, null);
         continue;
       }
@@ -894,7 +900,7 @@ export async function prepareLiveDocumentArt(doc, {
     }
     plan = liveArtPlan(doc, art.record(owners));
     requireCurrent();
-    for (const tile of blanks.values()) requireBlank(tile);
+    for (const { tile, covered } of blanks.values()) requireBlank(tile, covered);
     for (const assertCurrent of sourceAssertions) assertCurrent();
   } catch (error) {
     failAfterCleanup(error, [art, intake]);
@@ -913,7 +919,7 @@ export async function prepareLiveDocumentArt(doc, {
   const requireState = (expected) => {
     if (state !== expected) throw new ArtStateError('changed', { reason: 'publication-ownership' });
     requireCurrent();
-    for (const tile of blanks.values()) requireBlank(tile);
+    for (const { tile, covered } of blanks.values()) requireBlank(tile, covered);
     for (const assertCurrent of sourceAssertions) assertCurrent();
     if (state !== expected) throw new ArtStateError('changed', { reason: 'publication-ownership' });
   };
@@ -1257,7 +1263,6 @@ const PCT = 100;
 const ZOOM_LOG_MIN = Math.log10(ZOOM_MIN * PCT); // 1e-10 %
 const ZOOM_LOG_MAX = Math.log10(ZOOM_MAX * PCT); // 3200 %
 const RANGE_KEYS = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 };
-const camel = (reason) => reason.replace(/-([a-z])/g, (_, c) => c.toUpperCase()).replace(/^./, (c) => c.toUpperCase());
 /** Short, stable digits for text (no exponent below 1e-6 is ever needed for a crop or a percentage) */
 const fmt = (n) => String(Number(Number(n).toPrecision(6)));
 
@@ -1449,9 +1454,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   /** One standalone sentence per reason, with its recovery (never an address or internal error) */
   const failureText = (error) => {
-    if (!error || error.kind === 'cancelled') return '';
-    if (!error.kind || !error.reason) return t('artFailUnknown');
-    return t(`artFail${camel(error.reason)}`, error.details);
+    if (!error) return '';
+    const key = artFailureKey(error);
+    return key ? t(key, error.details) : '';
   };
 
   /** Runs one intake call (a request or a retry) and applies its result if it is still current */
@@ -1501,6 +1506,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   function useCardArt() {
     if (!canEditSources()) return;
     const current = session;
+    if (current.base === null && current.group.foreground !== null) {
+      dom.status.textContent = t('artRequiredRenderSourceUnavailable');
+      return;
+    }
     current.gesture = null;
     current.intake.reset('foreground');
     if (session !== current || !editable()) return;

@@ -56,6 +56,7 @@ import {
 } from './model.js';
 import { createCompositionDraft, mountCompositionControls } from './composition_controls.js';
 import { createArtEditor } from './art_editor.js';
+import { ART_ACCEPT, artFailureKey, captureUploadBlob } from './art_sources.js';
 import { ArtStateError } from './art_placement.js';
 
 // The type line slots after the Type, in print order. A slot without a label key is named by
@@ -999,7 +1000,8 @@ function selectedTitleReady(base = null) {
 function syncSaveButton() {
   dom.nameStyle.inert = saving || Boolean(custom?.prospective?.pending);
   dom.pendulumSize.inert = dom.nameStyle.inert;
-  dom.saveBtn.disabled = dom.nameStyle.inert || Boolean(custom?.prospective && !artOpening?.ready) ||
+  dom.saveBtn.disabled = dom.nameStyle.inert || Boolean(custom?.upload) ||
+    Boolean(custom?.prospective && !artOpening?.ready) ||
     Boolean(artOpening && (!artOpening.ready || artEditor.blocked())) || !selectedTitleReady();
 }
 
@@ -1660,6 +1662,8 @@ function syncArtSwitch() {
 async function stepCustomArt(delta) {
   if (artOpening || !custom || custom.prospective) return;
   const opened = custom;
+  cancelCustomUpload();
+  syncSaveButton();
   const count = editingItem.cardJson.card_images.length;
   const artIndex = (opened.artIndex + delta + count) % count;
   opened.artIndex = artIndex;
@@ -1668,7 +1672,44 @@ async function stepCustomArt(delta) {
   // Too late once the dialog has closed or stepped on
   if (custom !== opened || opened.artIndex !== artIndex) return;
   opened.bases = bases;
-  setCustomArt(null);
+  refreshEditState();
+}
+
+function cancelCustomUpload() {
+  const upload = custom?.upload;
+  if (!upload) return;
+  custom.upload = null;
+  upload.abort();
+  setArtNotice(dom.saveNotice, null);
+}
+
+async function uploadCustomArt(file) {
+  if (!file || artOpening || !custom || custom.prospective || saving) return;
+  cancelCustomUpload();
+  const opened = custom;
+  const opening = openings;
+  const artIndex = opened.artIndex;
+  const upload = new AbortController();
+  opened.upload = upload;
+  const current = () => custom === opened && stillOpen(opening) && opened.upload === upload &&
+    opened.artIndex === artIndex && !upload.signal.aborted && !artOpening && !saving;
+  setArtNotice(dom.saveNotice, 'artStatusLoading');
+  syncSaveButton();
+  let blob;
+  try {
+    blob = await captureUploadBlob(file, { signal: upload.signal });
+    if (!current()) return;
+  } catch (error) {
+    if (current()) setArtNotice(dom.saveNotice, artFailureKey(error), error?.details);
+    return;
+  } finally {
+    if (custom === opened && opened.upload === upload) {
+      opened.upload = null;
+      syncSaveButton();
+    }
+  }
+  setArtNotice(dom.saveNotice, null);
+  setCustomArt(URL.createObjectURL(blob));
 }
 
 /**
@@ -1983,11 +2024,12 @@ function seedComposition(sourceModel, typeBase, sourceOverrides = {}) {
   return seed;
 }
 
-function setArtNotice(element, key) {
+function setArtNotice(element, key, params) {
   element.hidden = !key;
   if (key) {
-    element.dataset.i18n = key;
-    element.textContent = t(host.getLang(), key);
+    if (params && Object.keys(params).length) delete element.dataset.i18n;
+    else element.dataset.i18n = key;
+    element.textContent = t(host.getLang(), key, params);
   } else {
     delete element.dataset.i18n;
     element.textContent = '';
@@ -2378,6 +2420,7 @@ function showScope(item, lang) {
  * once, and nothing in the deck's edits changes. A photo picked here and not saved is dropped.
  */
 function closeDialog(reason = 'dismiss') {
+  cancelCustomUpload();
   openRequests++;
   const tx = transaction;
   const item = editingItem;
@@ -2658,7 +2701,7 @@ async function saveEdits() {
   const opening = openings;
   const request = openRequests;
   const sameOpening = () => editingItem === item && openings === opening && openRequests === request;
-  if (!item || saving || !composition ||
+  if (!item || saving || !composition || custom?.upload ||
       (custom?.prospective && (custom.prospective.pending || !artOpening?.ready))) return;
   if (!stillOpen(openings)) {
     closeDialog('dismiss');
@@ -2817,6 +2860,7 @@ export function initCardEditDialog(options) {
   dom.legendaryStats = $('card-edit-legendary-stats');
   dom.artUploadBtn = $('card-edit-art-upload');
   dom.artInput = $('card-edit-art-input');
+  dom.artInput.accept = ART_ACCEPT;
   dom.artResetBtn = $('card-edit-art-reset');
   dom.artSwitch = $('card-edit-art-switch');
   dom.artPrevBtn = $('card-edit-art-prev');
@@ -2877,15 +2921,21 @@ export function initCardEditDialog(options) {
   dom.artUploadBtn.addEventListener('click', () => dom.artInput.click());
   dom.artInput.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
-    if (!file || artOpening || !custom || custom.prospective) {
-      e.target.value = '';
+    // Picking the same file again after a reset still fires 'change'.
+    e.target.value = '';
+    void uploadCustomArt(file);
+  });
+  dom.artResetBtn.addEventListener('click', () => {
+    if (!custom || artOpening || custom.prospective || saving) return;
+    cancelCustomUpload();
+    syncSaveButton();
+    if (host.canRestoreLegacyArt?.(editingItem, custom.artIndex) === false) {
+      setArtNotice(dom.saveNotice, 'artRequiredRenderSourceUnavailable');
       return;
     }
-    setCustomArt(URL.createObjectURL(file));
-    // Clear the input so picking the same file again after a reset still fires 'change'
-    e.target.value = '';
+    setArtNotice(dom.saveNotice, null);
+    setCustomArt(null);
   });
-  dom.artResetBtn.addEventListener('click', () => setCustomArt(null));
   $('card-edit-art-prev').addEventListener('click', () => stepCustomArt(-1));
   $('card-edit-art-next').addEventListener('click', () => stepCustomArt(1));
 

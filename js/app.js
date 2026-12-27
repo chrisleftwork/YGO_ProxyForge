@@ -112,8 +112,11 @@ import {
 } from './card_edit.js';
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { prepareLiveDocumentArt, prepareCheckedDocumentArt, prepareProspectiveArtSource, transferredRestoredOriginal } from './art_editor.js';
-import { ArtSourceError, ATTEMPT_TIMEOUT_MS, captureGenerated } from './art_sources.js';
+import {
+  ART_ACCEPT, ArtSourceError, ATTEMPT_TIMEOUT_MS, artFailureKey, captureGenerated, captureUploadBlob,
+} from './art_sources.js';
 import { cloneGroupImages, defaultGroupImages, sameGroupImages, validateImagesRecord, checkedArtPlan, drawingImageBase,
+  checkedUploadWithoutBase, hasUploadedForeground,
   CONVERTED_CATALOG_PROVENANCE, ArtStateError } from './art_placement.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, createBrowserPdfAdapter, jobRequirements, checkedJobRequirements,
@@ -1652,7 +1655,8 @@ function beginSelectedArtworkRead(item, currentBase, model, paintCurrent, artGro
   const committedBaseIsCurrent = () => !artGroup ||
     (committedArtGroups.get(owner.editGroupId) === artGroup && artGroup.bases.get(owner.tileId) === committedBase);
   if (artGroup) {
-    if (!committedBaseIsCurrent() || artGroup.group.foreground !== null || !committedBase ||
+    if (!committedBaseIsCurrent() || !committedBase ||
+        (artGroup.group.foreground !== null && !hasUploadedForeground(artGroup.group)) ||
         committedBase.artworkId !== source.artworkId || committedBase.attachmentId !== source.attachment.id) return null;
     const marked = Object.hasOwn(committedBase, 'provenance');
     const matchesOrigin = marked
@@ -1779,10 +1783,51 @@ function retainedCatalogDraw(item, state, owner, canvas, model, paintCurrent) {
   return retained;
 }
 
-// Preserve the selected underlying source separately from the legacy foreground
-// replacement. A missing catalog original is not an intentional blank.
+// The visible upload never acquires its underlying art. Carry only a
+// previously authenticated base for this unchanged C02 selection.
+function retainBaseUnderUpload(item, binding, currentBase, model, draw, paintCurrent) {
+  if (!binding.customArtUrl || draw?.branch !== 'local' || draw.model !== model ||
+      draw.artworkModel !== currentBase || draw.canvas !== item.canvas ||
+      draw.requestAddress !== binding.customArtUrl || draw.isCurrent() !== true) return null;
+  const state = selectedArtworkState(item);
+  const owner = state?.owner;
+  const selection = catalogArtworkSelectionOf(currentBase);
+  if (!owner || !selectedOwnerIsCurrent(item, state, owner) || !selection ||
+      selection.cardId !== owner.source.serviceId || selection.selectedId !== owner.source.artworkId ||
+      selection.artIndex !== binding.artIndex || selection.address !== owner.source.address ||
+      selection.artworkUrl !== owner.source.artworkUrl) return null;
+  const retained = retainedCatalogDraw(item, state, owner, item.canvas, model,
+    () => paintCurrent() && draw.isCurrent() === true);
+  if (!retained) return null;
+  if (owner.source.pictureOrigin === CONVERTED_CATALOG_PROVENANCE) {
+    return { origin: CONVERTED_CATALOG_PROVENANCE, receipt: { converted: retained } };
+  }
+  const original = Object.freeze({ ...retained.attachment,
+    selectedAddress: owner.source.address, responseAddress: owner.source.responseAddress,
+    canvas: item.canvas, copyBytes: retained.copyBytes, isCurrent: retained.isCurrent, release: retained.release });
+  return { origin: DIRECT_CATALOG_ORIGINAL, receipt: { original } };
+}
+
+function committedUploadWithoutBase(binding) {
+  const group = binding.artGroup;
+  return Boolean(group && !group.bases.has(binding.tileId) && hasUploadedForeground(group.group) &&
+    group.values.foreground?.bytes instanceof Uint8Array && group.values.foreground.bytes.byteLength > 0);
+}
+
+// Preserve the selected underlying source separately from the foreground.
 function generatedArtworkSource(item, binding, currentBase, model, draw, paintCurrent, converted, retainedPicture) {
   const card = binding.card;
+  const restoredSource = binding.restoredSource;
+  if (restoredSource?.uploadOnly) {
+    if (restoredSource.cardJson !== card || restoredSource.base !== currentBase) return undefined;
+    return Object.freeze({ kind: 'uploaded', artworkId: binding.artworkId, dataUrl: currentBase.artworkUrl,
+      photo: retainPhotoOriginal(binding.customArtUrl), artGroup: binding.artGroup });
+  }
+  if (committedUploadWithoutBase(binding)) {
+    const selection = catalogArtworkSelectionOf(currentBase);
+    return Object.freeze({ kind: 'uploaded', artworkId: binding.artworkId,
+      selectedId: selection?.selectedId, address: selection?.address, artGroup: binding.artGroup });
+  }
   if (binding.restoredSource?.offlineCatalog) {
     const installed = currentOfflineSource(binding.restoredSource, card, binding.artIndex);
     if (installed?.convertedRow) {
@@ -1901,6 +1946,7 @@ function acceptedPrintedSource(binding, currentBase) {
   const sourceId = rawSource == null ? null : validSource ? String(rawSource) : undefined;
   const receipt = setCodeReceiptOf(currentBase);
   const restored = checkedLocalBases.get(currentBase);
+  if (restored?.cardJson === card && restored.printedSource) return restored.printedSource;
   const knownLocal = isMadeHere(card) && sourceId === null &&
     (receipt === null || restored?.cardJson === card) &&
     currentBase.setCode === '' && currentBase.passcode === '';
@@ -1936,18 +1982,21 @@ function acceptedPrintedSource(binding, currentBase) {
  * draw that supplied the catalog attachment and allocated printed number. */
 function acceptedLiveCatalogSource(binding, currentBase, model, imageSource, printedSource, serviceId) {
   if (!['catalog', 'catalogToken'].includes(binding.origin) || binding.restoredSource?.offlineCatalog ||
-      binding.customArtUrl || printedSource.sourceId !== null || printedSource.sourcePrintedOriginal !== null ||
+      (binding.customArtUrl && (!binding.canonicalId || imageSource?.photo?.url !== binding.customArtUrl)) ||
+      printedSource.sourceId !== null || printedSource.sourcePrintedOriginal !== null ||
       !Number.isSafeInteger(printedSource.setNumber) || printedSource.setNumber <= 0) return null;
   const base = imageSource?.base;
   const selection = catalogArtworkSelectionOf(currentBase);
   const printedReceipt = setCodeReceiptOf(currentBase);
   const original = genuineCatalogOriginalOf(base);
-  if (!original || !selection || !printedReceipt ||
+  const uploaded = base?.kind === 'uploaded' && binding.canonicalId !== null &&
+    Boolean(imageSource.photo || committedUploadWithoutBase(binding));
+  if ((!original && !uploaded) || !selection || !printedReceipt ||
       selection.cardId !== serviceId || selection.cardId !== String(binding.card.id) ||
       printedReceipt.cardId !== selection.cardId ||
       printedReceipt.number !== printedSource.setNumber || selection.selectedId !== binding.artworkId ||
       selection.selectedId !== base.selectedId || selection.artIndex !== binding.artIndex ||
-      selection.address !== base.address || original.selectedAddress !== base.address) return null;
+      selection.address !== base.address || (original && original.selectedAddress !== base.address)) return null;
   try {
     const ordinaryOriginal = generatedSourcePrintedOriginal({ state: 'selected-id', id: selection.selectedId });
     if (ordinaryOriginal.digits !== currentBase.passcode) return null;
@@ -1965,10 +2014,19 @@ function compositionEntryOf(item, binding, base, edits, currentBase, historyRow,
   const expectedFallback = photoUrl ? '' : currentBase.artworkFallbackUrl;
   // Bind the actual accepted model, rather than recovering source selection
   // from a later card, edited passcode, or another tile in its group.
-  const imageSource = model.artworkUrl === expectedUrl && model.artworkFallbackUrl === expectedFallback
-    ? Object.freeze({ base: generatedArtworkSource(item, binding, currentBase, model, draw, paintCurrent,
-      converted, retainedPicture),
-      photo: retainPhotoOriginal(photoUrl) }) : null;
+  let imageSource = null;
+  if (model.artworkUrl === expectedUrl && model.artworkFallbackUrl === expectedFallback) {
+    const photo = retainPhotoOriginal(photoUrl);
+    let imageBase = generatedArtworkSource(item, binding, currentBase, model, draw, paintCurrent, converted, retainedPicture);
+    if (photo && imageBase?.kind === 'catalog' && !imageBaseIsAvailable(item, imageBase) &&
+        (binding.canonicalId !== null || isCustomCard(binding.card)) &&
+        draw?.branch === 'local' && draw.model === model && draw.artworkModel === currentBase &&
+        draw.canvas === item.canvas && draw.requestAddress === photoUrl && draw.isCurrent()) {
+      imageBase = Object.freeze({ kind: 'uploaded', artworkId: imageBase.artworkId,
+        selectedId: imageBase.selectedId, address: imageBase.address, photo });
+    }
+    imageSource = Object.freeze({ base: imageBase, photo });
+  }
   let typographyRow = null;
   try {
     typographyRow = acceptedTypography(binding, model, view);
@@ -2015,12 +2073,14 @@ function publishCompositionRow(item, binding, base, edits, currentBase, historyR
     selectedArtworkState(item, true).fences.set(item.artworkId, 'converted');
     converted = retainConvertedDraw(item, binding, currentBase, model, draw, admission, paintCurrent);
   }
+  const underUpload = retainedPicture ? null : retainBaseUnderUpload(item, binding, currentBase, model, draw, paintCurrent);
+  const picture = retainedPicture ?? underUpload;
   let entry;
   try {
     entry = compositionEntryOf(item, binding, base, edits, currentBase, historyRow, model, view,
-      draw, paintCurrent, converted, retainedPicture);
-    if (retainedPicture) {
-      const { receipt } = retainedPicture;
+      draw, paintCurrent, converted, picture);
+    if (picture) {
+      const { receipt } = picture;
       const imageBase = entry.imageSource?.base;
       const matches = receipt.converted ? acceptedConvertedBaseOf(imageBase) === receipt.converted :
         genuineCatalogOriginalOf(imageBase) === receipt.original;
@@ -2032,6 +2092,10 @@ function publishCompositionRow(item, binding, base, edits, currentBase, historyR
     }
   } finally {
     if (converted && compositionRows.get(item)?.imageSource?.base?.converted !== converted) releaseImageOwner(converted.release);
+    const hidden = underUpload?.receipt;
+    const published = compositionRows.get(item)?.imageSource?.base;
+    if (hidden?.original && published?.original !== hidden.original) releaseImageOwner(hidden.original.release);
+    if (hidden?.converted && published?.converted !== hidden.converted) releaseImageOwner(hidden.converted.release);
   }
   compositionEpoch++;
   scheduleImagePublication();
@@ -2048,6 +2112,7 @@ async function generateCurrentModel(input, view) {
     }
     return source.base;
   }
+  if (restored?.uploadOnly && restored.cardJson === input.cardJson) return restored.base;
   if (restored && restored.cardJson === input.cardJson && restored.lang === view.lang &&
       restored.magic === view.useMagicWording && restored.showNormal === view.showNormal) {
     return restored.base;
@@ -2690,15 +2755,16 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
       const canvas = item.canvas;
       const paintCurrent = () => current() && item.canvas === canvas && sourcesAreCurrent();
       const fence = selectedArtworkFence(item);
+      const covered = committedUploadWithoutBase(binding);
       const localPhoto = binding.customArtUrl?.startsWith('blob:') &&
         model.artworkUrl === binding.customArtUrl && model.artworkFallbackUrl === '';
       const retainedTargetIsCurrent = () => current() && item.canvas === canvas && canvas.isConnected &&
         state.assetMode === assetMode && sameSourceValue(state.watermark, view.watermark);
       const retainedPaintCurrent = () => retainedTargetIsCurrent() && sourcesAreCurrent();
-      if (fence && !localPhoto) {
+      if (fence && !localPhoto && !covered) {
         retainedRead = beginSelectedArtworkRead(item, currentBase, model, retainedPaintCurrent, binding.artGroup);
       }
-      if (!retainedRead) {
+      if (!retainedRead && !covered) {
         admission = admitSelectedArtwork(item, artworkAction, currentBase, model, paintCurrent);
         if (admission && !admission.viewOnly && !fence) {
           selectedArtworkState(item, true).fences.set(item.artworkId, 'attempted');
@@ -2723,7 +2789,7 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
       };
       const currentViewPaint = () => current() && item.canvas === canvas && !restartIfRetired();
       const drawViewPaint = async (paint) => {
-        if (paint.paintSyntaxView) {
+        if (!covered && paint.paintSyntaxView) {
           try {
             const draw = await paint.paintSyntaxView(canvas, resolveAppEdition(input.edits, view), currentViewPaint);
             return draw && { draw, styled: true };
@@ -2740,7 +2806,8 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         const sources = paint.results ?? [];
         const styledProxy = styled && draw?.branch === 'proxy';
         const viewOnly = !draw || missingArtwork !== null || styledProxy;
-        const degraded = viewOnly || sources.some((source) => source.failures.length > 0);
+        const coveredPreliminary = covered && !draw && missingArtwork === null;
+        const degraded = (viewOnly && !coveredPreliminary) || sources.some((source) => source.failures.length > 0);
         item.painted = styledProxy ? `${key}#view-only` : degraded ? `${key}#degraded` : key;
         item.paintedMode = assetMode;
         const fit = viewOnly ? publishModel() : publishModel(draw, paintCurrent, admission);
@@ -2749,8 +2816,8 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         syncArtLabel(item, model.artIndex ?? item.artIndex);
         return fit;
       };
-      const paintWithoutSelectedArtwork = async () => {
-        if (!priorMissing) {
+      const paintWithoutSelectedArtwork = async (missing = priorMissing) => {
+        if (!covered && !missing) {
           await showUnavailable([]);
           return;
         }
@@ -2770,9 +2837,14 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
         if (!paint || !currentViewPaint()) return;
         const result = await drawViewPaint(paint);
         if (!result || !currentViewPaint() || !result.draw.isCurrent()) return;
-        await publishViewPaint(paint, null, priorMissing, result.styled);
+        await publishViewPaint(paint, null, missing, result.styled);
         if (current()) refreshPrintPreview();
       };
+      if (covered) {
+        // This preliminary canvas remains hidden until the checked foreground is painted.
+        await paintWithoutSelectedArtwork(null);
+        return;
+      }
       if ((fence || priorMissing) && !admission && !retainedRead && !localPhoto) {
         if (priorMissing || (fence === 'attempted' && !binding.customArtUrl && !binding.artGroup && !binding.restoredSource)) {
           await paintWithoutSelectedArtwork();
@@ -3485,17 +3557,22 @@ function tokenStatsForExport(owner) {
  * isTileUnchanged), only the images the PDF prints.
  */
 function takeExportSnapshot() {
+  if (photoUploadIsPending()) throw new ProjectError('pending', { operation: t(state.lang, 'cardArtworkLabel') });
   const doc = deckDoc;
   const revision = projectLiveRevision();
   const tiles = checkedLiveProjectTiles(doc);
   const convertedTiles = tiles.filter(expectsConvertedSaveBase);
+  const coveredUploads = tiles.some((tile) => {
+    const entry = compositionRows.get(tilesById.get(tile.tileId));
+    return entry?.imageSource?.base?.kind === 'uploaded';
+  });
   const retainedArt = tiles.some((tile) => committedArtGroups.has(tile.editGroupId));
   const markedCohort = markedLiveFrontCohort;
   if (retainedArt && ((convertedTiles.length && (!markedCohort || !markedLiveFrontCohortIsCurrent(markedCohort))) ||
       missingCheckedReceipt(tiles, doc, projectSourceRevision()))) {
     throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'front-material' });
   }
-  const checkedArt = convertedTiles.length > 0 || tiles.some((tile) => {
+  const checkedArt = convertedTiles.length > 0 || coveredUploads || tiles.some((tile) => {
     const art = committedArtGroups.get(tile.editGroupId);
     return art && !sameGroupImages(art.group, defaultGroupImages());
   });
@@ -3534,7 +3611,7 @@ function takeExportSnapshot() {
           attachmentId: base.converted.attachment.id } : {}) });
     }
   } catch (error) {
-    if (convertedTiles.length) throw error;
+    if (convertedTiles.length || coveredUploads) throw error;
     artCapture = null;
     artFailure = error;
   }
@@ -4075,6 +4152,11 @@ async function openCardCreator() {
 
 // Photos let go of while the edit dialog was open (see releasePhoto)
 const photosToRelease = new Set();
+const photoUploads = new Map();
+
+function photoUploadIsPending() {
+  return [...photoUploads.values()].some(({ doc, controller }) => doc === deckDoc && !controller.signal.aborted);
+}
 
 /**
  * Lets go of a group's photo when it is replaced, reset or no longer retained. All of the group's
@@ -4126,6 +4208,52 @@ function readPhoto(item) {
   const original = photoOriginals.get(item.customArtUrl)?.blob;
   if (original) return Promise.resolve(original);
   return fetch(item.customArtUrl).then((res) => res.blob());
+}
+
+function groupCanRestorePhotoBase(editGroupId) {
+  return state.deck.filter((item) => item.editKey === editGroupId).every((item) => {
+    const entry = compositionRows.get(item);
+    const base = entry?.imageSource?.base;
+    return Boolean(base && base.kind !== 'uploaded' && compositionBindingIsCurrent(item, entry.binding) &&
+      imageBaseIsAvailable(item, base));
+  });
+}
+
+async function uploadGroupPhoto(item, file) {
+  if (!commitPendingQuantities() || tilesById.get(item.tileId) !== item ||
+      committedArtGroups.has(item.editKey)) return;
+  const doc = deckDoc;
+  const key = item.editKey;
+  const previous = item.customArtUrl;
+  const controller = new AbortController();
+  const attempt = { doc, controller };
+  photoUploads.get(key)?.controller.abort();
+  photoUploads.set(key, attempt);
+  const current = () => photoUploads.get(key) === attempt && !controller.signal.aborted && doc === deckDoc &&
+    tilesById.get(item.tileId) === item && item.editKey === key && item.customArtUrl === previous &&
+    !committedArtGroups.has(key) && !dom.cardEditModal.open && !pendingSplit;
+  let blob;
+  try {
+    blob = await captureUploadBlob(file, { signal: controller.signal });
+    if (!current()) return;
+  } catch (error) {
+    const noticeKey = artFailureKey(error);
+    if (noticeKey && current()) setStatus(t(state.lang, noticeKey, error?.details), 'warn');
+    return;
+  } finally {
+    if (photoUploads.get(key) === attempt) photoUploads.delete(key);
+  }
+
+  const url = URL.createObjectURL(blob);
+  photoOriginals.set(url, { url, blob, pending: false });
+  photoSourceEpoch++;
+  const replaced = setGroupPhoto(key, url);
+  touchDeck();
+  try {
+    await rerenderItemsWithId(key);
+  } finally {
+    releasePhoto(replaced);
+  }
 }
 
 // The existing photo controls and creator use local object URLs for user
@@ -4241,10 +4369,12 @@ async function commitCustomCopy(item, after, request, submission) {
     const assertTypography = await prepareEditedTypography(key, base, acceptedEdits, view, assetMode);
     if (!current()) return stale;
     if (customArtUrl) {
-      photo = await readPhoto({ customArtUrl });
+      const chosen = await readPhoto({ customArtUrl });
       if (!current()) return stale;
-      if (!(photo instanceof Blob) || !photo.size || photoOriginals.has(customArtUrl) ||
+      if (!(chosen instanceof Blob) || !chosen.size || photoOriginals.has(customArtUrl) ||
           [...state.photosByGroup.values()].includes(customArtUrl)) return refused;
+      photo = await captureUploadBlob(chosen);
+      if (!current()) return stale;
     }
     assertTypography?.();
     if (!current()) return stale;
@@ -4415,7 +4545,12 @@ async function duplicateCard(item) {
   }, added);
   if (!done) return;
   announce(t(state.lang, 'duplicatedStatus', { name: item.model.name, section: sectionName(item.section) }));
-  await renderDeckItem(copy);
+  const ready = getReferenceState();
+  if (!offline && ready?.state === 'ready' && ready.view === reference) {
+    await renderSelectedCatalogArtwork([copy], [copy], ready);
+  } else {
+    await renderDeckItem(copy);
+  }
   copy.cardEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -4618,7 +4753,7 @@ function createCardElement(item, prepared = null) {
 
   const uploadInput = document.createElement('input');
   uploadInput.type = 'file';
-  uploadInput.accept = 'image/*';
+  uploadInput.accept = ART_ACCEPT;
   uploadInput.hidden = true;
   uploadBtn.addEventListener('click', () => {
     if (committedArtGroups.has(item.editKey)) {
@@ -4630,15 +4765,7 @@ function createCardElement(item, prepared = null) {
     if (!file) return;
     // Clear the input so picking the same file again after a reset still fires 'change'
     e.target.value = '';
-    if (!commitPendingQuantities() || !state.deck.includes(item)) return;
-    if (committedArtGroups.has(item.editKey)) return;
-    const replaced = setGroupPhoto(item.editKey, URL.createObjectURL(file));
-    touchDeck();
-    try {
-      await rerenderItemsWithId(item.editKey);
-    } finally {
-      releasePhoto(replaced);
-    }
+    await uploadGroupPhoto(item, file);
   });
 
   const resetArtBtn = document.createElement('button');
@@ -4650,6 +4777,11 @@ function createCardElement(item, prepared = null) {
   resetArtBtn.addEventListener('click', async () => {
     if (!commitPendingQuantities() || !state.deck.includes(item) || !item.customArtUrl ||
         committedArtGroups.has(item.editKey)) return;
+    photoUploads.get(item.editKey)?.controller.abort();
+    if (!groupCanRestorePhotoBase(item.editKey)) {
+      setStatus(t(state.lang, 'artRequiredRenderSourceUnavailable'), 'warn');
+      return;
+    }
     const photo = setGroupPhoto(item.editKey, null);
     touchDeck();
     try {
@@ -6031,6 +6163,13 @@ function isConvertedImageSource(base) {
 }
 
 function imageBaseIsAvailable(item, base) {
+  if (base.kind === 'uploaded') {
+    const photo = base.photo;
+    if (photo) return photoOriginals.get(item.customArtUrl) === photo && photo.url === item.customArtUrl && Boolean(photo.blob);
+    const art = committedArtGroups.get(item.editKey);
+    return Boolean(art && base.artGroup === art && hasUploadedForeground(art.group) &&
+      art.values.foreground?.bytes instanceof Uint8Array && art.values.foreground.bytes.byteLength > 0);
+  }
   if (isConvertedImageSource(base)) return acceptedConvertedBaseOf(base) !== null;
   if (base.kind !== 'catalog') return true;
   const original = genuineCatalogOriginalOf(base);
@@ -6607,7 +6746,11 @@ async function prepareImageFrame(frame, operation, signal, current) {
         return { ...source, bytes };
       },
       groupOf: (editGroupId) => groups.get(editGroupId),
-      acceptsBlank: () => false, // current local cards have generated originals
+      acceptsBlank: (tile) => {
+        const base = frameTiles.get(tile.tileId)?.base;
+        const item = tilesById.get(tile.tileId);
+        return Boolean(item && base?.kind === 'uploaded' && imageBaseIsAvailable(item, base));
+      },
     });
     if (!current(frame.doc, operation, signal)) {
       const stale = prepared;
@@ -7043,11 +7186,14 @@ function checkedLiveCatalogSource(tile, item, entry, reference) {
   if (!source || !reference || !['catalog', 'catalogToken'].includes(tile.kind) || item.restoredSource?.offlineCatalog ||
       !compositionBindingIsCurrent(item, entry.binding) || kindOf(item.cardJson) !== tile.kind ||
       entry.printedSource !== source.printedSource || source.model !== item.model ||
-      genuineCatalogOriginalOf(base) !== source.original || source.original.canvas !== item.canvas ||
+      (base?.kind === 'uploaded' ? source.original !== null || !imageBaseIsAvailable(item, base) :
+        genuineCatalogOriginalOf(base) !== source.original || source.original?.canvas !== item.canvas) ||
       source.selection.selectedId !== tile.artworkId ||
       source.selection.artIndex !== item.artIndex || base.artworkId !== tile.artworkId ||
-      source.selection.artworkUrl !== item.model.artworkUrl || source.selection.address !== item.model.artworkFallbackUrl ||
-      entry.binding.card !== item.cardJson || item.customArtUrl) return null;
+      item.model.artworkUrl !== (item.customArtUrl || source.selection.artworkUrl) ||
+      item.model.artworkFallbackUrl !== (item.customArtUrl ? '' : source.selection.address) ||
+      (item.customArtUrl && entry.imageSource.photo?.url !== item.customArtUrl) ||
+      entry.binding.card !== item.cardJson) return null;
   const image = item.cardJson.card_images?.[item.artIndex];
   if (!image || String(image.id) !== source.selection.selectedId ||
       (image.image_url_cropped || image.image_url) !== source.selection.address ||
@@ -7096,16 +7242,23 @@ function liveCheckedSourceOwner(tile, referenceContext, watermark, assetMode) {
   const offline = currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex);
   const live = checkedLiveCatalogSource(tile, item, entry, referenceContext?.reference);
   const unresolved = checkedLiveUnresolvedCatalogSource(tile, item, entry, referenceContext?.reference);
-  const converted = entry?.imageSource?.base?.converted;
+  const base = entry?.imageSource?.base;
+  const converted = base?.converted;
+  const sourceId = entry?.printedSource?.sourceId;
+  const derivedUpload = tile.kind === 'custom' && base?.kind === 'uploaded' &&
+    base.artworkId === tile.artworkId && entry.binding.card === item.cardJson &&
+    item.cardJson.sourceId != null && sourceId === String(item.cardJson.sourceId) && imageBaseIsAvailable(item, base);
   const sourceReady = offline ? ['catalog', 'catalogToken'].includes(tile.kind) &&
     (!offline.stageOriginal || currentUnresolvedArchiveSource(item) === offline) &&
-    (offline.convertedRow
-      ? acceptedConvertedBaseOf(entry?.imageSource?.base)?.attachment === offline.convertedRow
-      : genuineCatalogOriginalOf(entry?.imageSource?.base)?.id === offline.originalRow.id) &&
+    (offline.uploadOnly ? entry?.imageSource?.base?.kind === 'uploaded' && imageBaseIsAvailable(item, entry.imageSource.base) :
+      offline.convertedRow ? acceptedConvertedBaseOf(entry?.imageSource?.base)?.attachment === offline.convertedRow
+        : genuineCatalogOriginalOf(entry?.imageSource?.base)?.id === offline.originalRow.id) &&
     entry.printedSource === offline.printedSource :
     converted?.isCurrent() === true ||
-    ((live !== null || unresolved !== null) && historyExpectations !== null) || (['blankMonsterToken', 'blankNonMonsterToken', 'custom'].includes(tile.kind) &&
-      entry?.imageSource?.base?.kind === 'generated' && entry.printedSource?.setNumber === null);
+    ((live !== null || unresolved !== null) && historyExpectations !== null) ||
+    derivedUpload ||
+    (['blankMonsterToken', 'blankNonMonsterToken', 'custom'].includes(tile.kind) &&
+      base?.kind === 'generated' && entry.printedSource?.setNumber === null);
   const { model, canvas } = item;
   const key = paintKey(model, watermark, assetMode);
   const preliminaryKey = item.painted;
@@ -7116,7 +7269,8 @@ function liveCheckedSourceOwner(tile, referenceContext, watermark, assetMode) {
     canvas.width === CARD_WIDTH && canvas.height === CARD_HEIGHT &&
     (preliminaryKey === key || usableFallback) && item.paintedMode === assetMode);
   return { tile, item, entry, offline, live, unresolved, converted, model, canvas, key, preliminaryKey, targetReady,
-    sourceReady: Boolean(sourceReady && entry?.row && entry.textRow && entry.typographyRow && entry.printedSource?.sourceId === null) };
+    sourceReady: Boolean(sourceReady && entry?.row && entry.textRow && entry.typographyRow &&
+      (sourceId === null || derivedUpload)) };
 }
 
 /** Once the actual ordinary generation and its P07 originals have settled,
@@ -7392,11 +7546,11 @@ async function prepareLiveCheckedFronts(attempt) {
     const revision = projectLiveRevision();
     const artCapture = display?.artCapture ?? captureProjectImagesWithRows(doc, revision);
     const captured = captureProjectRecords(doc, revision, artCapture, null, display?.liveDoc ?? doc);
-    const { version: projectVersion, settingsRevision, records } = captureProjectRecordsForSave({
+    const { settingsRevision, records } = captureProjectRecordsForSave({
       ...captured.records, deck: deckRecordOf(doc, captured),
     }, artCapture.rows, captured);
     requireCurrent();
-    marked = projectVersion === CONVERTED_PROJECT_VERSION;
+    marked = publication.frame.tiles.some(({ base }) => isConvertedImageSource(base));
     if (marked) {
       if (display) throw new ProjectError('changed');
       const index = publication.frame.tiles.findIndex(({ base }) => isConvertedImageSource(base));
@@ -7471,10 +7625,13 @@ async function prepareLiveCheckedFronts(attempt) {
       const { editGroupId } = tile;
       const settingsRow = byTile.get(tile.tileId);
       const catalog = offline ?? live ?? unresolved;
-      if (marked && offline) {
+      if (marked && offline && !offline.uploadOnly) {
         assertMarkedRestoredSource(owner, catalogContext, imageByTile.get(tile.tileId)?.base, originalRows, artCapture.originals);
       }
-      let setNumber = catalog?.printedSource.setNumber ?? null;
+      const coveredDerivative = tile.kind === 'custom' && entry.imageSource?.base?.kind === 'uploaded' &&
+        imageByTile.get(tile.tileId)?.base === null && entry.printedSource.sourceId !== null;
+      const sourceId = coveredDerivative ? entry.printedSource.sourceId : null;
+      let setNumber = (coveredDerivative ? entry.printedSource.setNumber : catalog?.printedSource.setNumber) ?? null;
       let ordinaryOriginal = catalog?.ordinaryOriginal.digits ?? '';
       if (marked && converted) {
         const source = offline?.convertedRow ? offline : selectedArtworkState(item)?.owner?.source;
@@ -7492,9 +7649,11 @@ async function prepareLiveCheckedFronts(attempt) {
         }
         ordinaryOriginal = generatedSourcePrintedOriginal({ state: 'selected-id', id: tile.artworkId }).digits;
       }
-      if (tile.copyIds.some((id) => captured.sourceIdOf(id) !== null) ||
+      const printedOriginal = coveredDerivative ? entry.printedSource.sourcePrintedOriginal : null;
+      if (tile.copyIds.some((id) => captured.sourceIdOf(id) !== sourceId) ||
           !settingsRow || settingsRow.setNumber !== setNumber ||
-          settingsRow.sourcePrintedOriginal !== null || (catalog && entry.printedSource !== catalog.printedSource)) {
+          !sameSourceValue(settingsRow.sourcePrintedOriginal, printedOriginal) ||
+          (catalog && entry.printedSource !== catalog.printedSource)) {
         throw new ProjectError('binding-unavailable', { slot: 'settings', reason: 'source-publication',
           tileId: tile.tileId, editGroupId });
       }
@@ -7504,10 +7663,12 @@ async function prepareLiveCheckedFronts(attempt) {
         // are checked again by the material owner before qualified painting.
         const base = imageByTile.get(tile.tileId)?.base;
         const original = catalog.original;
-        const row = originalRows.get(original.id);
-        if (base?.artworkId !== tile.artworkId || base.attachmentId !== original.id || !row ||
-            !['mime', 'byteLength', 'widthPx', 'heightPx'].every((key) => row[key] === original[key]) ||
-            artCapture.originals.get(original.id)?.byteLength !== original.byteLength) {
+        const row = original && originalRows.get(original.id);
+        const uploaded = live && original === null && base === null &&
+          hasUploadedForeground(records.images.byEdit.find((group) => group.editGroupId === editGroupId));
+        if (!uploaded && (!original || base?.artworkId !== tile.artworkId || base.attachmentId !== original.id ||
+            !row || !['mime', 'byteLength', 'widthPx', 'heightPx'].every((key) => row[key] === original[key]) ||
+            artCapture.originals.get(original.id)?.byteLength !== original.byteLength)) {
           throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'selected-original',
             tileId: tile.tileId, editGroupId, attachmentId: original.id });
         }
@@ -7517,7 +7678,7 @@ async function prepareLiveCheckedFronts(attempt) {
       const projected = checkedFrontProjection({
         compositionRow: byEdit.composition.get(editGroupId), textRow: byEdit.text.get(editGroupId),
         typographyRow: byEdit.typography.get(editGroupId), globalEdition: records.typography.globalEdition,
-        printed: { projectVersion: settingsRevision, kind: tile.kind, sourceId: null, canonicalId: tile.canonicalId,
+        printed: { projectVersion: settingsRevision, kind: tile.kind, sourceId, canonicalId: tile.canonicalId,
           artworkId: tile.artworkId, settingsRow,
           ordinaryOriginal },
         settings: records.settings, groupSettings: byEdit.settings.get(editGroupId), language: records.settings.lang,
@@ -8490,7 +8651,8 @@ function prepareProjectOriginalMaterial(candidate, frame, verified, bundle, back
   if (plan.data !== verified.artPlan.data || !sameSourceValue(plan, verified.artPlan)) {
     throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'checked-plan-association' });
   }
-  const { originals } = bundle.art.captureCheckedProject(frame.rows, { acceptsBlank: () => false });
+  const { originals } = bundle.art.captureCheckedProject(frame.rows, { acceptsBlank: (tileId) =>
+    frame.rows.tiles.some((row) => row.tileId === tileId && checkedUploadWithoutBase(row, frame.rows.projectVersion)) });
   const attachmentRows = new Map(candidate.parts.attachments.map((row) => [row.id, row]));
   const ids = [...new Set(plan.references.map(({ attachmentId }) => attachmentId))];
   const backAttachmentId = frame.rows.records.settings.back.attachmentId;
@@ -8748,8 +8910,9 @@ function prepareProjectShell(frame, oldRoot, controls) {
  * constructor. Catalog and sourced-custom cards also need their authoritative
  * source/gallery; their checked text and composition alone are insufficient.
  */
-function restoredLocalCard(row, front, uid) {
-  if (row.kind === 'catalog' || row.kind === 'catalogToken' || row.sourceId !== null) return null;
+function restoredLocalCard(row, front, uid, uploadOnly = false) {
+  const sourced = row.kind === 'custom' && row.sourceId !== null;
+  if (row.kind === 'catalog' || row.kind === 'catalogToken' || (sourced && !uploadOnly)) return null;
   const { generator } = row.group.deckRow;
   const cardJson = row.kind === 'custom' && Object.hasOwn(CUSTOM_CARD_TYPES, generator.customType)
     ? createCustomCardJson(generator.customType, uid)
@@ -8758,16 +8921,16 @@ function restoredLocalCard(row, front, uid) {
       : null;
   const actual = generatorOf({ cardJson });
   if (!cardJson || kindOf(cardJson) !== row.kind || row.canonicalId !== null || row.artworkId !== null ||
-      row.settingsRow.setNumber !== null || row.settingsRow.sourcePrintedOriginal !== null ||
+      (!sourced && (row.settingsRow.setNumber !== null || row.settingsRow.sourcePrintedOriginal !== null ||
+        front.base.passcode !== '' || front.base.setCode !== '')) ||
       row.group.textRow.current.status !== 'local' || row.group.textRow.current.locale !== null ||
-      front.base.passcode !== '' || front.base.setCode !== '' ||
       creatorTypeOf(front.base) !== (row.kind === 'custom' ? generator.customType :
         row.kind === 'blankMonsterToken' ? 'token' : 'token-no-stats') ||
       Object.keys(actual).some((key) => !sameSourceValue(actual[key], generator[key]))) {
     throw new ProjectError('binding-unavailable', { slot: 'deck', reason: 'restore-local-generator',
       tileId: row.tileId, editGroupId: row.editGroupId, copyIds: front.copyIds });
   }
-  return immutablePdfValue(cardJson);
+  return immutablePdfValue(sourced ? { ...cardJson, sourceId: row.sourceId } : cardJson);
 }
 
 function currentOfflineSource(restored, card, artIndex) {
@@ -8983,7 +9146,8 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
         throw new ProjectError('binding-unavailable', { ...where, reason: 'restore-edit-projection' });
       }
       const catalogSource = catalog?.tiles.get(tile.tileId) ?? null;
-      const cardJson = catalogSource?.cardJson ?? restoredLocalCard(row, front, uid);
+      const uploadOnly = checkedUploadWithoutBase(row, frame.rows.projectVersion);
+      const cardJson = catalogSource?.cardJson ?? restoredLocalCard(row, front, uid, uploadOnly);
       if (!cardJson) throw new ProjectError('binding-unavailable', { ...where,
         reason: row.kind === 'custom' ? 'restore-source-gallery' : 'restore-catalog-source' });
       // Edition keeps its hidden custom text. Pendulum choices and manual
@@ -8998,15 +9162,16 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
       }
       const artTile = material.art.plan.tiles[i];
       if (artTile?.tileId !== tile.tileId || artTile.editGroupId !== tile.editGroupId ||
-          !artTile.base || artTile.base.artworkId !== tile.artworkId ||
-          !sameSourceValue(artTile.base, drawingImageBase(row.imageRow.base)) ||
+          (uploadOnly ? artTile.base !== null :
+            !artTile.base || artTile.base.artworkId !== tile.artworkId ||
+              !sameSourceValue(artTile.base, drawingImageBase(row.imageRow.base))) ||
           artTile.mode !== row.group.imageRow.mode ||
           !sameSourceValue(artTile.values, row.group.imageRow[row.group.imageRow.mode]) ||
           !Object.is(artTile.values.frameOpacity, row.group.imageRow[row.group.imageRow.mode].frameOpacity)) {
         throw new ProjectError('binding-unavailable', { ...where, slot: 'images', reason: 'restore-source-art' });
       }
       const artGroup = artGroups.get(tile.editGroupId) ?? null;
-      const source = Object.freeze({ cardJson, front, row, edits, artTile, artGroup, catalogSource });
+      const source = Object.freeze({ cardJson, front, row, edits, artTile, artGroup, catalogSource, uploadOnly });
       const item = {
         uid, tileId: tile.tileId, editKey: tile.editGroupId, section, qty: tile.qty,
         copyIds: front.copyIds, artLinkId: tile.artLinkId, artworkId: tile.artworkId,
@@ -9064,7 +9229,7 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
           item.textLocale !== (source.catalogSource?.textLocale ?? null) ||
           item.customArtUrl !== (ready?.photo?.url ?? null) || item.errataChoice !== row.group.textRow.choice ||
           source.artGroup !== (artGroups.get(tile.editGroupId) ?? null) ||
-          (ready && source.artGroup && ready.artBase !== source.artGroup.bases.get(tile.tileId)) ||
+          (ready && source.artGroup && ready.artBase !== (source.artGroup.bases.get(tile.tileId) ?? null)) ||
           history.edits.get(tile.editGroupId) !== edits ||
           item.copyIds !== front.copyIds || item.qty !== tile.qty || item.cardEl !== cardEl ||
           cardEl.dataset.tileId !== tile.tileId || cardEl.dataset.uid !== String(item.uid) ||
@@ -9117,7 +9282,8 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
         material.assertCurrent();
         try {
           const groupArt = row.group.imageRow;
-          const originalId = source.artTile.base.attachmentId;
+          const uploadOnly = source.uploadOnly;
+          const originalId = source.artTile.base?.attachmentId;
           const originalRow = originalRows.get(originalId);
           const offline = source.catalogSource;
           const stageOriginal = restoredOriginals.get(tile.tileId);
@@ -9138,20 +9304,21 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
           }
           const marked = row.imageRow.base?.provenance === CONVERTED_CATALOG_PROVENANCE;
           const expected = marked ? offline?.convertedRow : offline?.originalRow;
-          if (!originalRow || (offline ? expected !== originalRow : originalRow.mime !== 'image/png') ||
-              (marked ? originalRow.mime !== 'image/jpeg' : !IMAGE_MIMES.includes(originalRow.mime))) {
+          if (uploadOnly ? offline && !offline.uploadOnly :
+              !originalRow || (offline ? expected !== originalRow : originalRow.mime !== 'image/png') ||
+                (marked ? originalRow.mime !== 'image/jpeg' : !IMAGE_MIMES.includes(originalRow.mime))) {
             throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'restore-generated-original',
               tileId: tile.tileId, editGroupId: tile.editGroupId, attachmentId: originalId });
           }
-          const original = offline
+          const original = uploadOnly ? null : offline
             ? await (marked ? offline.copyConverted() : offline.copyOriginal()) : material.copyOriginal(originalId);
           assertOwners();
-          const prefix = `data:${originalRow.mime};base64,`;
-          if (!(original instanceof Uint8Array) || original.length !== originalRow.byteLength) {
+          const prefix = uploadOnly ? '' : `data:${originalRow.mime};base64,`;
+          if (!uploadOnly && (!(original instanceof Uint8Array) || original.length !== originalRow.byteLength)) {
             throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'restore-generated-original',
               tileId: tile.tileId, editGroupId: tile.editGroupId, attachmentId: originalId });
           }
-          const dataUrl = await new Promise((resolve, reject) => {
+          const dataUrl = uploadOnly ? '' : await new Promise((resolve, reject) => {
             const reader = new FileReader();
             const finish = (complete, value) => {
               signal.removeEventListener('abort', abort);
@@ -9179,7 +9346,7 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
           assertOwners();
           if (typeof dataUrl !== 'string' || !dataUrl.startsWith(prefix)) throw new ProjectError('changed');
           let currentBase;
-          if (row.kind === 'custom') {
+          if (row.kind === 'custom' && !uploadOnly) {
             // Regenerate the type and printed facts against the checked embedded PNG.
             // The receiving browser's logo rasterization cannot replace that attachment.
             currentBase = await generateCurrentModel({
@@ -9201,11 +9368,13 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
               artIndex: offline?.artIndex ?? 0, artworkCount: offline ? source.cardJson.card_images.length : 1,
               artworkUrl: dataUrl, artworkFallbackUrl: '' });
           }
-          if (!offline) checkedLocalBases.set(currentBase, Object.freeze({ cardJson: source.cardJson }));
+          if (!offline) checkedLocalBases.set(currentBase, Object.freeze({ cardJson: source.cardJson,
+            ...(uploadOnly && row.sourceId !== null ? { printedSource: Object.freeze({ sourceId: row.sourceId,
+              sourcePrintedOriginal: row.settingsRow.sourcePrintedOriginal, setNumber: row.settingsRow.setNumber }) } : {}) }));
           // Each linked tile keeps its own selected original, including a
           // base hidden by the shared foreground. The group never owns a
           // substitute base chosen from a sibling.
-          const artBase = source.artGroup ? Object.freeze({ ...source.artTile.base, bytes: original }) : null;
+          const artBase = source.artGroup && !uploadOnly ? Object.freeze({ ...source.artTile.base, bytes: original }) : null;
           if (artBase) source.artGroup.bases.set(tile.tileId, artBase);
           let photo = photoRecords.get(photos.get(tile.editGroupId)) ?? null;
           if (!source.artGroup && !photo && groupArt.foreground) {
@@ -9240,14 +9409,14 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
             slot: 'deck', reason: 'restore-local-base', tileId: tile.tileId, editGroupId: tile.editGroupId });
           const restoredSource = Object.freeze({ cardJson: source.cardJson, base: currentBase,
             lang: locale, magic: settings.useMagicWording, showNormal: settings.showNormal, dataUrl: currentBase.artworkUrl,
-            ...(offline ? { offlineCatalog: true } : {}) });
+            ...(offline ? { offlineCatalog: true } : {}), ...(uploadOnly ? { uploadOnly: true } : {}) });
           if (offline) {
             offline.assertCurrent();
             const cardJson = source.cardJson;
             const artIndex = offline.artIndex;
             const selected = cardJson.card_images[artIndex];
             const address = selected.image_url_cropped || selected.image_url;
-            const bytes = new Uint8Array(original);
+            const bytes = uploadOnly ? null : new Uint8Array(original);
             // Transfer a private copy and the archived facts before the
             // candidate retires. Gallery URLs are identity metadata only.
             const copyBytes = () => {
@@ -9260,7 +9429,7 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
               provenance: offline.provenance, textLocale: offline.textLocale,
               localeProvenance: offline.localeProvenance, printedSource: offline.printedSource,
               ordinaryOriginal: offline.ordinaryOriginal,
-              ...(marked ? { convertedRow: originalRow, copyConverted: copyBytes,
+              ...(uploadOnly ? { uploadOnly: true } : marked ? { convertedRow: originalRow, copyConverted: copyBytes,
                 matchesConverted: (other) => sameImageBytes(other, bytes) }
                 : { originalRow, copyBytes }) });
             checkedCatalogSources.set(restoredSource, liveSource);
@@ -9344,6 +9513,7 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         const artRows = rows.groups.filter(({ editGroupId }) => artGroups.has(editGroupId));
         const artTiles = rows.tiles.filter(({ editGroupId }) => artGroups.has(editGroupId));
         if (artRows.length !== artGroups.size) throw new ProjectError('changed');
+        const backedTileIds = new Set(artTiles.filter(({ imageRow }) => imageRow.base !== null).map(({ tileId }) => tileId));
         const originals = bundle.art.originalsOf({ byEdit: artRows.map(({ imageRow }) => imageRow),
           byTile: artTiles.map(({ imageRow }) => imageRow) });
         const matchesOriginal = (id, bytes) => {
@@ -9354,7 +9524,8 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         for (const { editGroupId, imageRow, tileIds } of artRows) {
           const retained = artGroups.get(editGroupId);
           if (!sameGroupImages(retained.group, imageRow) || !sameGroupImages(cloneGroupImages(retained.values), retained.group) ||
-              !sameSourceValue([...retained.bases.keys()], tileIds) || photos.has(editGroupId)) {
+              !sameSourceValue([...retained.bases.keys()], tileIds.filter((tileId) => backedTileIds.has(tileId))) ||
+              photos.has(editGroupId)) {
             throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'restore-image-editor', editGroupId });
           }
           for (const layer of ['foreground', 'background']) {
@@ -9368,8 +9539,11 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         for (const { tileId, editGroupId, imageRow } of artTiles) {
           const retained = artGroups.get(editGroupId).bases.get(tileId);
           const base = imageRow.base;
-          if (!base || !retained || retained.artworkId !== base.artworkId || retained.attachmentId !== base.attachmentId ||
-              !matchesOriginal(base.attachmentId, retained.bytes)) {
+          const covered = base === null && frame.rows.projectVersion === CONVERTED_PROJECT_VERSION &&
+            hasUploadedForeground(artGroups.get(editGroupId).group);
+          if (covered ? retained !== undefined :
+              !base || !retained || retained.artworkId !== base.artworkId || retained.attachmentId !== base.attachmentId ||
+                !matchesOriginal(base.attachmentId, retained.bytes)) {
             throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'original-custody', tileId, editGroupId });
           }
         }
@@ -9443,13 +9617,14 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         const offline = currentOfflineSource(ready.restoredSource, item.cardJson, item.artIndex);
         const recordedBase = entry.imageSource?.base;
         const offlineMatches = !offline || (recordedBase?.artworkId === tile.artworkId &&
-          (offline.convertedRow ? acceptedConvertedBaseOf(recordedBase)?.attachment === offline.convertedRow
-            : genuineCatalogOriginalOf(recordedBase)?.id === offline.originalRow.id));
+          (offline.uploadOnly ? recordedBase.kind === 'uploaded' :
+            offline.convertedRow ? acceptedConvertedBaseOf(recordedBase)?.attachment === offline.convertedRow
+              : genuineCatalogOriginalOf(recordedBase)?.id === offline.originalRow.id));
         if (!entry.row || !entry.textSource || !entry.textRow ||
             !sameSourceValue(entry.typographyRow, row.group.typographyRow) || !recordedBase ||
             entry.imageSource.photo !== ready.photo || recordedBase.dataUrl !== ready.currentBase.artworkUrl || !offlineMatches ||
-            entry.printedSource.sourceId !== null || entry.printedSource.setNumber !== row.settingsRow.setNumber ||
-            entry.printedSource.sourcePrintedOriginal !== null ||
+            entry.printedSource.sourceId !== row.sourceId || entry.printedSource.setNumber !== row.settingsRow.setNumber ||
+            !sameSourceValue(entry.printedSource.sourcePrintedOriginal, row.settingsRow.sourcePrintedOriginal ?? null) ||
             Object.keys(expected.base).some((key) => !sameSourceValue(entry.row.base[key], expected.base[key])) ||
             Object.keys(entry.row.overrides).length !== Object.keys(expected.overrides).length ||
             Object.keys(expected.overrides).some((key) => !sameSourceValue(entry.row.overrides[key], expected.overrides[key]))) {
@@ -9469,14 +9644,16 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
           tileId, editGroupId, copyIds, canonicalId, artworkId, provenance: CONVERTED_CATALOG_PROVENANCE,
           attachment: base.converted.attachment,
         })));
+      const coveredTileIds = new Set(imageFrame.tiles.filter(({ base }) => base.kind === 'uploaded').map(({ tileId }) => tileId));
       let closed = false;
       const requirePublished = () => {
         if (closed || imagePublication?.publication !== publication || !imageFrameIsCurrent(imageFrame) ||
-            ((restoredMarks.length || frame.rows.tiles.some((tile) => tile.settingsRow.unresolvedCatalogSource)) &&
-              !isCommittedCurrent())) {
+            ((restoredMarks.length || coveredTileIds.size ||
+              frame.rows.tiles.some((tile) => tile.settingsRow.unresolvedCatalogSource)) && !isCommittedCurrent())) {
           throw new ProjectError('changed');
         }
       };
+      const acceptsBlank = (tileId) => coveredTileIds.has(tileId);
       const publication = Object.freeze({
         doc: frame.nextDoc,
         operation: Object.freeze({}),
@@ -9488,19 +9665,19 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
               requirePublished();
               return doc === frame.nextDoc && operation === publication.operation;
             },
-            acceptsBlank: () => false,
+            acceptsBlank,
             convertedPlacement,
           });
         },
         capture() {
           requirePublished();
-          const result = bundle.art.captureCheckedProject(rows, { acceptsBlank: () => false });
+          const result = bundle.art.captureCheckedProject(rows, { acceptsBlank });
           requirePublished();
           return restoredMarks.length ? { ...result, convertedCatalogRows: restoredMarks } : result;
         },
         lease() {
           requirePublished();
-          return bundle.art.leaseCheckedArt(rows, { acceptsBlank: () => false });
+          return bundle.art.leaseCheckedArt(rows, { acceptsBlank });
         },
         release() { closed = true; bundle.art.release(); },
       });
@@ -9730,7 +9907,8 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
     // The controller's actual trusted stage proof is separate from explicit
     // local intentional absence, which the current generated sources cannot attest.
     const artPlan = checkedArtPlan(frame.rows);
-    const blank = artPlan.tiles.find((tile) => tile.base === null);
+    const blank = artPlan.tiles.find((tile, i) =>
+      tile.base === null && !checkedUploadWithoutBase(frame.rows.tiles[i], frame.rows.projectVersion));
     if (blank) throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'blank-source-unverified',
       tileId: blank.tileId, editGroupId: blank.editGroupId });
     if (artPlan.references.length && !hasStageCustody(candidate, operation, signal)) {
@@ -9740,7 +9918,7 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
     art = await prepareCheckedDocumentArt(candidate, frame, { operation, signal,
       isBound: (atFrame, atOperation, atCandidate, atSignal) =>
         isCurrent(atFrame, atOperation, atCandidate, atSignal) && isPreparedOwnerInputBound(atFrame, atOperation),
-      hasStageCustody, acceptsBlank: () => false });
+      hasStageCustody, acceptsBlank: (row) => checkedUploadWithoutBase(row, frame.rows.projectVersion) });
     const restoredOriginals = new Map();
     for (const row of frame.rows.tiles) {
       const fact = row.settingsRow.unresolvedCatalogSource;
@@ -10106,7 +10284,7 @@ function initProject() {
         pending.push(t(lang, 'editModalTitle'));
       }
       if (backPicking) pending.push(t(lang, 'backCustom'));
-      if (state.deck.some((item) => photoOriginals.get(item.customArtUrl)?.pending)) {
+      if (photoUploadIsPending() || state.deck.some((item) => photoOriginals.get(item.customArtUrl)?.pending)) {
         pending.push(t(lang, 'cardArtworkLabel'));
       }
       if (imagePreparation || liveFrontPreparation || (deckDoc.copies.length === 0 && imagePublication)) {
@@ -10136,7 +10314,7 @@ function initProject() {
         throw new ProjectError('pending', { operation: t(state.lang, 'busyChangingHistory') });
       }
       if (historyProjectionFailed) throw new ProjectError('binding-unavailable', { slot: 'text', reason: 'projection' });
-      if (imagePreparation || liveFrontPreparation || (deckDoc.copies.length === 0 && imagePublication)) {
+      if (photoUploadIsPending() || imagePreparation || liveFrontPreparation || (deckDoc.copies.length === 0 && imagePublication)) {
         throw new ProjectError('pending', { operation: t(state.lang, 'cardArtworkLabel') });
       }
       if (imageCleanup.size) throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'cleanup' });
@@ -10529,8 +10707,9 @@ async function finishCreator(creator, edits) {
     const assertTypography = await prepareEditedTypography(item.editKey, base, acceptedEdits, view, assetMode);
     if (photo) {
       if (!photo.startsWith('blob:') || photoOriginals.has(photo)) throw new ProjectError('changed');
-      original = await readPhoto(item);
-      if (!(original instanceof Blob) || !original.size) throw new ProjectError('changed');
+      const chosen = await readPhoto(item);
+      if (!(chosen instanceof Blob) || !chosen.size) throw new ProjectError('changed');
+      original = await captureUploadBlob(chosen, { signal: creator.controller.signal });
     }
     if (!prepared.isCurrent() || item.cardJson !== card || item.customArtUrl !== photo ||
         state.textOverrides.has(item.editKey) || state.photosByGroup.has(item.editKey) ||
@@ -10982,6 +11161,8 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
         for (const tile of tiles) {
           const row = capturedBases.get(tile.tileId);
           const base = row?.base;
+          if (base === null && hasUploadedForeground(group) &&
+              compositionRows.get(tilesById.get(tile.tileId))?.imageSource?.base?.kind === 'uploaded') continue;
           const bytes = base && captured.originals.get(base.attachmentId);
           if (!base || base.artworkId !== tile.artworkId || !(bytes instanceof Uint8Array) || !bytes.byteLength) return refused();
           const marked = convertedPlacement?.members.get(tile.tileId);
@@ -12057,13 +12238,19 @@ function bindEvents() {
     getShowNormal: () => state.showNormal,
     getAssetMode: () => state.assetMode,
     getArtSource: editorArtSource,
+    canRestoreLegacyArt(item, artIndex) {
+      if (item.restoredSource?.uploadOnly) return false;
+      if (!item.cardJson.card_images) return true;
+      return tilesById.get(item.tileId) === item && item.artIndex === artIndex &&
+        groupCanRestorePhotoBase(item.editKey);
+    },
     restoredCustomArtwork(item) {
       const restored = item.restoredSource;
       return isCustomCard(item.cardJson) && restored && !restored.offlineCatalog &&
         checkedLocalBases.has(restored.base) ? restored.dataUrl : null;
     },
-    requiresArtSource: (item) => Boolean(item && committedArtGroups.has(
-      pendingSplit?.item === item ? pendingSplit.sourceGroupId : item.editKey)),
+    requiresArtSource: (item) => Boolean(item && (item.restoredSource?.uploadOnly || committedArtGroups.has(
+      pendingSplit?.item === item ? pendingSplit.sourceGroupId : item.editKey))),
     commitArtEdits,
     prepareEditSave,
     onLosslessError: viewSourceProblem,

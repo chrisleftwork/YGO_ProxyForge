@@ -489,6 +489,19 @@ export function captureFile(file, { signal, limits = LIMITS, decode = defaultDec
   });
 }
 
+// Keep the decoded MIME with the same original bytes used by the checked editor.
+export async function captureUploadBlob(file, options) {
+  const source = await captureFile(file, options);
+  return new Blob([source.bytes], { type: source.mime });
+}
+
+export function artFailureKey(error) {
+  const reasons = Object.hasOwn(ART_FAILURES, error?.kind) ? ART_FAILURES[error.kind] : [];
+  const reason = reasons.includes(error?.reason) ? error.reason : 'unknown';
+  if (reason === 'cancelled') return null;
+  return 'artFail' + reason.split('-').map((word) => word[0].toUpperCase() + word.slice(1)).join('');
+}
+
 /**
  * A pasted DeviantArt or Imgur link, fetched once, when the user asks. `stated` is the size the
  * provider's page lookup names, or null.

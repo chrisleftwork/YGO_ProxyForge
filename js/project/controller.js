@@ -76,6 +76,7 @@ import {
   attachmentRefs,
   buildManifest,
   captureProjectRecordsForSave,
+  CONVERTED_CATALOG_PROVENANCE,
   CONVERTED_PROJECT_VERSION,
   checkDocument,
   checkOpenDocument,
@@ -766,7 +767,7 @@ export function createProjectController(host, {
       }
 
       if (checkedCaptureRefusal) throw checkedCaptureRefusal.error;
-      const marked = parts.version === CONVERTED_PROJECT_VERSION;
+      const marked = parts.records.images.byTile.some(({ base }) => base?.provenance === CONVERTED_CATALOG_PROVENANCE);
       if (marked !== (checkedSaveBinding !== null)) throw checkedSaveUnavailable();
       if (checkedSaveBinding) requireCheckedSaveCurrent(op, checkedSaveBinding);
       const manifest = buildManifest({ ...parts, requires: checked.requires });

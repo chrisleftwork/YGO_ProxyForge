@@ -26,6 +26,7 @@ import { hasImageMaterialCustody } from './controller.js';
 import { validateDeck, defaultKeyOf, DeckStateError, SECTIONS, KINDS } from '../deck_state.js';
 import { formatSetCode } from '../catalog.js';
 import { transferredRestoredOriginal } from '../art_editor.js';
+import { hasUploadedForeground } from '../art_placement.js';
 import {
   isKnownSource, sourcePath, variantFor, VARIANT_LOSSLESS, VARIANT_STANDARD, VARIANT_SHARED,
   loadCheckedLosslessAuthority,
@@ -1032,7 +1033,13 @@ export function captureProjectRecordsForSave(records, attachments, snapshot) {
     issues.add(error.code, error);
   }
   const converted = collectCapturedConversions(records, attachments, snapshot, issues);
-  if (converted) {
+  const imageRows = Array.isArray(records.images?.byTile) ? records.images.byTile : [];
+  const imageGroups = Array.isArray(records.images?.byEdit) ? records.images.byEdit : [];
+  const groups = new Map(imageGroups.map((group) => [group?.editGroupId, group]));
+  const unbacked = imageRows.filter((row) => row?.base === null);
+  const ownerTiles = unbacked.length ? ownersOf(records.deck).tiles : null;
+  const coveredBase = unbacked.some((row) => hasUploadedForeground(groups.get(ownerTiles.get(row.tileId)?.editGroupId)));
+  if (converted || coveredBase) {
     const settingsRows = records.settings?.byTile;
     if (!Array.isArray(settingsRows)) {
       issues.add('slot', { slot: 'settings', path: 'data.byTile', reason: 'array' });
@@ -1048,7 +1055,7 @@ export function captureProjectRecordsForSave(records, attachments, snapshot) {
   }
   issues.finish();
 
-  if (!converted) {
+  if (!converted && !coveredBase) {
     const version = unresolvedSettings === null ? PROJECT_VERSION : UNRESOLVED_PROJECT_VERSION;
     return {
       version, settingsRevision: projectRevisions(version).settingsRevision,
@@ -1292,13 +1299,19 @@ function checkImages(issues, data, owners, ctx, imagesRevision, attachments) {
   if (!tilesOk || !groupsOk) return converted;
   const markedRevision = imagesRevision === CONVERTED_IMAGES_REVISION;
   const members = markedRevision ? new Map(attachments.map((member) => [member.id, member])) : null;
+  const groups = new Map(data.byEdit.map((row) => [row?.editGroupId, row]));
+  let coveredBase = false;
   data.byTile.forEach((row, i) => {
     const path = `data.byTile[${i}]`;
     if (!check.exact(row, ['tileId', 'base'], path)) return;
     const tile = owners.tiles.get(row.tileId);
     if (row.base === null) {
-      // An intentionally blank source: never for a selected catalog artwork (it needs content)
-      check.field(tile.artworkId === null, `${path}.base`, 'missing-bytes');
+      // Only the exact participating user upload can cover a selected source in v4.
+      const group = groups.get(tile.editGroupId);
+      const covered = markedRevision && hasUploadedForeground(group) &&
+        members.has(group.foreground.attachmentId) && !unresolvedSelectedCatalog(tile);
+      if (covered) coveredBase = true;
+      check.field(covered || tile.artworkId === null, `${path}.base`, 'missing-bytes');
       return;
     }
     const marked = markedRevision && hasBaseProvenance(row.base);
@@ -1333,7 +1346,7 @@ function checkImages(issues, data, owners, ctx, imagesRevision, attachments) {
       }
     }
   });
-  if (markedRevision && converted.length === 0) check.bad('data.byTile', 'converted-base-required');
+  if (markedRevision && converted.length === 0 && !coveredBase) check.bad('data.byTile', 'converted-base-required');
   runProducer(issues, 'images', data, owners, ctx);
   return converted;
 }

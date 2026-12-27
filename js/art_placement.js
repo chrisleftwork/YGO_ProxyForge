@@ -516,6 +516,15 @@ function artTilePlan(tile, row, groupImages) {
   });
 }
 
+export function hasUploadedForeground(group) {
+  return group?.foreground?.origin === 'upload' && typeof group.foreground.attachmentId === 'string' &&
+    /^sha256:[0-9a-f]{64}$/.test(group.foreground.attachmentId);
+}
+
+export function checkedUploadWithoutBase(row, projectVersion) {
+  return projectVersion === 4 && row?.imageRow?.base === null && hasUploadedForeground(row.group?.imageRow);
+}
+
 /** C07 projection of the actual committed C01 document and its captured images.
  * Use the first physical copy's order, with a separate base for each linked tile
  * and one set of image edits for each occupied (including split) group.
@@ -539,11 +548,13 @@ export function liveArtPlan(doc, data) {
   }
   const tiles = owners.map((tile, i) => {
     const row = data.byTile[i];
-    if (row.tileId !== tile.tileId || tile.artworkId !== (row.base === null ? null : row.base.artworkId)) {
+    const group = groups.get(tile.editGroupId);
+    const uploaded = row.base === null && hasUploadedForeground(group);
+    if (row.tileId !== tile.tileId || (!uploaded && tile.artworkId !== (row.base === null ? null : row.base.artworkId))) {
       throw new ArtStateError('invalid', { tileId: tile.tileId, reason: 'owner-association' });
     }
     requireConvertedOwner(tile, row.base);
-    return artTilePlan(tile, row, groups.get(tile.editGroupId));
+    return artTilePlan(tile, row, group);
   });
   return Object.freeze({
     data: frozenImagesRecord(data),
@@ -569,8 +580,7 @@ export function checkedArtPlan(rows) {
   const references = checkedImageReferences(data, { allowConverted });
   const unresolvedSettings = settingsRevision === 3;
   const settings = rows.records.settings?.byTile;
-  if ((allowConverted && !data.byTile.some(({ base }) => isConvertedCatalogBase(base))) ||
-      !Array.isArray(rows.tileOrder) || !Array.isArray(rows.groupOrder) ||
+  if (!Array.isArray(rows.tileOrder) || !Array.isArray(rows.groupOrder) ||
       !Array.isArray(rows.tiles) || !Array.isArray(rows.groups) ||
       !Array.isArray(rows.copies) || rows.copies !== rows.records.deck?.copies ||
       rows.tileOrder.length !== data.byTile.length || rows.tiles.length !== data.byTile.length ||
@@ -594,12 +604,15 @@ export function checkedArtPlan(rows) {
     groups.set(row.editGroupId, group);
   }
 
+  let coveredBase = false;
   const tiles = data.byTile.map((row, i) => {
     const tile = rows.tiles[i];
     const group = groups.get(tile?.editGroupId);
+    const uploaded = checkedUploadWithoutBase(tile, rows.projectVersion);
+    if (uploaded) coveredBase = true;
     if (rows.tileOrder[i] !== row.tileId || tile?.tileId !== row.tileId ||
         tile.imageRow !== row || tile.group !== group || !group ||
-        tile.artworkId !== (row.base === null ? null : row.base.artworkId)) {
+        (!uploaded && tile.artworkId !== (row.base === null ? null : row.base.artworkId))) {
       throw new ArtStateError('invalid', {
         path: `data.byTile[${i}]`, tileId: row.tileId, reason: 'owner-association',
       });
@@ -629,6 +642,9 @@ export function checkedArtPlan(rows) {
     return artTilePlan(tile, row, group.imageRow);
   });
 
+  if (allowConverted && !coveredBase && !data.byTile.some(({ base }) => isConvertedCatalogBase(base))) {
+    throw new ArtStateError('invalid', { path: 'data.byTile', reason: 'converted-base-required' });
+  }
   return Object.freeze({
     data,
     settingsRevision,
