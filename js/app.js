@@ -2473,6 +2473,32 @@ function requestHistoryProjection() {
   return historyProjection;
 }
 
+async function requestHistoryRetryProjection(item) {
+  const control = item.historyControl;
+  const { retry, select } = control;
+  if (document.activeElement !== retry) return requestHistoryProjection();
+
+  const doc = deckDoc;
+  const { tileId, editKey } = item;
+  let focusMoved = false;
+  const trackFocus = ({ target }) => {
+    if (target !== document.body) focusMoved = true;
+  };
+  document.addEventListener('focusin', trackFocus);
+  try {
+    await requestHistoryProjection();
+  } finally {
+    document.removeEventListener('focusin', trackFocus);
+    // The draw can hide Retry before the overlay uncovers the tile, including on failure.
+    if (!focusMoved && document.activeElement === document.body && deckDoc === doc &&
+        tilesById.get(tileId) === item && item.tileId === tileId && item.editKey === editKey &&
+        item.historyControl === control && retry.hidden && select.isConnected &&
+        item.cardEl?.contains(select) && !select.disabled && !select.closest('[hidden], [inert]')) {
+      select.focus();
+    }
+  }
+}
+
 // What a tile shows once a model is drawn on it with a watermark, in Lo-Fi or Hi-Fi images (see
 // item.painted)
 function paintKey(model, watermark, assetMode) {
@@ -4832,7 +4858,7 @@ function createCardElement(item, prepared = null) {
         if (mode === 'none') return;
         historyReselect.add(item.editKey);
         historyRetries.add(mode === 'edison' ? 'pf-edison' : 'pf-goat');
-        requestHistoryProjection().catch((error) => console.error(error));
+        requestHistoryRetryProjection(item).catch((error) => console.error(error));
       },
     });
   }

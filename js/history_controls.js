@@ -1337,5 +1337,5 @@ export function createTileHistoryControl({ id, onChoice, onRetry }) {
     render({ lang, globalMode, choice, message, canRetry: false });
   }
 
-  return { element: root, select, update, updateUnavailable };
+  return { element: root, select, retry, update, updateUnavailable };
 }
