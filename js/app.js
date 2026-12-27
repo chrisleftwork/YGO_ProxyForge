@@ -7625,7 +7625,7 @@ function updateLiveCheckedFronts(publication) {
       paintKey(model, state.watermark, assetMode) === key);
   liveFrontPreparation = attempt;
   imagePublicationEpoch++;
-  void prepareLiveCheckedFronts(attempt);
+  attempt.done = prepareLiveCheckedFronts(attempt);
 }
 
 function assertMarkedRestoredSource(owner, catalogContext, base, originalRows, originals) {
@@ -9833,7 +9833,7 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         },
         release() { closed = true; bundle.art.release(); },
       });
-      stagedImages = { frame: imageFrame, operation: publication.operation, publication };
+      stagedImages = { frame: imageFrame, operation: publication.operation, publication, restored: true };
       imagePublication = stagedImages;
       for (const { item } of checkedTiles.owners) {
         const entry = compositionRows.get(item);
@@ -10422,7 +10422,37 @@ function initProject() {
     live: () => ({ instance: deckDoc.instance, revision: projectLiveRevision() }),
     // Initial project readiness still allows C01 to validate existing drafts. After that
     // preflight, the controller can ask for the strict input fence at later operation gates.
-    pending({ includeQuantityDrafts = false } = {}) {
+    restoredSavePreparation() {
+      const attempt = liveFrontPreparation;
+      const publication = imagePublication;
+      // The already checked Open may still be qualifying these exact restored
+      // owners for Save. Wait only on that publication's outstanding work.
+      if (!publication?.restored || attempt?.publication !== publication || !attempt.done ||
+          !attempt.owners.some(({ converted }) => converted) || !attempt.isCurrent()) return null;
+      return {
+        attempt,
+        async settle(signal) {
+          const requireCurrent = () => {
+            if (signal.aborted) throw new ProjectError('cancelled');
+            if (imagePublication !== publication || !imageFrameIsCurrent(publication.frame) ||
+                attempt.controller.signal.aborted) throw new ProjectError('changed');
+          };
+          requireCurrent();
+          let cancel;
+          try {
+            await new Promise((resolve, reject) => {
+              cancel = () => reject(new ProjectError('cancelled'));
+              signal.addEventListener('abort', cancel, { once: true });
+              attempt.done.then(resolve, reject);
+            });
+          } finally {
+            signal.removeEventListener('abort', cancel);
+          }
+          requireCurrent();
+        },
+      };
+    },
+    pending({ includeQuantityDrafts = false, settlingFront = null } = {}) {
       // Only the next top-level attempt may retry cleanup before P13 claims
       // and stamps its live revision. Child Save and later operation gates
       // retain their original binding.
@@ -10443,7 +10473,8 @@ function initProject() {
       if (photoUploadIsPending() || state.deck.some((item) => photoOriginals.get(item.customArtUrl)?.pending)) {
         pending.push(t(lang, 'cardArtworkLabel'));
       }
-      if (imagePreparation || liveFrontPreparation || (deckDoc.copies.length === 0 && imagePublication)) {
+      if (imagePreparation || (liveFrontPreparation && liveFrontPreparation !== settlingFront) ||
+          (deckDoc.copies.length === 0 && imagePublication)) {
         pending.push(t(lang, 'cardArtworkLabel'));
       }
       if (imageCleanup.size) pending.push(t(lang, 'cardArtworkLabel'));

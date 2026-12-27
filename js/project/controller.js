@@ -316,7 +316,7 @@ export function createProjectController(host, {
    * Only a newer Open may take over another Open that is still staging. Pending and busy
    * refusals precede claiming an operation and committing quantity drafts.
    */
-  function begin(kind, parent = null) {
+  function begin(kind, parent = null, waitForRestoredArt = false) {
     const previous = current;
     const previousSeq = seq;
     const eligible = () => current === previous && seq === previousSeq && (!parent || isCurrent(parent));
@@ -326,13 +326,16 @@ export function createProjectController(host, {
       return null;
     }
     try {
-      const pend = parent ? host.pending({ includeQuantityDrafts: true }) : host.pending();
+      const preparation = !parent && waitForRestoredArt ? host.restoredSavePreparation?.() : null;
+      const pend = parent || preparation
+        ? host.pending({ includeQuantityDrafts: true, settlingFront: preparation?.attempt })
+        : host.pending();
       if (!eligible()) return null;
       if (pend.length > 0) {
         showStatus(eligible, 'projectPending', { operation: pend[0] }, { error: true });
         return null;
       }
-      const op = { id: ++seq, kind, abort: new AbortController(), parent, staging: kind === 'open' && !parent };
+      const op = { id: ++seq, kind, abort: new AbortController(), parent, preparation, staging: kind === 'open' && !parent };
       if (!parent) {
         // Claim first: abort listeners may synchronously start another Open.
         current = op;
@@ -621,8 +624,8 @@ export function createProjectController(host, {
    * child action pinned to that parent's live revision and never approves the replacement.
    * Resolves with true when a download was started.
    */
-  async function save({ invoker = null, parent = null } = {}) {
-    const op = begin('save', parent);
+  async function save({ invoker = null, parent = null, waitForRestoredArt = false } = {}) {
+    const op = begin('save', parent, waitForRestoredArt);
     if (!op) return false;
     let repairTarget = null;
     let repairBinding = null;
@@ -639,7 +642,11 @@ export function createProjectController(host, {
     let refs = [];
     const parentBase = parent?.base ?? null;
     try {
-      requireReady(op, { includeQuantityDrafts: parent !== null });
+      if (op.preparation) {
+        clearSaveProgress = busy(op, 'projectBusySaving');
+        await op.preparation.settle(op.abort.signal);
+      }
+      requireReady(op, { includeQuantityDrafts: parent !== null || Boolean(op.preparation) });
       focusBinding = liveStamp(op);
       if (parent) {
         // Save first uses the parent's already validated original base. A late draft must
@@ -657,7 +664,7 @@ export function createProjectController(host, {
       }
       requireReady(op);
       requireSameLive(op, focusBinding);
-      clearSaveProgress = busy(op, 'projectBusySaving');
+      if (!op.preparation) clearSaveProgress = busy(op, 'projectBusySaving');
       requireReady(op);
       // Capture failures (including producer refusal before a snapshot returns) can still name
       // repair owners. Pin the current binding before calling the synchronous capture.
@@ -1126,7 +1133,7 @@ export function createProjectController(host, {
    */
   function attach({ saveButton, openButton, fileInput, statusEl }) {
     view.mount(statusEl);
-    saveButton.addEventListener('click', () => save({ invoker: saveButton }));
+    saveButton.addEventListener('click', () => save({ invoker: saveButton, waitForRestoredArt: true }));
     openButton.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', () => {
       const file = fileInput.files && fileInput.files[0];
