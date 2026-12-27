@@ -2403,7 +2403,7 @@ async function prepareCardPaint(
       (artwork.branch === 'missing' || artwork.branch === 'proxy')) {
     draw.paintSyntaxView = async (canvas, editionPlan, isCurrent) => {
       if (!isCurrent()) return null;
-      const textView = await prepareOrdinaryView(model, watermark, mode, editionPlan, true);
+      const textView = await prepareOrdinaryView(model, watermark, mode, editionPlan, { requirePlan: true });
       try {
         return isCurrent() ? drawCard(canvas, textView) : null;
       } finally {
@@ -2673,13 +2673,18 @@ export const usesEffectSyntax = (model) => model?.descSyntax === true ||
   (Boolean(model?.isPendulum) && model.pendDescSyntax === true);
 
 export async function measureCardText(model, { watermark, editionPlan } = {}) {
-  if (usesEffectSyntax(model)) {
-    const view = await prepareOrdinaryView(model, watermark, undefined, editionPlan, true);
-    try {
-      view.assertCurrent();
-      return view.fit;
-    } finally {
-      view.release();
+  const syntax = usesEffectSyntax(model);
+  if (editionPlan || syntax) {
+    const view = await prepareOrdinaryView(model, watermark, undefined, editionPlan, {
+      requirePlan: syntax, measureOnly: true,
+    });
+    if (view) {
+      try {
+        view.assertCurrent();
+        return view.fit;
+      } finally {
+        view.release();
+      }
     }
   }
   validateCompositionModel(model);
@@ -2751,14 +2756,13 @@ export async function renderCard(
   return draw.results;
 }
 
-/** The checked artwork editor uses the same ordinary role layout as the
- * accepted front. Syntax-enabled drafts show overflow and per-box Shrink
- * using that layout. Checked output independently requires a no-loss fit.
+/** The editor previews overflow and per-box Shrink with the checked front's
+ * ordinary role layout. Checked output independently requires a no-loss fit.
  */
 export async function renderEditorCard(canvas, model, watermark, assetMode, editionPlan = null) {
   const syntax = usesEffectSyntax(model);
   const ordinaryView = (editionPlan || syntax) &&
-    await prepareOrdinaryView(model, watermark, assetMode, editionPlan, syntax);
+    await prepareOrdinaryView(model, watermark, assetMode, editionPlan, { requirePlan: syntax });
   if (!ordinaryView) {
     const results = await renderCard(canvas, model, watermark, assetMode, { policy: 'view' });
     return { results, fit: await measureCardText(model), assertCurrent: null };
@@ -2788,7 +2792,9 @@ function ordinaryViewSourceError(error, assetMode) {
     results: [result], cause: error });
 }
 
-async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, syntaxPreview = false) {
+async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
+  requirePlan = false, measureOnly = false,
+} = {}) {
   if (editionPlan == null || watermark == null) {
     throw new OrdinaryTextUnavailable('ordinary', 'missing-preview-plan');
   }
@@ -2801,7 +2807,7 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, syn
     if (key !== 'editGroupId' && key !== 'edition') effective[key] ??= defaults[key];
   }
   if (effective.edition !== editionPlan.text || effective.editionIsCustom !== editionPlan.isCustom) {
-    if (syntaxPreview) throw new OrdinaryTextUnavailable('edition', 'unavailable');
+    if (requirePlan) throw new OrdinaryTextUnavailable('edition', 'unavailable');
     return null;
   }
   let planned;
@@ -2812,15 +2818,15 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, syn
     // A planning refusal has no supported checked paint to match. Keep the
     // existing view-only draft route so that the user can edit it.
     if (error instanceof OrdinaryTextUnavailable || error instanceof CompositionError) {
-      if (!syntaxPreview) return null;
+      if (!requirePlan) return null;
       if (error instanceof CompositionError) throw new OrdinaryTextUnavailable('ordinary', 'unavailable');
     }
     throw error;
   }
   const projection = planned.ordinary;
   const layer = document.createElement('canvas');
-  layer.width = CARD_WIDTH;
-  layer.height = CARD_HEIGHT;
+  layer.width = measureOnly ? 1 : CARD_WIDTH;
+  layer.height = measureOnly ? 1 : CARD_HEIGHT;
   let layerLost = false;
   const invalidateLayer = () => { layerLost = true; };
   layer.addEventListener('contextlost', invalidateLayer);
@@ -2842,13 +2848,13 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, syn
     const faceError = (fontId, reason, cause) =>
       new AssetSourceError(fontId, [{ variant: VARIANT_SHARED, reason }], { cause });
     const { fits, headerIcon } = renderOrdinaryProjection(ctx, effective, projection,
-      needsProtectedInk(planned.front.drawPlan), ready.faceFor, assertLayerCurrent, faceError, syntaxPreview);
+      needsProtectedInk(planned.front.drawPlan), ready.faceFor, assertLayerCurrent, faceError,
+      { allowPreviewOverflow: true, measureOnly });
     const layouts = textFitLayouts(effective);
     const fit = fits.map(({ fit }) => {
       const { signature } = layouts.find(({ key }) => key === fit.key);
       const approval = fitApproval(signature, fit);
-      return { ...fit, signature, approval, approvable: !syntaxPreview,
-        accepted: !syntaxPreview && fitApprovals(effective, fit.key).includes(approval) };
+      return { ...fit, signature, approval, approvable: false, accepted: false };
     });
     const sourceResults = projection.sourceEntries.map(({ assetId }) => ({ assetId, role: 'font',
       requested: normalizeAssetMode(assetMode), drawn: VARIANT_SHARED, failures: [] }));
@@ -2872,9 +2878,6 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, syn
       } };
   } catch (error) {
     release();
-    // Existing interactive omission approval remains with the legacy fit
-    // path. The checked output still independently refuses any lost text.
-    if (!syntaxPreview && error instanceof OrdinaryTextUnavailable && error.detail.reason === 'fit-approval-required') return null;
     throw ordinaryViewSourceError(error, assetMode);
   }
 }
@@ -3557,7 +3560,7 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, ar
  * lease or the current shared draft-view registrations.
  */
 function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor, assertCurrent, faceError,
-    allowPreviewOverflow = false) {
+    { allowPreviewOverflow = false, measureOnly = false } = {}) {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.direction = 'ltr';
@@ -3691,6 +3694,7 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
           throw new OrdinaryTextUnavailable(role, 'ink-outside-box', { roleIndex: result.row.ordinal,
             start: run.start, end: run.end, fontId: run.fontId });
         }
+        if (measureOnly) continue;
         if (token.strokeRadius) {
           ctx.lineWidth = 2 * token.strokeRadius;
           ctx.lineJoin = 'round';
@@ -3707,7 +3711,7 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
   let inkProtected = false;
   const protectText = () => {
     assertCurrent();
-    protectOrdinaryInk(ctx, projection.roles.find(row => row.input.role === 'desc').geometry);
+    if (!measureOnly) protectOrdinaryInk(ctx, projection.roles.find(row => row.input.role === 'desc').geometry);
     assertCurrent();
     inkProtected = true;
   };

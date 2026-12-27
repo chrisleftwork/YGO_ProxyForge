@@ -3038,15 +3038,16 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
  */
 async function syncTextFitWarning(item, model, edits, view) {
   if (!item.fitWarning) return;
+  const checked = needsCheckedTilePaint(item, model);
   let unsettled = false;
   try {
-    unsettled = (await measureAppCardText(model, edits, view)).some((box) => box.lost > 0 && !box.accepted);
+    unsettled = (await measureAppCardText(model, edits, view, checked)).some((box) => box.lost > 0 && !box.accepted);
   } catch (err) {
     console.warn('[Fit] Unable to measure the card text:', err);
   }
   // A later draw of the tile shows its own card
   if (item.model !== model) return;
-  const tip = t(state.lang, usesEffectSyntax(item.model) ? 'editEffectSyntaxTileFit' : 'fitTileWarning');
+  const tip = t(state.lang, checked ? 'editEffectSyntaxTileFit' : 'fitTileWarning');
   item.fitWarning.hidden = !unsettled;
   item.fitWarning.title = tip;
   item.fitWarning.setAttribute('aria-label', tip);
@@ -3060,8 +3061,8 @@ function resolveAppEdition(edits, view) {
   });
 }
 
-function measureAppCardText(model, edits, view) {
-  return usesEffectSyntax(model)
+function measureAppCardText(model, edits, view, checked) {
+  return checked || usesEffectSyntax(model)
     ? measureCardText(model, { watermark: view.watermark, editionPlan: resolveAppEdition(edits, view) })
     : measureCardText(model);
 }
@@ -3075,7 +3076,7 @@ function syncTileLabels(item) {
   syncTileQuality(item);
   syncCardHistory(item);
   if (item.fitWarning) {
-    const tip = t(state.lang, usesEffectSyntax(item.model) ? 'editEffectSyntaxTileFit' : 'fitTileWarning');
+    const tip = t(state.lang, needsCheckedTilePaint(item) ? 'editEffectSyntaxTileFit' : 'fitTileWarning');
     item.fitWarning.title = tip;
     item.fitWarning.setAttribute('aria-label', tip);
   }
@@ -3379,6 +3380,9 @@ function syncTileQuality(item, sources, unavailable, missingArtwork = null) {
   if (Boolean(previousMissing) !== Boolean(missingArtwork)) syncDeckSummary();
   if (!item.qualityWarning) return;
   const checkedFailure = missingArtwork ? null : checkedArtFailure(item);
+  const checkedError = checkedFailure?.byTile?.get(item.tileId) ?? checkedFailure?.error;
+  const { reason, id } = checkedError?.details ?? {};
+  const textOverflow = reason === 'fit-approval-required';
   const failed = sources.filter((s) => s.failures.length > 0);
   const unusable = failed.filter((s) => s.drawn === null);
   const show = failed.length > 0 || !!unavailable || Boolean(checkedFailure || missingArtwork);
@@ -3386,10 +3390,10 @@ function syncTileQuality(item, sources, unavailable, missingArtwork = null) {
     const name = item.model?.name ?? item.cardJson?.name ?? '';
     const messages = [];
     if (checkedFailure) {
-      const error = checkedFailure.byTile?.get(item.tileId) ?? checkedFailure.error;
-      const { reason, id } = error?.details ?? {};
       const role = sources.find(({ assetId }) => assetId === id)?.role ?? (typeof id === 'string' ? id.split(':', 1)[0] : null);
-      if (reason === 'protected-frame-unavailable') {
+      if (textOverflow) {
+        messages.push(t(state.lang, 'fitExportTitle'));
+      } else if (reason === 'protected-frame-unavailable') {
         messages.push(t(state.lang, 'artProtectedFrameUnavailable'));
       } else if (unusable.length || Object.hasOwn(QUALITY_PART_KEYS, role)) {
         const parts = qualityParts(unusable.length ? unusable : [{ role }]);
@@ -3419,7 +3423,7 @@ function syncTileQuality(item, sources, unavailable, missingArtwork = null) {
     );
   }
   const hadFocus = document.activeElement === item.qualityRetry;
-  const showRetry = failed.length > 0 || !!unavailable || Boolean(checkedFailure) ||
+  const showRetry = failed.length > 0 || !!unavailable || Boolean(checkedFailure && !textOverflow) ||
     selectedArtworkRetryIsAllowed(item, missingArtwork);
   item.qualityRetry.hidden = !showRetry;
   item.qualityWarning.hidden = !show;
@@ -3726,7 +3730,7 @@ async function measurePdfModels(cards, viaServer, allowOmission, view) {
     throw new NativeSyntaxFitUnavailable('Native PDF syntax fit requires the checked single-request painter');
   }
   cards = await Promise.all(cards.map(async (card) => {
-    const boxes = await measureAppCardText(card.model, card.input.edits, view).catch((err) => {
+    const boxes = await measureAppCardText(card.model, card.input.edits, view, !viaServer).catch((err) => {
       throw new TextFitCheckError('Unable to measure the card text', { cause: err });
     });
     return { ...card, boxes, measured: true };
