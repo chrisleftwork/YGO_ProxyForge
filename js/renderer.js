@@ -20,7 +20,7 @@ import {
 } from './assets.js';
 import * as assetSources from './assets.js';
 import { artRect, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
-import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isLayerValues, isOpacity, checkedImageReferences, ArtStateError } from './art_placement.js';
+import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isLayerValues, isOpacity, checkedImageReferences, drawingImageBase, ArtStateError } from './art_placement.js';
 import { defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy } from './typography.js';
 
 export const CARD_WIDTH = 813;
@@ -3771,13 +3771,11 @@ export async function prepareCheckedOrdinaryText(front, material) {
   }
 }
 
-function assertOrdinaryCheckedArtRecord(record, artPlan, art) {
+function assertOrdinaryCheckedArtRecord(record, artPlan, art, rows) {
   const invalid = () => new OrdinaryTextUnavailable('art', 'invalid-owner-material');
-  // This validator's ordinary mode refuses converted provenance on every
-  // typed base, including bases that never contribute to the draw.
   let references;
   try {
-    references = checkedImageReferences(record);
+    references = checkedImageReferences(record, { allowConverted: true });
   } catch (error) {
     if (error instanceof ArtStateError) throw invalid();
     throw error;
@@ -3791,14 +3789,24 @@ function assertOrdinaryCheckedArtRecord(record, artPlan, art) {
           Object.keys(ref).some((key) => ref[key] !== projected[key]);
       })) throw invalid();
 
+  // The accepted typed catalog base retains its provenance. The drawing plan
+  // can use only its exact attachment, through the existing two-key projection.
+  for (const row of record.byTile) {
+    const { base } = row;
+    if (!base || !Object.hasOwn(base, 'provenance')) continue;
+    const matches = rows.filter(({ id }) => id === base.attachmentId);
+    if (!Object.isFrozen(row) || !Object.isFrozen(base) || matches.length !== 1 ||
+        !Object.isFrozen(matches[0]) || matches[0].mime !== 'image/jpeg') throw invalid();
+  }
   const tile = record.byTile.find(({ tileId }) => tileId === art.tileId);
   const group = record.byEdit.find(({ editGroupId }) => editGroupId === art.editGroupId);
   const sameFields = (projected, typed) => typed === null ? projected === null :
     ordinaryExact(projected, Object.keys(typed)) && Object.keys(typed).every((key) => projected[key] === typed[key]);
   const values = group?.[art.mode];
-  if (!tile || !group || !Object.isFrozen(tile) || !Object.isFrozen(group) ||
-      art.mode !== group.mode || !sameFields(art.base, tile.base) ||
-      !sameFields(art.foreground, group.foreground ?? tile.base) || !sameFields(art.background, group.background) ||
+  if (!tile || !group || !Object.isFrozen(tile) || !Object.isFrozen(group)) throw invalid();
+  const base = drawingImageBase(tile.base);
+  if (art.mode !== group.mode || !sameFields(art.base, base) ||
+      !sameFields(art.foreground, group.foreground ?? base) || !sameFields(art.background, group.background) ||
       art.values.frameOpacity !== values.frameOpacity ||
       !sameFields(art.values.foreground, values.foreground) || !sameFields(art.values.background, values.background)) {
     throw invalid();
@@ -3922,10 +3930,15 @@ async function composeOwnedCheckedFront(front, material, {
   }
   if (!selected) {
     const record = material.art.record;
-    assertOrdinaryCheckedArtRecord(record, artPlan, art);
+    assertOrdinaryCheckedArtRecord(record, artPlan, art, material.art.rows);
     // Live preparation may retain a checked value copy in the plan.
     if (Object.hasOwn(artPlan, 'data') && artPlan.data !== record) {
-      assertOrdinaryCheckedArtRecord(artPlan.data, artPlan, art);
+      assertOrdinaryCheckedArtRecord(artPlan.data, artPlan, art, material.art.rows);
+      if (artPlan.data.byTile.length !== record.byTile.length ||
+          record.byTile.some(({ tileId, base }, i) => {
+            const typed = artPlan.data.byTile[i];
+            return typed.tileId !== tileId || typed.base?.provenance !== base?.provenance;
+          })) throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
     }
   }
   const expected = planCheckedOrdinaryFront(model, { mode, effectLogo: sourcePlan.drawPlan.logo !== null },

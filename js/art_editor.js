@@ -513,8 +513,8 @@ function stagedArtEntries(refs, staged, attachmentRows = null) {
  * The caller supplies the original checked stage; neither this synchronous constructor
  * nor checkedHolder establishes archive or decode provenance.
  */
-export function documentArtFromRecord(store, data, staged, { label = 'prepared' } = {}) {
-  const refs = checkedImageReferences(data);
+export function documentArtFromRecord(store, data, staged, { label = 'prepared', allowConverted = false } = {}) {
+  const refs = checkedImageReferences(data, { allowConverted });
   const entries = stagedArtEntries(refs, staged);
   const intake = store.checkedHolder(entries, { label: `${label}:restore` });
   let art = null;
@@ -978,7 +978,7 @@ export async function prepareCheckedDocumentArt(candidate, frame, {
 } = {}) {
   const { parts, staged, checked } = candidate ?? {};
   const version = parts?.version;
-  if (![2, 3].includes(version) || checked?.projectVersion !== version ||
+  if (![2, 3, 4].includes(version) || checked?.projectVersion !== version ||
       frame?.rows?.projectVersion !== version || frame.rows.records !== parts.records ||
       !Array.isArray(parts.attachments) || !(staged instanceof Map) ||
       operation === null || !['object', 'symbol'].includes(typeof operation) ||
@@ -994,7 +994,7 @@ export async function prepareCheckedDocumentArt(candidate, frame, {
   };
   requireBound();
   const plan = checkedArtPlan(frame.rows);
-  if (version === 3) {
+  if (version >= 3) {
     // The stage's archive facts must belong to the actual detached C01 root,
     // including its new runtime instance and ordered immutable copy membership.
     const nextDoc = frame.nextDoc;
@@ -1081,7 +1081,7 @@ export async function prepareCheckedDocumentArt(candidate, frame, {
   const store = createArtStore(storeOptions);
   let art = null;
   try {
-    art = documentArtFromRecord(store, plan.data, snapshots, { label });
+    art = documentArtFromRecord(store, plan.data, snapshots, { label, allowConverted: version === 4 });
     art.assertCheckedRecord(frame.rows);
     requireBound();
   } catch (error) {
@@ -1102,9 +1102,10 @@ export async function prepareCheckedDocumentArt(candidate, frame, {
       requireCustody();
       const tile = frame.rows.tiles.find((row) => row.tileId === tileId);
       if (!tile) throw new ArtStateError('invalid', { tileId, reason: 'owner-association' });
-      if (version !== 3 || tile.settingsRow.unresolvedCatalogSource === null) return null;
+      if (version < 3 || tile.settingsRow.unresolvedCatalogSource === null) return null;
       const base = art.baseOf(tileId);
-      if (!base || !sameBase(base, tile.imageRow.base) || frame.nextDoc.editGroups[tile.editGroupId]?.defaultKey !== null) {
+      if (!base || Object.hasOwn(base, 'provenance') || !sameBase(base, tile.imageRow.base) ||
+          frame.nextDoc.editGroups[tile.editGroupId]?.defaultKey !== null) {
         throw new ArtStateError('invalid', { tileId, reason: 'restored-original-owner' });
       }
       if (!restoredOriginals.has(tileId)) {
@@ -1131,7 +1132,7 @@ export async function prepareCheckedDocumentArt(candidate, frame, {
       requireBound();
       art.assertCheckedRecord(frame.rows);
       requireBlankAcceptance();
-      if (version === 3) requireCustody();
+      if (version >= 3) requireCustody();
       if (state !== 'prepared') throw new ArtStateError('changed', { reason: 'candidate-ownership' });
       state = 'transferred';
       archiveTransfer.transferred = true;

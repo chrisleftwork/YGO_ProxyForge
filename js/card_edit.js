@@ -1307,7 +1307,7 @@ function syncLegendaryStats() {
 }
 
 // Every card type's default model for a custom card, showing its artwork at artIndex
-async function mapCustomBases(cardJson, artIndex) {
+async function mapCustomBases(cardJson, artIndex, restoredArtwork = null) {
   const bases = {};
   for (const key of Object.keys(CUSTOM_CARD_TYPES)) {
     bases[key] = await mapCustomCardToRenderModel(
@@ -1315,7 +1315,8 @@ async function mapCustomBases(cardJson, artIndex) {
       host.getLang(),
       host.getMagicWording(),
       host.getShowNormal(),
-      artIndex
+      artIndex,
+      restoredArtwork
     );
   }
   return bases;
@@ -1816,7 +1817,8 @@ export async function openCardEditDialog(item, options = null) {
     // A committed source-bound opening is tied to the actual accepted type
     // and selected base. The prospective creator supplies a fresh source on
     // each accepted type transition below.
-    const bases = checkedArt ? { [type]: item.baseModel } : await mapCustomBases(item.cardJson, item.artIndex);
+    const bases = checkedArt ? { [type]: item.baseModel }
+      : await mapCustomBases(item.cardJson, item.artIndex, host.restoredCustomArtwork?.(item));
     if (request !== openRequests || deckInstance !== host.getDeckInstance?.() ||
         options?.transaction?.isCurrent?.() === false) {
       if (create?.art && create.art !== item.customArtUrl) releaseObjectUrl(create.art);

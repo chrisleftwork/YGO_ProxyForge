@@ -46,7 +46,8 @@
  *                                    decode } (decode: image decoder, default createImageBitmap)
  *   prepare(candidate, { operation, signal }) builds the new root (models, controls, labels, first render inputs)
  *                                  with no live callbacks; candidate = { parts, staged, checked, deck }
- *                                  parts normalized and checked as v2 or unresolved-source v3.
+ *                                  parts normalized and checked as v2, unresolved-source v3, or
+ *                                  converted-source v4 when the fixed App host enables it.
  *                                  Reuse this operation and signal for the detached owners. The trusted
  *                                  stage is candidate-only; consumers retain their own original copies.
  *   install(prepared)              synchronous single swap; all or nothing (throws with the old root
@@ -84,6 +85,7 @@ import {
   readDeclaration,
   readInstalledFile,
   sha256Hex,
+  UNRESOLVED_SETTINGS_REVISION,
   validateManifest,
 } from './bindings.js';
 
@@ -263,10 +265,14 @@ const CHECKED_DOWNLOAD_UNCONFIRMED = Symbol('checked download activation unconfi
 
 /**
  * The controller. `ui` defaults to the dialog and status UI below; it is replaceable so the
- * transaction can be driven without a page.
+ * transaction can be driven without a page. The fixed App host enables allowConvertedOpen
+ * once it can prepare, publish and retain checked v4 artwork.
  */
-export function createProjectController(host, { ui = null, checkedLiveSave = null } = {}) {
+export function createProjectController(host, {
+  ui = null, checkedLiveSave = null, allowConvertedOpen = false,
+} = {}) {
   const view = ui || createDialogUI(host);
+  const convertedOpenEnabled = allowConvertedOpen === true;
   // Only fixed App startup wiring can provide this private facet. The current host leaves it unset.
   const { bind, assertCurrent, submit, notifyStarted } = checkedLiveSave ?? {};
   const checkedSaveAdapter = [bind, assertCurrent, submit, notifyStarted].every((method) => typeof method === 'function')
@@ -935,51 +941,77 @@ export function createProjectController(host, { ui = null, checkedLiveSave = nul
       requireReady(op);
       requireSameLive(op, focusBinding);
       op.base = focusBinding;
+      const requireOpenCurrent = () => {
+        requireReady(op);
+        requireSameLive(op, binding);
+      };
       busy(op, 'projectBusyOpening');
-      requireReady(op);
-      requireSameLive(op, op.base);
+      requireOpenCurrent();
       const archive = await openArchive(file);
       gate(op);
-      const input = validateManifest(archive.manifest);
+      const input = validateManifest(archive.manifest, { allowConvertedOpen: convertedOpenEnabled });
+      const converted = input.version === CONVERTED_PROJECT_VERSION;
+      if (converted && !convertedOpenEnabled) {
+        throw new ProjectError('version', { found: input.version });
+      }
+      if (converted && input.settingsRevision !== UNRESOLVED_SETTINGS_REVISION) {
+        throw new ProjectError('slot-version', { slot: 'settings', found: input.settingsRevision ?? null });
+      }
       const decode = env().decode;
-      staged = await stageAttachments(input.attachments, archive, {
-        signal, operation, decode,
+      if (converted && decode !== undefined && decode !== defaultDecode) {
+        throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'stage-custody' });
+      }
+
+      const checkPreparation = converted ? requireOpenCurrent : () => gate(op);
+      const readConverted = converted ? readFile() : null;
+      const readCurrent = readConverted && (async (path, options) => {
+        requireOpenCurrent();
+        const bytes = await readConverted(path, { ...options, signal });
+        requireOpenCurrent();
+        return bytes;
       });
+      let checkedInput;
+      try {
+        checkPreparation();
+        staged = await stageAttachments(input.attachments, archive, { signal, operation, decode });
+        checkPreparation();
+        const { declaration, declarationSha256 } = input.requires.length > 0
+          ? await loadDeclaration(readCurrent ?? readFile(), input.records.quality?.assetMode === 'lossless')
+          : { declaration: null, declarationSha256: null };
+        checkPreparation();
+        checkedInput = await checkOpenDocument(input, {
+          ...env(), declaration, declarationSha256, readFile: readCurrent ?? readFile(), operation, signal,
+          allowConvertedOpen: convertedOpenEnabled,
+        });
+      } finally {
+        // Resource reads can be reported as unavailable. Prefer a stale or
+        // canceled v4 operation over a misleading resource refusal.
+        if (converted) requireOpenCurrent();
+      }
       gate(op);
-      const { declaration, declarationSha256 } = input.requires.length > 0
-        ? await loadDeclaration(readFile(), input.records.quality?.assetMode === 'lossless')
-        : { declaration: null, declarationSha256: null };
-      gate(op);
-      const { parts, checked } = await checkOpenDocument(input, {
-        ...env(), declaration, declarationSha256, readFile: readFile(), operation, signal,
-      });
-      gate(op);
+      const { parts, checked } = checkedInput;
+      if (converted) {
+        if (parts !== input) {
+          throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'stage-custody' });
+        }
+        requireCheckedRevision(parts, checked);
+      }
       const deck = deckFromRecord(parts.records.deck);
       candidate = Object.freeze({ parts, staged, checked, deck });
       const trustedStage = isTrustedStage(staged, parts.attachments, operation, signal);
-      requireReady(op);
-      requireSameLive(op, op.base);
-      if (!trustedStage && (decode === undefined || decode === defaultDecode)) {
+      requireOpenCurrent();
+      if (!trustedStage && (converted || decode === undefined || decode === defaultDecode)) {
         throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'stage-custody' });
       }
       checkProjectedArchive(parts, staged, trustedStage);
-      gate(op);
-      requireReady(op);
-      requireSameLive(op, op.base);
+      requireOpenCurrent();
       if (trustedStage) {
-        checkedOpenCandidates.set(candidate, {
-          operation, signal,
-          requireCurrent: () => {
-            requireReady(op);
-            requireSameLive(op, op.base);
-          },
-        });
+        checkedOpenCandidates.set(candidate, { operation, signal, requireCurrent: requireOpenCurrent });
         imageMaterial = checked.verifiedMaterials;
         checkedImageCandidates.set(imageMaterial, candidate);
       }
       prepared = await host.prepare(candidate, { operation, signal });
-      requireReady(op);
-      requireSameLive(op, op.base);
+      requireOpenCurrent();
       if (trustedStage && !isTrustedStage(staged, parts.attachments, operation, signal)) {
         throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'stage-custody' });
       }

@@ -175,13 +175,15 @@ function slotChecker(issues, slot, owner = {}) {
  * Checks the manifest envelope (C03 wire format) and returns its parts. Record data is checked
  * later by checkDocument. Throws ProjectError: 'format', 'version', 'envelope', 'slot-version'.
  */
-export function validateManifest(tree, { forSave = false } = {}) {
+export function validateManifest(tree, { forSave = false, allowConvertedOpen = false } = {}) {
   if (!isRecord(tree)) throw new ProjectError('envelope', { field: '', reason: 'object' });
   if (!own(tree, 'format') || tree.format !== PROJECT_FORMAT) {
     throw new ProjectError('format', { found: typeof tree.format === 'string' ? tree.format : null });
   }
   const version = own(tree, 'version') && Number.isSafeInteger(tree.version) ? tree.version : null;
-  if (version === CONVERTED_PROJECT_VERSION && !forSave) throw new ProjectError('version', { found: version });
+  if (version === CONVERTED_PROJECT_VERSION && !forSave && allowConvertedOpen !== true) {
+    throw new ProjectError('version', { found: version });
+  }
   const revisions = projectRevisions(version);
   const keys = ['format', 'version', 'records', 'attachments', 'requires'];
   for (const key of Object.keys(tree)) {
@@ -217,7 +219,8 @@ export function validateManifest(tree, { forSave = false } = {}) {
 
   const attachments = checkAttachmentRows(tree.attachments);
   const requires = checkRequireTriples(tree.requires, 'requires');
-  return { version, records: data, attachments, requires, ...(forSave ? { settingsRevision: revisions.settingsRevision } : {}) };
+  return { version, records: data, attachments, requires,
+    ...(forSave || version === CONVERTED_PROJECT_VERSION ? { settingsRevision: revisions.settingsRevision } : {}) };
 }
 
 function checkAttachmentRows(rows) {
@@ -2228,7 +2231,8 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
     (a, b) => (a.kind === b.kind ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : a.kind < b.kind ? -1 : 1),
   );
   const checked = { owners, requires, reference, unverified, datasets, language, projectVersion,
-    verifiedMaterials, nameRecipeMaterial, ...(mode === 'save' ? { settingsRevision } : {}) };
+    verifiedMaterials, nameRecipeMaterial,
+    ...(mode === 'save' || projectVersion === CONVERTED_PROJECT_VERSION ? { settingsRevision } : {}) };
   return detachedOpen ? Object.freeze({ ...checked, editorEligibility: assetContext.editorEligibility }) : checked;
 }
 
@@ -2254,13 +2258,19 @@ function freezeOpenParts(value) {
  */
 export async function checkOpenDocument(parts, ctx) {
   const open = { ...ctx, mode: 'open' };
-  if (![LEGACY_PROJECT_VERSION, PROJECT_VERSION, UNRESOLVED_PROJECT_VERSION].includes(parts.version)) {
+  const supported = [LEGACY_PROJECT_VERSION, PROJECT_VERSION, UNRESOLVED_PROJECT_VERSION];
+  if (ctx.allowConvertedOpen === true) supported.push(CONVERTED_PROJECT_VERSION);
+  if (!supported.includes(parts.version)) {
     throw new ProjectError('version', { found: parts.version });
   }
   const revisions = projectRevisions(parts.version);
   // Validators and plans receive read-only detached records, never live document objects.
   freezeOpenParts(parts);
   if (parts.version !== LEGACY_PROJECT_VERSION) {
+    if (parts.version === CONVERTED_PROJECT_VERSION) {
+      checkedRevisions(parts.version, parts.settingsRevision);
+      checkAttachmentRows(parts.attachments);
+    }
     return { parts, checked: await checkRevision(parts, open, revisions, { detachedOpen: true }) };
   }
 

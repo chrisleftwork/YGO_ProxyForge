@@ -553,7 +553,8 @@ export function prepareCheckedOwnerInputs(candidate, { operation, signal } = {})
     refuse('deck', 'data', 'operation');
   }
   const { parts, staged, checked, deck } = candidate ?? {};
-  if (![PROJECT_VERSION, UNRESOLVED_PROJECT_VERSION].includes(parts?.version) || checked?.projectVersion !== parts.version) {
+  if (![PROJECT_VERSION, UNRESOLVED_PROJECT_VERSION, CONVERTED_PROJECT_VERSION].includes(parts?.version) ||
+      checked?.projectVersion !== parts.version) {
     refuse('deck', 'data', 'version');
   }
   if (!(staged instanceof Map)) refuse('images', 'data', 'staged-input');
@@ -1738,12 +1739,22 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
     } else if (base && Object.hasOwn(base, 'provenance')) {
       liveCheckedFail('live-converted-marker', { tileId: tile.tileId });
     } else if (tile.kind === 'catalog' || tile.kind === 'catalogToken') {
-      // The fixed App issuer separately rechecks the exact genuine source.
-      // Installed/offline receipts are not a substitute for this live path.
-      if (owner.offline || (!owner.live && !owner.unresolved)) {
+      // The App issuer rechecks genuine custody. A mixed cold reopen also
+      // needs the exact unmarked per-tile archive bytes, after checked transfer.
+      if (owner.offline) {
+        const receipt = owner.offline;
+        const attached = rows.find(({ id }) => id === base?.attachmentId);
+        if (!receipt.originalRow || receipt.convertedRow || receipt.ready !== ready ||
+            receipt.artworkId !== tile.artworkId || !attached || !sameRecord(receipt.originalRow, attached) ||
+            typeof receipt.copyBytes !== 'function' ||
+            !liveCheckedSameBytes(receipt.copyBytes(), originals.get(attached.id))) {
+          liveCheckedFail('live-genuine-owner', { tileId: tile.tileId });
+        }
+        assertApp();
+      } else if (!owner.live && !owner.unresolved) {
         liveCheckedFail('live-genuine-owner', { tileId: tile.tileId });
       }
-      if (owner.live) {
+      if (owner.live || (owner.offline && !owner.offline.stageOriginal)) {
         const primary = reference.resolve(tile.canonicalId);
         const selected = reference.resolve(tile.artworkId);
         if (primary?.match !== 'primary' || primary.canonicalId !== tile.canonicalId ||

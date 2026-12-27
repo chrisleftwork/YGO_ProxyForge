@@ -148,7 +148,8 @@ export async function mapCustomCardToRenderModel(
   lang,
   useMagicWording = false,
   showNormal = false,
-  artIndex = 0
+  artIndex = 0,
+  restoredArtwork = null
 ) {
   const { card, model: printed } = CUSTOM_CARD_TYPES[cardJson.customCard];
   const model = mapYgoProToRenderModel(
@@ -167,7 +168,7 @@ export async function mapCustomCardToRenderModel(
   if (!cardJson.card_images) {
     Object.assign(model, {
       passcode: '',
-      artworkUrl: await getBlankTokenArtworkUrl(),
+      artworkUrl: restoredArtwork ?? await getBlankTokenArtworkUrl(),
       artworkFallbackUrl: '',
     });
   }

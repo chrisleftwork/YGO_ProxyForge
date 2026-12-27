@@ -39,7 +39,7 @@ import { createProjectController, isProjectFile, hasStageCustody, DECLARATION_PA
 import { createSelection, SelectionError } from './selection.js';
 import { createSelectionView, prepareSelectionPresentation } from './selection_view.js';
 import { settingsDataOf, globalRecordsOf, ownerOrderOf, controlValuesOf, globalControlValuesOf,
-  CONVERTED_PROJECT_VERSION, UNRESOLVED_PROJECT_VERSION, UNRESOLVED_SETTINGS_REVISION,
+  CONVERTED_PROJECT_VERSION, UNRESOLVED_SETTINGS_REVISION,
   deckRecordOf, captureProjectRecordsForSave,
   readDeclaration, readInstalledFile, sha256Hex } from './project/bindings.js';
 import { attachmentIdOf, ATTACHMENT_ID, IMAGE_MIMES, probeImage } from './project/attachments.js';
@@ -107,7 +107,7 @@ import {
 import { initArtChooser, openArtChooser } from './art_chooser.js';
 import { prepareLiveDocumentArt, prepareCheckedDocumentArt, prepareProspectiveArtSource, transferredRestoredOriginal } from './art_editor.js';
 import { ArtSourceError, ATTEMPT_TIMEOUT_MS, captureGenerated } from './art_sources.js';
-import { cloneGroupImages, defaultGroupImages, sameGroupImages, validateImagesRecord, checkedArtPlan,
+import { cloneGroupImages, defaultGroupImages, sameGroupImages, validateImagesRecord, checkedArtPlan, drawingImageBase,
   CONVERTED_CATALOG_PROVENANCE, ArtStateError } from './art_placement.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, createBrowserPdfAdapter, jobRequirements, checkedJobRequirements,
@@ -442,6 +442,9 @@ const checkedCatalogSources = new WeakMap();
 const convertedArtworkActions = new Map();
 const selectedArtworkOwners = new WeakMap();
 const catalogBaseOrigins = new WeakMap();
+// The verified installed JPEG stays with its source. Its current paint
+// witness can move to a newly verified front of the same entry.
+const restoredConvertedPaints = new WeakMap();
 const DIRECT_CATALOG_ORIGINAL = 'direct-catalog-original';
 const INSTALLED_CATALOG_ORIGINAL = 'installed-catalog-original';
 const INSTALLED_UNRESOLVED_ORIGINAL = 'installed-unresolved-original';
@@ -1733,6 +1736,29 @@ function retainedCatalogDraw(item, state, owner, canvas, model, paintCurrent) {
 function generatedArtworkSource(item, binding, currentBase, model, draw, paintCurrent, converted, retainedPicture) {
   const card = binding.card;
   if (binding.restoredSource?.offlineCatalog) {
+    const installed = currentOfflineSource(binding.restoredSource, card, binding.artIndex);
+    if (installed?.convertedRow) {
+      if (typeof paintCurrent !== 'function') return undefined;
+      const paint = { isCurrent: paintCurrent };
+      const isCurrent = () => paint.isCurrent() && compositionBindingIsCurrent(item, binding) &&
+        currentOfflineSource(binding.restoredSource, card, binding.artIndex) === installed;
+      const tile = tileOf(deckDoc, binding.tileId);
+      if (tile?.kind !== 'catalog' || tile.canonicalId !== installed.canonicalId || currentBase !== installed.base ||
+          binding.artworkId !== installed.artworkId || tile.artworkId !== binding.artworkId ||
+          tile.editGroupId !== binding.editGroupId || !sameSourceValue(tile.copyIds, item.copyIds) ||
+          (draw && (draw.model !== model || draw.artworkModel !== currentBase || draw.canvas !== item.canvas ||
+            draw.branch !== 'local' || draw.requestAddress !== model.artworkUrl || draw.isCurrent() !== true)) ||
+          !isCurrent()) return undefined;
+      const attachment = installed.convertedRow;
+      const receipt = Object.freeze({ attachment, copyIds: tile.copyIds, isCurrent,
+        copyBytes: () => isCurrent() ? installed.copyConverted() : null,
+        matchesBytes: (bytes) => isCurrent() && installed.matchesConverted(bytes),
+      });
+      restoredConvertedPaints.set(receipt, paint);
+      return catalogImageBase({ kind: 'catalog', artworkId: binding.artworkId, cardJson: card,
+        selectedId: binding.artworkId, address: installed.address, dataUrl: currentBase.artworkUrl },
+        CONVERTED_CATALOG_PROVENANCE, { converted: receipt });
+    }
     const restored = genuineInstalledCatalogSource(binding.restoredSource, card, binding.artIndex);
     if (!restored || binding.artworkId !== restored.artworkId || currentBase !== restored.base) return undefined;
     const { originalRow, artworkId, address, copyBytes } = restored;
@@ -1958,7 +1984,8 @@ async function generateCurrentModel(input, view) {
           view.lang,
           view.useMagicWording,
           view.showNormal,
-          input.artIndex
+          input.artIndex,
+          restored?.dataUrl
         )
       : mapYgoProToRenderModel(
           input.cardJson,
@@ -3172,18 +3199,16 @@ function tokenStatsForExport(owner) {
  */
 function takeExportSnapshot() {
   const doc = deckDoc;
+  const revision = projectLiveRevision();
   const tiles = checkedLiveProjectTiles(doc);
-  const converted = tiles.find(({ tileId }) => {
-    const item = tilesById.get(tileId);
-    return selectedArtworkFence(item) === 'converted' || isConvertedImageSource(compositionRows.get(item)?.imageSource?.base);
-  });
-  if (converted) throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'converted-base-export-material',
-    tileId: converted.tileId, editGroupId: converted.editGroupId, copyIds: converted.copyIds });
+  const convertedTiles = tiles.filter(expectsConvertedSaveBase);
   const retainedArt = tiles.some((tile) => committedArtGroups.has(tile.editGroupId));
-  if (retainedArt && missingCheckedReceipt(tiles, doc, projectSourceRevision())) {
+  const markedCohort = markedLiveFrontCohort;
+  if (retainedArt && ((convertedTiles.length && (!markedCohort || !markedLiveFrontCohortIsCurrent(markedCohort))) ||
+      missingCheckedReceipt(tiles, doc, projectSourceRevision()))) {
     throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'front-material' });
   }
-  const checkedArt = tiles.some((tile) => {
+  const checkedArt = convertedTiles.length > 0 || tiles.some((tile) => {
     const art = committedArtGroups.get(tile.editGroupId);
     return art && !sameGroupImages(art.group, defaultGroupImages());
   });
@@ -3191,10 +3216,11 @@ function takeExportSnapshot() {
   const owners = tiles.map((tile) => {
     const item = tilesById.get(tile.tileId);
     const input = immutablePdfValue(tileInput(item));
+    const offline = currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex);
     const photo = readPhoto(item);
     // The photo is read once at click, even for noncontiguous runs.
     photo.catch(() => {});
-    return { item, docTile: immutablePdfValue(tile), sourceCard: item.cardJson, input,
+    return { item, docTile: immutablePdfValue(tile), sourceCard: item.cardJson, input, offline,
       key: tile.editGroupId, revision: state.textOverrides.revision(tile.editGroupId), photo };
   });
   const byTile = new Map(owners.map((owner) => [owner.docTile.tileId, owner]));
@@ -3205,20 +3231,27 @@ function takeExportSnapshot() {
   try {
     // This actual C07 contributor captures from the committed source frame,
     // not from the later PDF draw or an address that might no longer be owned.
-    artCapture = captureProjectImagesWithRows(doc, projectLiveRevision());
+    artCapture = captureProjectImagesWithRows(doc, revision);
     const sources = new Map(imagePublication.frame.tiles.map(({ tileId, base }) => [tileId, base]));
+    const marks = artCapture.convertedCatalogSources?.rows ?? [];
+    if (!sameSourceValue(marks.map(({ tileId }) => tileId), convertedTiles.map(({ tileId }) => tileId))) {
+      throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'converted-base-coverage' });
+    }
     for (const owner of owners) {
       const base = sources.get(owner.docTile.tileId);
       if (!base) throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'source-publication',
         tileId: owner.docTile.tileId, editGroupId: owner.key });
       owner.artSource = immutablePdfValue({ kind: base.kind, artworkId: base.artworkId,
-        selectedId: base.selectedId ?? null, address: base.address ?? null, dataUrl: base.dataUrl ?? null });
+        selectedId: base.selectedId ?? null, address: base.address ?? null, dataUrl: base.dataUrl ?? null,
+        ...(isConvertedImageSource(base) ? { provenance: base.pictureOrigin,
+          attachmentId: base.converted.attachment.id } : {}) });
     }
   } catch (error) {
+    if (convertedTiles.length) throw error;
     artCapture = null;
     artFailure = error;
   }
-  if (doc !== deckDoc) throw new ProjectError('changed');
+  if (doc !== deckDoc || revision !== projectLiveRevision()) throw new ProjectError('changed');
   return {
     settings: immutablePdfValue(readSettings()),
     assetMode: state.assetMode,
@@ -3480,7 +3513,7 @@ async function settleTextFit(snapshot, viaServer, nativeCandidate) {
   // Generate each unique tile once after the click's bounded Token wait.
   // Repeated fit decisions change only edits applied to these same bases.
   const bases = new Map(await Promise.all(snapshot.owners.map(async (owner) =>
-    [owner.docTile.tileId, await generateCurrentModel(owner.input, snapshot.view)])));
+    [owner.docTile.tileId, owner.offline?.base ?? await generateCurrentModel(owner.input, snapshot.view)])));
   let { cards, pending } = await unsettledTextFit(snapshot, viaServer, allowOmission, bases);
   if (pending.length === 0) return { cards, deferredChoices: null };
   const choices = new Map();
@@ -3556,8 +3589,8 @@ function pdfClickFrontInput(card, snapshot, viaServer) {
     failure ??= 'edition';
   }
   const selection = catalogArtworkSelectionOf(currentBase);
-  const offline = currentOfflineSource(input.restoredSource, input.cardJson, currentBase.artIndex);
-  const printed = acceptedPrintedSource({ card: input.cardJson, lang: snapshot.view.lang,
+  const offline = tile.offline ?? null;
+  const printed = offline?.printedSource ?? acceptedPrintedSource({ card: input.cardJson, lang: snapshot.view.lang,
     restoredSource: input.restoredSource }, currentBase);
   if (printed.setNumber === undefined || printed.sourceId === undefined || printed.sourcePrintedOriginal === undefined) {
     failure ??= 'printed-source';
@@ -3572,7 +3605,9 @@ function pdfClickFrontInput(card, snapshot, viaServer) {
           selection.address !== source.address || selection.artIndex !== currentBase.artIndex ||
           selection.artworkUrl !== currentBase.artworkUrl ||
           selection.cardId !== String(isMadeHere(input.cardJson) ? input.cardJson.sourceId : input.cardJson.id))) ||
-        (source.kind === 'generated' && (owner.artworkId !== null || currentBase.artworkUrl !== source.dataUrl))) {
+        (source.kind === 'generated' && (owner.artworkId !== null || currentBase.artworkUrl !== source.dataUrl)) ||
+        (offline && Boolean(offline.convertedRow) !== (source.provenance === CONVERTED_CATALOG_PROVENANCE)) ||
+        (offline?.convertedRow && source.attachmentId !== offline.convertedRow.id)) {
       failure ??= 'selected-original';
     }
   }
@@ -5810,9 +5845,16 @@ function discardImagePreparation(prepared, operation, affectsLive = true) {
  * sibling front receipts, including tiles that did not themselves redraw. */
 function retireImageReceipts(publication) {
   if (markedLiveFrontCohort?.publication === publication) retireMarkedLiveFrontCohort();
-  for (const { entry } of publication.frame.tiles) {
+  const nextEntries = new Set(imagePublication?.frame.tiles.map(({ entry }) => entry));
+  for (const { entry, base } of publication.frame.tiles) {
     const receipt = entry.checkedFrontReceipt;
     if (receipt?.imageOperation !== publication.operation) continue;
+    const paint = restoredConvertedPaints.get(base.converted);
+    // A renewed publication can use the same entry while its checked
+    // fronts are pending. The old output receipt is bound to the old
+    // operation, but its still-current paint can vouch for the JPEG.
+    if (nextEntries.has(entry) && paint?.isCurrent === receipt.isTargetCurrent &&
+        acceptedConvertedBaseOf(base)) continue;
     retireCheckedFrontReceipt(entry);
   }
 }
@@ -6357,6 +6399,7 @@ async function prepareCheckedQualityView(material, assetMode, signal) {
       return material.copyBytes(identity);
     },
     copyOriginal(id) { assertCurrent(); return material.copyOriginal(id); },
+    copyCatalogBase(row, front, provenance) { assertCurrent(); return material.copyCatalogBase(row, front, provenance); },
     release() { material.release(); },
   });
   return Object.freeze({ material: selected, recovery });
@@ -6384,13 +6427,19 @@ function checkedReceiptIsCurrent(tile, doc, sourceRevision) {
   const unresolvedRecovery = receipt?.unresolvedRecovery;
   const catalog = ['catalog', 'catalogToken'].includes(tile.kind);
   const offline = catalog && item && currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex);
-  return Boolean(receipt?.owner && receipt.doc === doc && receipt.sourceRevision === sourceRevision &&
+  const cohort = markedLiveFrontCohort;
+  const qualified = receipt?.qualification && cohort?.qualification === receipt.qualification &&
+    !invalidMarkedLiveFrontCohorts.has(cohort);
+  return Boolean(receipt?.owner && (!receipt.qualification || qualified) &&
+    receipt.doc === doc && receipt.sourceRevision === sourceRevision &&
     imagePublication && receipt.imageOperation === imagePublication.operation &&
     imagePublication.frame.sourceRevision === sourceRevision &&
     receipt.model === item.model && receipt.canvas === item.canvas && receipt.canvas.isConnected &&
     receipt.key === item.painted && receipt.key === paintKey(item.model, state.watermark, state.assetMode) &&
     receipt.assetMode === state.assetMode && item.paintedMode === state.assetMode && receipt.isTargetCurrent() &&
-    (!catalog || offline || (receipt.liveCatalogSource && receipt.liveCatalogSource === entry.liveCatalogSource && recovery &&
+    (!catalog || offline || (qualified && receipt.converted &&
+      acceptedConvertedBaseOf(entry.imageSource?.base) === receipt.converted) ||
+      (receipt.liveCatalogSource && receipt.liveCatalogSource === entry.liveCatalogSource && recovery &&
       recovery.context === currentHistoryContext() && recovery.expectations === historyExpectations &&
       checkedLiveCatalogSource(tile, item, entry, recovery.context.reference) === receipt.liveCatalogSource &&
       sameSourceValue(item.cardJson.card_images.map(({ id }) => String(id)), recovery.galleryIds) &&
@@ -6473,7 +6522,10 @@ function liveCheckedSourceOwner(tile, referenceContext, watermark, assetMode) {
   const converted = entry?.imageSource?.base?.converted;
   const sourceReady = offline ? ['catalog', 'catalogToken'].includes(tile.kind) &&
     (!offline.stageOriginal || currentUnresolvedArchiveSource(item) === offline) &&
-    genuineCatalogOriginalOf(entry?.imageSource?.base)?.id === offline.originalRow.id && entry.printedSource === offline.printedSource :
+    (offline.convertedRow
+      ? acceptedConvertedBaseOf(entry?.imageSource?.base)?.attachment === offline.convertedRow
+      : genuineCatalogOriginalOf(entry?.imageSource?.base)?.id === offline.originalRow.id) &&
+    entry.printedSource === offline.printedSource :
     converted?.isCurrent() === true ||
     ((live !== null || unresolved !== null) && historyExpectations !== null) || (['blankMonsterToken', 'blankNonMonsterToken', 'custom'].includes(tile.kind) &&
       entry?.imageSource?.base?.kind === 'generated' && entry.printedSource?.setNumber === null);
@@ -6574,10 +6626,14 @@ function markedLiveFrontCohortIsCurrent(cohort) {
     deckDoc === doc && imageFrameIsCurrent(publication.frame) &&
     !markedLiveInputsPending() && state.assetMode === assetMode && currentHistoryContext() === catalogContext &&
     historyExpectations === catalogExpectations && back.isCurrent() &&
-    targets.every(({ owner, model, canvas, key, isTargetCurrent }) => {
+    targets.every(({ owner, entry, receipt }) => {
       const item = tilesById.get(owner.tileId);
-      return item?.model === model && item.canvas === canvas && canvas.isConnected &&
-        paintKey(model, state.watermark, assetMode) === key && isTargetCurrent();
+      const { model, canvas, key } = receipt;
+      return item && compositionRows.get(item) === entry && entry.checkedFrontReceipt === receipt &&
+        receipt.qualification === cohort.qualification && item.model === model && item.canvas === canvas &&
+        canvas.isConnected && item.painted === key && item.paintedMode === assetMode &&
+        item.editKey === owner.editGroupId && sameSourceValue(item.copyIds, owner.copyIds) &&
+        paintKey(model, state.watermark, assetMode) === key && receipt.isTargetCurrent();
     });
 }
 
@@ -6599,8 +6655,9 @@ function retireMarkedLiveFrontCohort() {
   const previous = markedLiveFrontCohort;
   if (!previous) return;
   invalidMarkedLiveFrontCohorts.add(previous);
+  // The entries own the watches for the pixels they still hold. A later
+  // paint replaces those receipts, and composition retirement disposes them.
   markedLiveFrontCohort = null;
-  for (const target of previous.targets) releaseImageOwner(target.releaseTarget);
 }
 
 // The renderer's primary is independent of the disposer. The original
@@ -6681,6 +6738,33 @@ function updateLiveCheckedFronts(publication) {
   void prepareLiveCheckedFronts(attempt);
 }
 
+function assertMarkedRestoredSource(owner, catalogContext, base, originalRows, originals) {
+  const { tile, item, entry, offline, converted } = owner;
+  const selected = entry.imageSource.base;
+  const attachment = originalRows.get(base?.attachmentId);
+  const bytes = originals.get(base?.attachmentId);
+  const current = offline.stageOriginal ? currentUnresolvedArchiveSource(item) :
+    currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex);
+  const convertedRow = offline.convertedRow;
+  const valid = current === offline && offline.ready === catalogContext.ready &&
+    entry.printedSource === offline.printedSource && compositionBindingIsCurrent(item, entry.binding) &&
+    offline.canonicalId === tile.canonicalId && offline.artworkId === tile.artworkId &&
+    base?.artworkId === tile.artworkId && sameSourceValue(tile.copyIds, item.copyIds) &&
+    (convertedRow
+      ? !offline.stageOriginal && base.provenance === CONVERTED_CATALOG_PROVENANCE &&
+        converted?.attachment === convertedRow && acceptedConvertedBaseOf(selected) === converted &&
+        restoredConvertedPaints.has(converted) && sameSourceValue(converted.copyIds, tile.copyIds) &&
+        sameImageDescriptor(attachment, convertedRow) && offline.matchesConverted(bytes)
+      : !converted && !Object.hasOwn(base, 'provenance') &&
+        genuineInstalledCatalogSource(item.restoredSource, item.cardJson, item.artIndex) === offline &&
+        sameImageDescriptor(attachment, offline.originalRow) &&
+        sameImageDescriptor(genuineCatalogOriginalOf(selected), offline.originalRow) &&
+        sameImageBytes(bytes, offline.copyBytes()));
+  if (!valid) throw new ProjectError('binding-unavailable', { slot: 'images',
+    reason: convertedRow ? 'converted-base-owner' : 'selected-original',
+    tileId: tile.tileId, editGroupId: tile.editGroupId, copyIds: tile.copyIds });
+}
+
 async function prepareLiveCheckedFronts(attempt) {
   const { publication, owners, controller, assetMode, view, back, catalogContext, catalogExpectations, isCurrent } = attempt;
   const { doc, sourceRevision } = publication.frame;
@@ -6699,6 +6783,7 @@ async function prepareLiveCheckedFronts(attempt) {
   let attemptedGenerations = null;
   const receiptOwner = Object.freeze({});
   const receipts = new Map();
+  const markedQuality = new Map();
   const catalogSources = new Map();
   const catalogRecoveries = new Map();
   const unresolvedRecoveries = new Map();
@@ -6716,8 +6801,7 @@ async function prepareLiveCheckedFronts(attempt) {
     if (marked) {
       const index = publication.frame.tiles.findIndex(({ base }) => isConvertedImageSource(base));
       if (index === -1) throw new ProjectError('changed');
-      if (typeof prepareMarkedLiveAttempt !== 'function' ||
-          !catalogContext || !catalogExpectations || owners.some(({ offline }) => offline)) {
+      if (typeof prepareMarkedLiveAttempt !== 'function' || !catalogContext || !catalogExpectations) {
         throw convertedImageRefusal(publication.frame.tiles[index], index, 'converted-base-front-material');
       }
     }
@@ -6781,19 +6865,25 @@ async function prepareLiveCheckedFronts(attempt) {
         throw error;
       }
     }
-    const tileInputs = owners.map(({ tile, item, model, entry, offline, live, unresolved, converted }) => {
+    const tileInputs = owners.map((owner) => {
+      const { tile, item, model, entry, offline, live, unresolved, converted } = owner;
       affected = tile;
       const { editGroupId } = tile;
       const settingsRow = byTile.get(tile.tileId);
       const catalog = offline ?? live ?? unresolved;
+      if (marked && offline) {
+        assertMarkedRestoredSource(owner, catalogContext, imageByTile.get(tile.tileId)?.base, originalRows, artCapture.originals);
+      }
       let setNumber = catalog?.printedSource.setNumber ?? null;
       let ordinaryOriginal = catalog?.ordinaryOriginal.digits ?? '';
       if (marked && converted) {
-        const source = selectedArtworkState(item)?.owner?.source;
+        const source = offline?.convertedRow ? offline : selectedArtworkState(item)?.owner?.source;
         const base = imageByTile.get(tile.tileId)?.base;
         setNumber = entry.printedSource.setNumber;
-        if (!source || source.pictureOrigin !== CONVERTED_CATALOG_PROVENANCE || source.ready !== catalogContext.ready ||
-            !selectedSourceMatches(item, source) || !Number.isSafeInteger(setNumber) || setNumber <= 0 ||
+        if (!source || source.ready !== catalogContext.ready ||
+            (offline ? offline.convertedRow !== converted.attachment
+              : source.pictureOrigin !== CONVERTED_CATALOG_PROVENANCE || !selectedSourceMatches(item, source)) ||
+            !Number.isSafeInteger(setNumber) || setNumber <= 0 ||
             acceptedConvertedBaseOf(entry.imageSource.base) !== converted ||
             base?.provenance !== CONVERTED_CATALOG_PROVENANCE || base.artworkId !== tile.artworkId ||
             base.attachmentId !== converted.attachment.id || !sameSourceValue(converted.copyIds, tile.copyIds)) {
@@ -7056,9 +7146,9 @@ async function prepareLiveCheckedFronts(attempt) {
         }
         if (layer.front !== front || layer.material !== material || !watch.isCurrent()) throw new ProjectError('changed');
         layer.assertCurrent();
-        // Repainting this actual target retires any older receipt for it.
-        // Stage the new evidence privately until every copy is qualified.
-        if (entry.checkedFrontReceipt) {
+        // Keep the old witness for an installed JPEG until all marked
+        // fronts have painted and the new evidence can replace it.
+        if (!marked && entry.checkedFrontReceipt) {
           retireCheckedFrontReceipt(entry);
           requireCurrent();
         }
@@ -7079,9 +7169,11 @@ async function prepareLiveCheckedFronts(attempt) {
           requirements: material.requirements, art: material.art, liveCatalogSource: live,
           catalogRecovery: catalogRecoveries.get(tile.tileId) ?? null,
           unresolvedCatalogSource: unresolved, unresolvedRecovery: unresolvedRecoveries.get(tile.tileId) ?? null,
+          ...(marked ? { qualification: admission, converted: owner.converted } : {}),
           isTargetCurrent, releaseTarget: target.release }));
         watch = null;
-        if (!marked) syncTileQuality(item, quality, false);
+        if (marked) markedQuality.set(entry, quality);
+        else syncTileQuality(item, quality, false);
       } catch (error) {
         // A failed live paint can transfer the layer's own unfinished release.
         // The outer catch then owns that exact retry, including its queue key.
@@ -7103,13 +7195,16 @@ async function prepareLiveCheckedFronts(attempt) {
       throw new ProjectError('changed');
     }
     if (marked) {
-      const targets = Object.freeze(owners.map(({ entry }) => {
+      const targets = Object.freeze(owners.map(({ entry, item, offline, converted }) => {
         const receipt = receipts.get(entry);
-        if (!receipt) throw new ProjectError('changed');
-        const { front, model, canvas, key, isTargetCurrent, releaseTarget } = receipt;
-        const { tileId, editGroupId, copyIds } = front;
+        if (!receipt?.isTargetCurrent()) throw new ProjectError('changed');
+        const { tileId, editGroupId, copyIds } = receipt.front;
+        const paint = offline?.convertedRow && restoredConvertedPaints.get(converted);
+        if (offline?.convertedRow && (!paint || acceptedConvertedBaseOf(entry.imageSource?.base) !== converted)) {
+          throw new ProjectError('changed');
+        }
         return Object.freeze({ owner: Object.freeze({ tileId, editGroupId, copyIds: Object.freeze([...copyIds]) }),
-          model, canvas, key, isTargetCurrent, releaseTarget });
+          entry, item, receipt });
       }));
       markedHandle.assertCurrent();
       markedHandle.savedBack?.assertCurrent();
@@ -7124,9 +7219,32 @@ async function prepareLiveCheckedFronts(attempt) {
       material = null;
       releaseImageOwner(release);
       requireCurrent();
-      if (!markedLiveFrontCohortIsCurrent(cohort)) throw new ProjectError('changed');
+      if (!markedBack.isCurrent() || targets.some(({ receipt }) => !receipt.isTargetCurrent())) {
+        throw new ProjectError('changed');
+      }
+
+      // Publish the new paint proofs together. Only the composition entries
+      // own the watches, and the installed JPEG follows its replacement
+      // proof before the previous entry watch is released.
+      const retiredTargets = targets.map(({ entry }) => entry.checkedFrontReceipt?.releaseTarget);
+      for (const { entry, item, receipt } of targets) {
+        const paint = restoredConvertedPaints.get(receipt.converted);
+        if (paint) paint.isCurrent = receipt.isTargetCurrent;
+        entry.checkedFrontReceipt = receipt;
+        item.painted = receipt.key;
+      }
       markedLiveFrontCohort = cohort;
-      receipts.clear(); // Only the complete cohort now owns the target watches.
+      receipts.clear();
+      for (const dispose of retiredTargets) if (dispose) releaseImageOwner(dispose);
+      if (!markedLiveFrontCohortIsCurrent(cohort)) {
+        invalidateMarkedLiveFrontCohort();
+        return;
+      }
+      for (const { entry, item, receipt } of targets) {
+        if (markedLiveFrontCohort !== cohort || invalidMarkedLiveFrontCohorts.has(cohort)) break;
+        if (committedArtGroups.has(receipt.front.editGroupId)) receipt.canvas.style.visibility = '';
+        syncTileQuality(item, markedQuality.get(entry), false);
+      }
       return;
     }
     const retainedMaterial = material;
@@ -7250,6 +7368,8 @@ function expectsConvertedSaveBase(tile) {
   const entry = compositionRows.get(item);
   const base = entry?.imageSource?.base;
   if (isConvertedImageSource(base) && base.artworkId === tile.artworkId) return true;
+  const offline = currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex);
+  if (offline?.convertedRow && offline.artworkId === tile.artworkId) return true;
   return selectedArtworkFence(item) === 'converted' &&
     !(base?.kind === 'catalog' && base.artworkId === tile.artworkId &&
       compositionBindingIsCurrent(item, entry.binding) && imageBaseIsAvailable(item, base));
@@ -7280,7 +7400,8 @@ function markedSaveTargetIssue(tile, item, entry, index, evidence) {
     target = { owner: receipt.front, model: receipt.model, canvas: receipt.canvas };
   } else if (cohort?.qualification && cohort.publication === publication && cohort.publicationOperation === operation &&
       cohort.doc === doc && cohort.sourceRevision === sourceRevision) {
-    target = cohort.targets[index];
+    const marked = cohort.targets[index];
+    if (marked) target = { owner: marked.owner, model: marked.receipt.model, canvas: marked.receipt.canvas };
   }
   if (!target?.canvas || target.model !== item.model || target.owner?.tileId !== tile.tileId ||
       target.owner.editGroupId !== tile.editGroupId || !sameSourceValue(target.owner.copyIds, tile.copyIds)) return null;
@@ -7796,6 +7917,23 @@ function prepareProjectOriginalMaterial(candidate, frame, verified, bundle, back
       if (!bytes) throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'original-custody', attachmentId: id });
       return new Uint8Array(bytes);
     },
+    copyCatalogBase(row, front, provenance) {
+      assertCurrent();
+      const index = frame.rows.tiles.indexOf(row);
+      const base = row?.imageRow.base;
+      const drawn = plan.tiles[index];
+      const bytes = originals.get(base?.attachmentId);
+      if (frame.rows.projectVersion !== CONVERTED_PROJECT_VERSION || index < 0 || verified.fronts[index] !== front ||
+          !base || (base.provenance ?? null) !== provenance || drawn?.tileId !== row.tileId ||
+          drawn.editGroupId !== row.editGroupId || drawn.base?.artworkId !== row.artworkId ||
+          drawn.base.attachmentId !== base.attachmentId || !sameSourceValue(front.copyIds, row.copies.map(({ copyId }) => copyId)) ||
+          (provenance === CONVERTED_CATALOG_PROVENANCE && attachmentRows.get(base.attachmentId)?.mime !== 'image/jpeg') ||
+          !(bytes instanceof Uint8Array)) {
+        throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'selected-base-owner',
+          tileId: row?.tileId, editGroupId: row?.editGroupId });
+      }
+      return new Uint8Array(bytes);
+    },
     release() { closed = true; originals.clear(); verified.release(); },
   });
 }
@@ -8239,7 +8377,8 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
       }
       const artTile = material.art.plan.tiles[i];
       if (artTile?.tileId !== tile.tileId || artTile.editGroupId !== tile.editGroupId ||
-          !artTile.base || artTile.base.artworkId !== tile.artworkId || !sameSourceValue(artTile.base, row.imageRow.base) ||
+          !artTile.base || artTile.base.artworkId !== tile.artworkId ||
+          !sameSourceValue(artTile.base, drawingImageBase(row.imageRow.base)) ||
           artTile.mode !== row.group.imageRow.mode ||
           !sameSourceValue(artTile.values, row.group.imageRow[row.group.imageRow.mode]) ||
           !Object.is(artTile.values.frameOpacity, row.group.imageRow[row.group.imageRow.mode].frameOpacity)) {
@@ -8376,71 +8515,72 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
             throw new ProjectError('binding-unavailable', { slot: 'deck', reason: 'restore-catalog-source',
               tileId: tile.tileId, editGroupId: tile.editGroupId });
           }
-          const original = offline ? await offline.copyOriginal() : material.copyOriginal(originalId);
-          assertOwners();
-          const prefix = `data:${originalRow?.mime};base64,`;
-          if (!originalRow || (offline ? offline.originalRow !== originalRow || !IMAGE_MIMES.includes(originalRow.mime) :
-            originalRow.mime !== 'image/png') || !(original instanceof Uint8Array) || original.length !== originalRow.byteLength) {
+          const marked = row.imageRow.base?.provenance === CONVERTED_CATALOG_PROVENANCE;
+          const expected = marked ? offline?.convertedRow : offline?.originalRow;
+          if (!originalRow || (offline ? expected !== originalRow : originalRow.mime !== 'image/png') ||
+              (marked ? originalRow.mime !== 'image/jpeg' : !IMAGE_MIMES.includes(originalRow.mime))) {
             throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'restore-generated-original',
               tileId: tile.tileId, editGroupId: tile.editGroupId, attachmentId: originalId });
           }
+          const original = offline
+            ? await (marked ? offline.copyConverted() : offline.copyOriginal()) : material.copyOriginal(originalId);
+          assertOwners();
+          const prefix = `data:${originalRow.mime};base64,`;
+          if (!(original instanceof Uint8Array) || original.length !== originalRow.byteLength) {
+            throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'restore-generated-original',
+              tileId: tile.tileId, editGroupId: tile.editGroupId, attachmentId: originalId });
+          }
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            const finish = (complete, value) => {
+              signal.removeEventListener('abort', abort);
+              reader.onload = reader.onerror = reader.onabort = null;
+              complete(value);
+            };
+            const abort = () => {
+              finish(reject, new ProjectError('cancelled'));
+              reader.abort();
+            };
+            reader.onload = () => finish(resolve, reader.result);
+            reader.onerror = () => finish(reject, reader.error);
+            reader.onabort = () => finish(reject, new ProjectError('cancelled'));
+            if (signal.aborted) {
+              abort();
+              return;
+            }
+            signal.addEventListener('abort', abort, { once: true });
+            try {
+              reader.readAsDataURL(new Blob([original], { type: originalRow.mime }));
+            } catch (error) {
+              finish(reject, error);
+            }
+          });
+          assertOwners();
+          if (typeof dataUrl !== 'string' || !dataUrl.startsWith(prefix)) throw new ProjectError('changed');
           let currentBase;
           if (row.kind === 'custom') {
-            // The legacy creator remaps its type defaults when opened. Admit
-            // it only when those actual defaults preserve the checked base
-            // and generated original, including its Reset/preview behaviour.
-            currentBase = await generateCurrentModel({ cardJson: source.cardJson, artIndex: 0 }, view);
+            // Regenerate the type and printed facts against the checked embedded PNG.
+            // The receiving browser's logo rasterization cannot replace that attachment.
+            currentBase = await generateCurrentModel({
+              cardJson: source.cardJson, artIndex: 0, restoredSource: { dataUrl },
+            }, view);
             assertOwners();
             const generatedBase = compositionBase(currentBase);
-            if (!currentBase.artworkUrl?.startsWith(prefix) || setCodeReceiptOf(currentBase) !== null ||
+            if (currentBase.artworkUrl !== dataUrl || setCodeReceiptOf(currentBase) !== null ||
                 currentBase.setCode !== '' || currentBase.passcode !== '' ||
                 Object.keys(row.group.compositionRow.base).some((key) =>
                   !sameSourceValue(generatedBase[key], row.group.compositionRow.base[key]))) {
               throw new ProjectError('binding-unavailable', { slot: 'deck', reason: 'restore-local-base',
                 tileId: tile.tileId, editGroupId: tile.editGroupId });
             }
-            const generated = Uint8Array.from(atob(currentBase.artworkUrl.slice(prefix.length)), (byte) => byte.charCodeAt(0));
-            if (generated.length !== original.length || generated.some((byte, i) => byte !== original[i])) {
-              throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'restore-generated-editor-original',
-                tileId: tile.tileId, editGroupId: tile.editGroupId, attachmentId: originalId });
-            }
             for (const value of Object.values(currentBase)) if (Array.isArray(value)) Object.freeze(value);
-            Object.freeze(currentBase); // preserve the actual mapper receipt
+            Object.freeze(currentBase);
           } else {
-            // The native editor uses the item's stored base. Keep the exact
-            // original rather than looking up artwork or regenerating a logo.
-            const dataUrl = await new Promise((resolve, reject) => {
-              const reader = new FileReader();
-              const finish = (complete, value) => {
-                signal.removeEventListener('abort', abort);
-                reader.onload = reader.onerror = reader.onabort = null;
-                complete(value);
-              };
-              const abort = () => {
-                finish(reject, new ProjectError('cancelled'));
-                reader.abort();
-              };
-              reader.onload = () => finish(resolve, reader.result);
-              reader.onerror = () => finish(reject, reader.error);
-              reader.onabort = () => finish(reject, new ProjectError('cancelled'));
-              if (signal.aborted) {
-                abort();
-                return;
-              }
-              signal.addEventListener('abort', abort, { once: true });
-              try {
-                reader.readAsDataURL(new Blob([original], { type: originalRow.mime }));
-              } catch (error) {
-                finish(reject, error);
-              }
-            });
-            assertOwners();
-            if (typeof dataUrl !== 'string' || !dataUrl.startsWith(prefix)) throw new ProjectError('changed');
             currentBase = immutablePdfValue({ ...(offline?.currentBase ?? front.base), id: source.cardJson.id,
               artIndex: offline?.artIndex ?? 0, artworkCount: offline ? source.cardJson.card_images.length : 1,
               artworkUrl: dataUrl, artworkFallbackUrl: '' });
-            if (!offline) checkedLocalBases.set(currentBase, Object.freeze({ cardJson: source.cardJson }));
           }
+          if (!offline) checkedLocalBases.set(currentBase, Object.freeze({ cardJson: source.cardJson }));
           // Each linked tile keeps its own selected original, including a
           // base hidden by the shared foreground. The group never owns a
           // substitute base chosen from a sibling.
@@ -8489,15 +8629,19 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
             const bytes = new Uint8Array(original);
             // Transfer a private copy and the archived facts before the
             // candidate retires. Gallery URLs are identity metadata only.
+            const copyBytes = () => {
+              if (!currentOfflineSource(restoredSource, cardJson, artIndex)) throw new ProjectError('changed');
+              return new Uint8Array(bytes);
+            };
             const liveSource = Object.freeze({ instance: frame.nextDoc.instance, ready: catalog.ready,
-              cardJson, base: currentBase, artIndex, artworkId: offline.artworkId,
+              cardJson, base: currentBase, artIndex, artworkId: offline.artworkId, canonicalId: tile.canonicalId,
               ...(stageOriginal ? { stageOriginal, isCommittedCurrent } : { address }),
               provenance: offline.provenance, textLocale: offline.textLocale,
               localeProvenance: offline.localeProvenance, printedSource: offline.printedSource,
-              ordinaryOriginal: offline.ordinaryOriginal, originalRow, copyBytes() {
-                if (!currentOfflineSource(restoredSource, cardJson, artIndex)) throw new ProjectError('changed');
-                return new Uint8Array(bytes);
-              } });
+              ordinaryOriginal: offline.ordinaryOriginal,
+              ...(marked ? { convertedRow: originalRow, copyConverted: copyBytes,
+                matchesConverted: (other) => sameImageBytes(other, bytes) }
+                : { originalRow, copyBytes }) });
             checkedCatalogSources.set(restoredSource, liveSource);
           }
           live.set(tile.tileId, { currentBase, base: immutablePdfValue(built.base), model: immutablePdfValue(model),
@@ -8667,12 +8811,15 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         const ready = checkedTiles.live.get(tile.tileId);
         const binding = compositionBinding(item);
         const entry = compositionEntryOf(item, binding, ready.base, history.edits.get(item.editKey),
-          ready.currentBase, historyRowFor(item, historyPublished), ready.model, printedView, null, () => false);
+          ready.currentBase, historyRowFor(item, historyPublished), ready.model, printedView, null, ready.receipt.isTargetCurrent);
         const expected = row.group.compositionRow;
         const offline = currentOfflineSource(ready.restoredSource, item.cardJson, item.artIndex);
-        if (!entry.row || !entry.textSource || !entry.textRow || !entry.typographyRow || !entry.imageSource?.base ||
-            entry.imageSource.photo !== ready.photo || entry.imageSource.base.dataUrl !== ready.currentBase.artworkUrl ||
-            (offline && (entry.imageSource.base.original?.id !== offline.originalRow.id || entry.imageSource.base.artworkId !== tile.artworkId)) ||
+        const recordedBase = entry.imageSource?.base;
+        const offlineMatches = !offline || (recordedBase?.artworkId === tile.artworkId &&
+          (offline.convertedRow ? acceptedConvertedBaseOf(recordedBase)?.attachment === offline.convertedRow
+            : genuineCatalogOriginalOf(recordedBase)?.id === offline.originalRow.id));
+        if (!entry.row || !entry.textSource || !entry.textRow || !entry.typographyRow || !recordedBase ||
+            entry.imageSource.photo !== ready.photo || recordedBase.dataUrl !== ready.currentBase.artworkUrl || !offlineMatches ||
             entry.printedSource.sourceId !== null || entry.printedSource.setNumber !== row.settingsRow.setNumber ||
             entry.printedSource.sourcePrintedOriginal !== null ||
             Object.keys(expected.base).some((key) => !sameSourceValue(entry.row.base[key], expected.base[key])) ||
@@ -8689,10 +8836,16 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
       for (const { editGroupId, values } of imageFrame.byEdit) {
         if (artGroups.has(editGroupId) && values !== artGroups.get(editGroupId).values) throw new ProjectError('changed');
       }
+      const restoredMarks = Object.freeze(imageFrame.tiles.filter(({ base }) => isConvertedImageSource(base))
+        .map(({ tileId, editGroupId, copyIds, canonicalId, artworkId, base }) => Object.freeze({
+          tileId, editGroupId, copyIds, canonicalId, artworkId, provenance: CONVERTED_CATALOG_PROVENANCE,
+          attachment: base.converted.attachment,
+        })));
       let closed = false;
       const requirePublished = () => {
         if (closed || imagePublication?.publication !== publication || !imageFrameIsCurrent(imageFrame) ||
-            (frame.rows.tiles.some((tile) => tile.settingsRow.unresolvedCatalogSource) && !isCommittedCurrent())) {
+            ((restoredMarks.length || frame.rows.tiles.some((tile) => tile.settingsRow.unresolvedCatalogSource)) &&
+              !isCommittedCurrent())) {
           throw new ProjectError('changed');
         }
       };
@@ -8714,7 +8867,7 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
           requirePublished();
           const result = bundle.art.captureCheckedProject(rows, { acceptsBlank: () => false });
           requirePublished();
-          return result;
+          return restoredMarks.length ? { ...result, convertedCatalogRows: restoredMarks } : result;
         },
         lease() {
           requirePublished();
@@ -8965,7 +9118,8 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
       if (!fact) continue;
       requireCurrent();
       const staged = art.bundle.restoredOriginalOf(row.tileId);
-      if (frame.rows.projectVersion !== UNRESOLVED_PROJECT_VERSION || !staged || !Object.isFrozen(staged) ||
+      if ((frame.rows.settingsRevision ?? frame.rows.projectVersion) !== UNRESOLVED_SETTINGS_REVISION ||
+          !staged || !Object.isFrozen(staged) ||
           staged.instance !== frame.nextDoc.instance ||
           staged.tileId !== row.tileId || staged.editGroupId !== row.editGroupId ||
           !sameSourceValue(staged.copyIds, row.copies.map(({ copyId }) => copyId)) ||
@@ -9143,25 +9297,10 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
   }
 }
 
-// This fixed startup dependency stays absent until an exact synchronous
-// activation route and its URL retirement contract have independent evidence.
-const startCheckedProjectDownload = null;
-
-function createMarkedProjectSaveFacet(startDownload) {
+function createMarkedProjectSaveFacet() {
   const captures = new WeakMap();
   const bindings = new WeakMap();
   const operations = new WeakSet();
-  const pendingCleanup = new Set();
-
-  function releaseDownloadOwner(release) {
-    try {
-      release();
-      pendingCleanup.delete(release);
-    } catch (error) {
-      pendingCleanup.add(release);
-      console.warn('[Projects] Checked download cleanup failed:', error);
-    }
-  }
 
   function remember(snapshot, cohort, refusalEvidence = null) {
     const marked = Object.hasOwn(snapshot, 'convertedCatalogSources');
@@ -9249,53 +9388,30 @@ function createMarkedProjectSaveFacet(startDownload) {
       }
       owner.submission = submission;
       owner.phase = 'setup';
-      let url;
-      let link;
-      let settled = false;
-      let safeToRevoke = false;
-      const revoke = () => URL.revokeObjectURL(url);
-      const releaseAfterUse = () => {
-        if (safeToRevoke) return;
-        safeToRevoke = true;
-        if (settled) releaseDownloadOwner(revoke);
+      const start = () => {
+        if (owner.phase !== 'setup') return false;
+        try {
+          requireCurrent(binding);
+        } catch {
+          owner.phase = 'refused';
+          return false;
+        }
+
+        owner.phase = 'unconfirmed';
+        const requested = downloadBlob(blob, name, {
+          keepAliveMs: 60_000,
+          requireCurrent: () => requireCurrent(binding),
+        });
+        if (requested === false) return;
+        // Match the ordinary status. This receipt acknowledges the guarded
+        // download request, with file completion owned by the browser.
+        owner.phase = 'started';
+        return submission;
       };
       try {
-        for (const release of [...pendingCleanup]) releaseDownloadOwner(release);
-        requireCurrent(binding);
-        url = URL.createObjectURL(blob);
-        link = document.createElement('a');
-        link.href = url;
-        link.download = name;
-        link.hidden = true;
-        document.body.append(link);
-        const requireOwnedStart = () => {
-          requireCurrent(binding);
-          if (owner.submission !== submission || !link.isConnected || link.parentNode !== document.body ||
-              link.getAttribute('href') !== url || link.download !== name) throw new ProjectError('changed');
-        };
-        const start = () => {
-          if (owner.phase !== 'setup' || settled) return false;
-          try {
-            requireOwnedStart();
-          } catch {
-            owner.phase = 'refused';
-            return false;
-          }
-          owner.phase = 'unconfirmed';
-          // A fixed starter owns reentrant activation and the URL use window.
-          // A click return cannot supply that contract.
-          const outcome = startDownload(Object.freeze({ submission, link, url, requireOwnedStart, releaseAfterUse }));
-          if (outcome === submission) owner.phase = 'started';
-          else if (outcome === false) owner.phase = 'refused';
-          return outcome;
-        };
         activate(submission, start);
       } finally {
         if (owner.phase === 'setup') owner.phase = 'refused';
-        if (owner.phase === 'refused') safeToRevoke = true;
-        settled = true;
-        if (link) releaseDownloadOwner(() => link.remove());
-        if (url && safeToRevoke) releaseDownloadOwner(revoke);
       }
     },
 
@@ -9334,8 +9450,7 @@ function initProject() {
   dom.cardEditModal?.addEventListener('close', () => {
     if (imagePublication?.frame.tiles.some(({ base }) => isConvertedImageSource(base))) scheduleImagePublication();
   });
-  const checkedLiveSave = typeof startCheckedProjectDownload === 'function' && typeof prepareMarkedLiveAttempt === 'function'
-    ? createMarkedProjectSaveFacet(startCheckedProjectDownload) : null;
+  const checkedLiveSave = typeof prepareMarkedLiveAttempt === 'function' ? createMarkedProjectSaveFacet() : null;
   const saveButton = document.getElementById('project-save-btn');
   const preparedRoots = new WeakSet();
   let project = null;
@@ -9516,7 +9631,9 @@ function initProject() {
       return heading?.isConnected && heading.parentNode === dom.previewGrid ? heading : null;
     },
   };
-  project = createProjectController(host, { checkedLiveSave: checkedLiveSave?.adapter ?? null });
+  project = createProjectController(host, {
+    checkedLiveSave: checkedLiveSave?.adapter ?? null, allowConvertedOpen: true,
+  });
   project.attach({
     saveButton,
     openButton: document.getElementById('project-open-btn'),
@@ -11143,6 +11260,11 @@ function bindEvents() {
     getShowNormal: () => state.showNormal,
     getAssetMode: () => state.assetMode,
     getArtSource: editorArtSource,
+    restoredCustomArtwork(item) {
+      const restored = item.restoredSource;
+      return isCustomCard(item.cardJson) && restored && !restored.offlineCatalog &&
+        checkedLocalBases.has(restored.base) ? restored.dataUrl : null;
+    },
     requiresArtSource: (item) => Boolean(item && committedArtGroups.has(
       pendingSplit?.item === item ? pendingSplit.sourceGroupId : item.editKey)),
     commitArtEdits,
@@ -11538,8 +11660,8 @@ function bindEvents() {
     try {
       snapshot = takeExportSnapshot();
     } catch (error) {
-      if (error instanceof ProjectError && error.details?.reason === 'converted-base-export-material') {
-        setStatus(t(state.lang, 'projectReason', { slot: 'images', detail: error.details.reason }), 'warn');
+      if (error instanceof ProjectError) {
+        setStatus(t(state.lang, 'projectReason', { reason: error.code, ...error.details }), 'warn');
         return;
       }
       console.error(error);
@@ -11758,8 +11880,7 @@ function bindEvents() {
 async function init() {
   cacheDom();
   applyTranslations();
-  // Resolve only the fixed P02 installer once, before any live preparation
-  // or project controller startup. The checked download facet stays closed.
+  // Resolve the fixed P02 installer before live preparation or project controller startup.
   if (typeof projectHostInputs.createLiveCheckedAttemptPreparer === 'function' &&
       typeof projectHostInputs.assertLiveCheckedSelectedBinding === 'function' &&
       typeof checkedRenderer.prepareCheckedLiveSelectedFront === 'function') {

@@ -527,7 +527,8 @@ export async function openOfflineCatalogModelSource({
   };
   assertCurrent();
   const projectVersion = frame.rows.projectVersion;
-  const isArchived = (row) => projectVersion === 3 && unresolvedSelectedCatalog(row);
+  const settingsVersion = frame.rows.settingsRevision ?? projectVersion;
+  const isArchived = (row) => settingsVersion === 3 && unresolvedSelectedCatalog(row);
   const kinds = new Set(frame.rows.tiles.filter((row) => !isArchived(row)).map(({ kind }) => kind));
   const sources = new Map();
   try {
@@ -582,11 +583,14 @@ export async function openOfflineCatalogModelSource({
         !originalId(artTile.base.attachmentId) || row.imageRow.base.attachmentId !== artTile.base.attachmentId) {
       refuse('restore-catalog-original-owner', row, 'images');
     }
+    const marked = row.imageRow.base.provenance === 'catalog-converted-jpeg';
     const id = artTile.base.attachmentId;
     const originalRows = material.art.rows.filter((entry) => entry.id === id);
     const metadata = originalRows[0];
     if (originalRows.length !== 1 || !frozenRecord(metadata) ||
-        !Number.isSafeInteger(metadata.byteLength) || metadata.byteLength <= 0) {
+        !Number.isSafeInteger(metadata.byteLength) || metadata.byteLength <= 0 ||
+        (projectVersion === 4 && typeof material.copyCatalogBase !== 'function') ||
+        (marked && (projectVersion !== 4 || archived || metadata.mime !== 'image/jpeg'))) {
       refuse('restore-catalog-original-custody', row, 'images');
     }
     const locale = frame.rows.language;
@@ -594,9 +598,9 @@ export async function openOfflineCatalogModelSource({
     let recovered;
     try {
       recovered = archived
-        ? archivedUnresolvedModel(row, front.base, settings, locale, projectVersion)
+        ? archivedUnresolvedModel(row, front.base, settings, locale, settingsVersion)
         : checkedOfflineCatalogBase({ source, reference, row, checkedBase: front.base,
-          settings, language: locale, projectVersion });
+          settings, language: locale, projectVersion: settingsVersion });
     } catch (error) {
       assertCurrent();
       throw error;
@@ -612,9 +616,11 @@ export async function openOfflineCatalogModelSource({
         throw new ProjectError('changed');
       }
     };
-    const copyOriginal = async () => {
+    const copySelected = async () => {
       assertTileCurrent();
-      const retained = material.copyOriginal(id);
+      const retained = projectVersion === 4
+        ? material.copyCatalogBase(row, front, marked ? row.imageRow.base.provenance : null)
+        : material.copyOriginal(id);
       if (!(retained instanceof Uint8Array) || retained.byteLength !== metadata.byteLength) {
         refuse('restore-catalog-original-custody', row, 'images');
       }
@@ -637,7 +643,7 @@ export async function openOfflineCatalogModelSource({
     // Validate the independently retained original before exposing any
     // editable source. A caller may obtain an independent verified copy
     // through the same current owner while installing its actual artwork.
-    await copyOriginal();
+    await copySelected();
     assertTileCurrent();
     return Object.freeze({
       frame, operation, material, row, front, cardJson: card,
@@ -649,8 +655,9 @@ export async function openOfflineCatalogModelSource({
       lang: locale, magic: settings.useMagicWording, showNormal: settings.showNormal,
       currentBase, baseModel, composition,
       printedSource: Object.freeze({ sourceId: null, sourcePrintedOriginal: null, setNumber: row.settingsRow.setNumber }),
-      ordinaryOriginal, originalRow: metadata,
-      assertCurrent: assertTileCurrent, copyOriginal,
+      ordinaryOriginal, assertCurrent: assertTileCurrent,
+      ...(marked ? { convertedRow: metadata, copyConverted: copySelected }
+        : { originalRow: metadata, copyOriginal: copySelected }),
     });
   }
 
