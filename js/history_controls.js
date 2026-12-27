@@ -1246,9 +1246,9 @@ export function modeLabel(lang, mode) {
 
 /**
  * What a group's text is, in words: { source, language, reason, retry }. source names the base
- * (history or current) and, over it, edited text of unknown language; language tells when the text
- * is not in the requested language (no translation or a failed lookup); reason says why a catalog
- * card in Edison or GOAT shows no history or the TCG fallback; retry is true when a pack failed.
+ * (history or current). With manual text it also identifies the edits and keeps the locale or
+ * locale fallback inside the base attribution. reason explains unavailable history or the TCG
+ * fallback. retry is true when a pack failed.
  * Strings are '' when there is nothing to say. A row of a locally made card says nothing of history.
  */
 export function describeRow(row, { lang, globalMode, edits = null }) {
@@ -1257,7 +1257,6 @@ export function describeRow(row, { lang, globalMode, edits = null }) {
   const typed = edits
     ? [...MANUAL_KEYS, ...LITERAL_KEYS].some((k) => own(edits, k))
     : MANUAL_KEYS.some((k) => own(row.manual, k)) || LITERAL_KEYS.some((k) => own(row.literal?.manual ?? {}, k));
-  const source = typed ? t(lang, 'historyManualOver', { source: base }) : row.reason === 'not-applicable' ? '' : base;
   let language = '';
   if (row.history) {
     language = t(lang, 'historyLocale', { actual: code(row.history.locale) });
@@ -1268,10 +1267,13 @@ export function describeRow(row, { lang, globalMode, edits = null }) {
   } else if (row.current.locale !== null) {
     language = t(lang, 'historyLocale', { actual: code(row.current.locale) });
   }
+  const source = typed
+    ? t(lang, 'historyManualOver', { source: language ? `${base} (${language})` : base })
+    : row.reason === 'not-applicable' ? '' : base;
   const reason = REASON_KEYS[row.reason]
     ? t(lang, REASON_KEYS[row.reason], { mode: modeLabel(lang, mode), language: code(row.requestedLocale) })
     : '';
-  return { source, language, reason, retry: row.reason === 'data-unavailable' };
+  return { source, language: typed ? '' : language, reason, retry: row.reason === 'data-unavailable' };
 }
 
 /**
