@@ -1278,8 +1278,9 @@ export function describeRow(row, { lang, globalMode, edits = null }) {
  * A catalog tile's history control: a named native select (Same as global, then the three modes),
  * a caption that says the source, language and reason, the scope of the shared edits, and Retry
  * for a pack that failed. onChoice(choice) gets null for Same as global; onRetry() the Retry press.
- * update(row, { lang, globalMode, edits, copies }) shows a committed row. The caller places it
- * beside the tile's other actions; nothing of it is drawn on the card.
+ * update(row, { lang, globalMode, edits, copies }) shows a committed row. updateUnavailable
+ * shows the current choice and the host's missing-source or failed-projection status. The caller
+ * places the control beside the tile's other actions; nothing of it is drawn on the card.
  */
 export function createTileHistoryControl({ id, onChoice, onRetry }) {
   const root = document.createElement('div');
@@ -1307,24 +1308,32 @@ export function createTileHistoryControl({ id, onChoice, onRetry }) {
   select.addEventListener('change', () => onChoice(select.value === '' ? null : select.value));
   retry.addEventListener('click', () => onRetry());
 
-  function update(row, { lang, globalMode, edits = null, copies = 1 }) {
+  function render({ lang, globalMode, choice, message, canRetry }) {
     label.textContent = t(lang, 'historyTileLabel');
     const [inherit, ...modes] = select.options;
     inherit.textContent = t(lang, 'historyInherit', { mode: modeLabel(lang, globalMode) });
     modes.forEach((option) => {
       option.textContent = modeLabel(lang, option.value);
     });
-    const value = row.choice ?? '';
+    const value = choice ?? '';
     if (select.value !== value) select.value = value;
+    if (caption.textContent !== message) caption.textContent = message;
+    retry.textContent = t(lang, 'historyRetry');
+    if (!canRetry && document.activeElement === retry) select.focus();
+    retry.hidden = !canRetry;
+  }
+
+  function update(row, { lang, globalMode, edits = null, copies = 1 }) {
     const words = describeRow(row, { lang, globalMode, edits });
     const lines = [words.source, words.language, words.reason];
     if (copies > 1) lines.push(t(lang, 'historyScope', { count: copies }));
-    const message = lines.filter(Boolean).join(' · ');
-    if (caption.textContent !== message) caption.textContent = message;
-    retry.textContent = t(lang, 'historyRetry');
-    if (!words.retry && document.activeElement === retry) select.focus();
-    retry.hidden = !words.retry;
+    render({ lang, globalMode, choice: row.choice, message: lines.filter(Boolean).join(' · '), canRetry: words.retry });
   }
 
-  return { element: root, select, update };
+  function updateUnavailable({ lang, globalMode, choice, projectionFailed = false }) {
+    const message = t(lang, projectionFailed ? 'errataModeProjectionFailed' : 'historyCurrentUnavailable');
+    render({ lang, globalMode, choice, message, canRetry: false });
+  }
+
+  return { element: root, select, update, updateUnavailable };
 }

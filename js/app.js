@@ -1219,14 +1219,12 @@ function syncCardHistory(item, projection = historyPublished, copies = null) {
   }
   // Missing current source is not a C06 row. The genuine choice remains
   // available, with an explicit unavailable caption until a row can settle.
-  const [inherit, ...modes] = control.select.options;
-  control.element.querySelector('label').textContent = t(state.lang, 'historyTileLabel');
-  inherit.textContent = t(state.lang, 'historyInherit', { mode: modeLabel(state.lang, historyModeIntent) });
-  for (const option of modes) option.textContent = modeLabel(state.lang, option.value);
-  control.select.value = item.errataChoice ?? '';
-  control.element.querySelector('.history-caption').textContent = t(state.lang,
-    item.historyDrawFailed ? 'errataModeProjectionFailed' : 'historyCurrentUnavailable');
-  control.element.querySelector('.history-retry').hidden = true;
+  control.updateUnavailable({
+    lang: state.lang,
+    globalMode: historyModeIntent,
+    choice: item.errataChoice,
+    projectionFailed: item.historyDrawFailed,
+  });
 }
 
 function syncHistoryNotice() {
