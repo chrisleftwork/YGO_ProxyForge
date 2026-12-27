@@ -1236,8 +1236,9 @@ function chooseTextFit(box, action, undo) {
 /**
  * A field's Reset: a composition field goes back in the draft (to the generated value, or in the
  * card creator to what it held when the dialog opened), the Link markers and Rating together; a
- * C06 field deletes its manual key and reveals the generated value. Other
- * text fields take their untouched value. Nothing else changes.
+ * C06 field restores the copy creator's opening value and manual-key state.
+ * In other openings it clears the manual key and reveals the generated value.
+ * Other text fields take their untouched value.
  */
 function resetField(id) {
   if (!editingItem || !composition) return;
@@ -1248,13 +1249,21 @@ function resetField(id) {
     const field = FIELDS.find((f) => f.id === id);
     if (!field) return;
     if (CHECKED_MANUAL_KEYS.includes(id)) {
-      const base = dialogBase();
-      delete manualDraft[id];
-      field.write(fieldValues(base, field));
+      const copyOpening = custom?.context === 'copy';
+      const values = fieldValues(copyOpening ? custom.untouched : dialogBase(), field);
+      if (copyOpening && Object.hasOwn(custom.untouchedManual, id)) {
+        values[id] = custom.untouchedManual[id];
+        manualDraft[id] = values[id];
+      } else {
+        delete manualDraft[id];
+      }
+      field.write(values);
       if (custom) {
-        custom.values[id] = modelValue(base, id);
+        custom.values[id] = values[id];
         custom.lastShown[id] = custom.type;
-        if (id === 'typeLine') custom.userTypeLine = { line: base.typeLine, type: custom.type };
+        if (id === 'typeLine') {
+          custom.userTypeLine = copyOpening ? { ...custom.savedTypeLine } : { line: values[id], type: custom.type };
+        }
       }
     } else {
       field.write(fieldValues(untouchedValues(), field));
@@ -1899,6 +1908,7 @@ export async function openCardEditDialog(item, options = null) {
   if (customState) {
     customState.values = { ...current };
     customState.untouched = { ...current };
+    customState.untouchedManual = { ...nextManual };
     customState.savedTypeLine = { line: current.typeLine, type: customState.type };
     customState.userTypeLine = { ...customState.savedTypeLine };
   }
@@ -2211,6 +2221,7 @@ async function resetAllEdits() {
     if (custom) {
       custom.values = { ...base };
       custom.untouched = { ...base };
+      custom.untouchedManual = {};
       custom.lastShown = Object.fromEntries(FIELDS.map((field) => [field.id, custom.type]));
       custom.savedTypeLine = { line: base.typeLine, type: custom.type };
       custom.userTypeLine = { ...custom.savedTypeLine };
