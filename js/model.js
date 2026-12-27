@@ -1701,9 +1701,28 @@ export function selectedTitleProviderRequirement(plan) {
   };
 }
 
-function normalFrameNeedsProtectedInk(model, frameOpacity) {
-  return frameOpacity < 1 && model.cardCategory === 'monster' && model.frameType === 'normal' &&
-    (model.frameStyle ?? 'auto') === 'auto' && !model.isPendulum;
+const BAKED_STAT_FRAMES = new Set([
+  'normal', 'effect', 'fusion', 'ritual', 'synchro', 'xyz', 'dark-synchro',
+  'token', 'obelisk', 'slifer', 'ra', 'legendary-stats', 'pendulum-normal',
+  'pendulum-effect', 'pendulum-fusion', 'pendulum-ritual', 'pendulum-synchro', 'pendulum-xyz',
+]);
+const STATLESS_AUTO_FRAMES = new Set(['skill', 'token-no-stats', 'legendary']);
+
+function frameOpacityProtection(model, frameOpacity) {
+  if (frameOpacity >= 1 || model.frameType === 'link') return null;
+  const styled = (model.frameStyle ?? 'auto') !== 'auto';
+  const bakedStats = !styled && BAKED_STAT_FRAMES.has(model.frameType);
+  const stockStatless = !styled && STATLESS_AUTO_FRAMES.has(model.frameType);
+  // These faces already draw their details separately. A chosen foil or platinum
+  // rim uses the existing path. The default rim also needs an independent pass.
+  const hasIndependentInk = (styled && model.cardCategory === 'monster') ||
+    ['spell', 'trap'].includes(model.cardCategory);
+  const needsDefaultRim = hasIndependentInk && (model.border ?? 'normal') === 'normal';
+  if (!bakedStats && !stockStatless && !needsDefaultRim) return null;
+  return {
+    frameClip: [28, 28, 757, 1129],
+    inkBands: bakedStats ? [[61, 1073, 691, 7], [423, 1081, 259, 28]] : [],
+  };
 }
 
 /**
@@ -1725,7 +1744,7 @@ export function compositionDrawPlan(model, watermark = null,
   if (!isOpacity(frameOpacity)) throw new CompositionError('frameOpacity', 'range');
   const protectedLink = model.frameType === 'link' && frameOpacity < 1;
   const style = model.frameStyle ?? 'auto';
-  const protectedNormal = normalFrameNeedsProtectedInk(model, frameOpacity);
+  const frameProtection = frameOpacityProtection(model, frameOpacity);
   const link = protectedLink ? 'layered' : linkDrawMode(model);
   const donorCodes = protectedLink ? null : linkRatingDonorCodes(model);
   const lit = canonicalMarkers(model.linkArrows);
@@ -1752,7 +1771,7 @@ export function compositionDrawPlan(model, watermark = null,
       assetId: `icon:${protectedLink ? 'link-rating-glyph' : 'link-rating'}/${rating}`,
       rect: [...LINK_RATING_RECT],
     },
-    border: protectedLink || protectedNormal ? `border:${model.border ?? 'normal'}`
+    border: protectedLink || frameProtection ? `border:${model.border ?? 'normal'}`
       : model.border && model.border !== 'normal' ? `border:${model.border}` : null,
     attribute: ATTRIBUTE_KEYS.includes(attribute)
       ? {
@@ -1766,10 +1785,7 @@ export function compositionDrawPlan(model, watermark = null,
     logo: watermark?.effectLogo ? 'logo:effect' : null,
     // The same accepted C07 opacity must select the source plan before the
     // owner seals material. At opacity one preserve the existing stock plan.
-    ...(protectedNormal ? { normalProtection: {
-      frameClip: [28, 28, 757, 1129],
-      inkBands: [[61, 1073, 691, 7], [423, 1081, 259, 28]],
-    } } : {}),
+    ...(frameProtection ? { frameProtection } : {}),
     ...(protectedLink ? { linkProtection: {
       frameClip: [28, 28, 757, 1129],
       ink: [

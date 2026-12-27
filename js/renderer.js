@@ -936,27 +936,29 @@ function protectInk(ctx, rect = [0, 0, ctx.canvas.width, ctx.canvas.height]) {
   if (rect[2] > 0 && rect[3] > 0) ctx.putImageData(inkContrastPixels(ctx, rect), rect[0], rect[1]);
 }
 
-function protectOrdinaryInk(ctx, box) {
-  const { x, y, width, maxHeight } = box;
-  // Preserve C08's effect-box clip: the protective edge, like the selected
-  // text itself, cannot extend beyond the measured box.
-  for (const rect of [
-    [0, 0, CARD_WIDTH, y],
-    [0, y, x, maxHeight],
-    [x, y, width, maxHeight],
-    [x + width, y, CARD_WIDTH - x - width, maxHeight],
-    [0, y + maxHeight, CARD_WIDTH, CARD_HEIGHT - y - maxHeight],
-  ]) protectInk(ctx, rect);
+function protectOrdinaryInk(ctx, boxes) {
+  // Each effect box owns its ink and halo, including on a Pendulum card.
+  let top = 0;
+  for (const { x, y, width, maxHeight } of boxes) {
+    for (const rect of [
+      [0, top, CARD_WIDTH, y - top],
+      [0, y, x, maxHeight],
+      [x, y, width, maxHeight],
+      [x + width, y, CARD_WIDTH - x - width, maxHeight],
+    ]) protectInk(ctx, rect);
+    top = y + maxHeight;
+  }
+  protectInk(ctx, [0, top, CARD_WIDTH, CARD_HEIGHT - top]);
 }
 
 /**
- * Split the baked black divider and stat labels from the registered Normal
+ * Split the baked black divider and stat labels from a qualified stock
  * frame. Each band has a clean row of the same paper on both sides. Estimate
  * that local matte and extract the ink as coverage, leaving paper in the body.
  * Keep ordinary paper variation under 10 levels and reject an empty ink band.
  * Coordinates are at C05 size after the selected frame variant is scaled.
  */
-function splitNormalFrameInk(frameImg, { inkBands }, makeCanvas) {
+function splitFrameStatInk(frameImg, { inkBands }, makeCanvas) {
   const body = makeCanvas(CARD_WIDTH, CARD_HEIGHT);
   const bodyCtx = body.getContext('2d', { willReadFrequently: true });
   if (!bodyCtx) throw new OrdinaryTextUnavailable('art', 'protected-frame-unavailable');
@@ -1000,20 +1002,21 @@ function splitNormalFrameInk(frameImg, { inkBands }, makeCanvas) {
 
 function renderFrameAndBorder(ctx, plan, image, opacity, makeCanvas = inkCanvas) {
   const frame = image(plan.frame);
-  const normal = plan.normalProtection && splitNormalFrameInk(frame, plan.normalProtection, makeCanvas);
+  const protection = plan.frameProtection;
+  const stats = protection?.inkBands.length ? splitFrameStatInk(frame, protection, makeCanvas) : null;
   ctx.save();
   try {
     ctx.globalAlpha = opacity;
-    renderFrameLayer(ctx, normal?.body ?? frame, (plan.normalProtection ?? plan.linkProtection)?.frameClip);
+    renderFrameLayer(ctx, stats?.body ?? frame, (protection ?? plan.linkProtection)?.frameClip);
   } finally {
     ctx.restore();
   }
   renderBorderLayer(ctx, plan.border ? image(plan.border) : null);
-  for (const { layer, left, top } of normal?.bands ?? []) ctx.drawImage(layer, left, top);
+  for (const { layer, left, top } of stats?.bands ?? []) ctx.drawImage(layer, left, top);
 }
 
 function needsProtectedInk(plan) {
-  return Boolean(plan?.linkProtection || plan?.normalProtection);
+  return Boolean(plan?.linkProtection || plan?.frameProtection);
 }
 
 function inkCanvas(width, height) {
@@ -1722,7 +1725,7 @@ export function embossTitlePixels(pixels, width, height) {
 }
 
 function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLayer = titleLayer,
-  protectedInk = false, checkedPatternMatte = false) {
+  protectedInk = false, frameOpacity = 1) {
   assertSelectedTitleCurrent(title);
   const { plan } = title;
   if (!plan.runs.length) return;
@@ -1740,8 +1743,7 @@ function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLaye
     if (!patternImage) throw titleFailure(title, plan.patternId, 'missing');
     // Reference pattern is laid over the actual frame/title background, then clipped to glyph alpha.
     fillCtx.drawImage(ctx.canvas, LAYOUT_CONFIG.title.x, 0, fill.width, fill.height, 0, 0, fill.width, fill.height);
-    const previewMatte = protectedInk && !title.assertMaterialCurrent;
-    if (previewMatte || checkedPatternMatte) {
+    if (frameOpacity < 1) {
       // Back the sampled title layer with the art matte before pattern blending.
       // An opaque backdrop keeps its pixels, and the glyph mask clips the matte.
       fillCtx.globalCompositeOperation = 'destination-over';
@@ -1762,7 +1764,7 @@ function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLaye
     } else fillCtx.fillStyle = recipe.fillStyle ?? autoColor;
     fillCtx.fillRect(0, 0, fill.width, fill.height);
   }
-  if (title.assertMaterialCurrent || (protectedInk && plan.patternId)) {
+  if (title.assertMaterialCurrent || (frameOpacity < 1 && plan.patternId)) {
     // A patterned title over a protected frame must retain its glyph alpha
     // in the preview as well as in checked output. Source-atop can
     // otherwise erase the name where the actual backdrop is transparent.
@@ -1820,7 +1822,7 @@ function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLaye
   }
 }
 
-function renderTextLayer(ctx, model, selectedTitle = null, namePatternImage = null, protectedInk = false) {
+function renderTextLayer(ctx, model, selectedTitle = null, namePatternImage = null, protectedInk = false, frameOpacity = 1) {
   const style = getModelFrameStyle(model);
   const compositionTitle = model.cardCategory === 'monster'
     ? COMPOSITION_TITLE_COLORS[model.frameStyle] : undefined;
@@ -1828,12 +1830,13 @@ function renderTextLayer(ctx, model, selectedTitle = null, namePatternImage = nu
 
   // 1. Card Title (selected C08 title or original native Small Caps).
   if (selectedTitle) {
-    paintSelectedTitle(ctx, model, selectedTitle, namePatternImage, titleColor, titleLayer, protectedInk);
+    paintSelectedTitle(ctx, model, selectedTitle, namePatternImage, titleColor, titleLayer, protectedInk, frameOpacity);
   }
   const target = ctx;
   if (protectedInk) {
     ctx = inkCanvas(CARD_WIDTH, CARD_HEIGHT).getContext('2d');
     if (!ctx) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
+    renderPendulumLayer(ctx, model);
   }
   if (!selectedTitle) {
     const cfg = LAYOUT_CONFIG.title;
@@ -1981,7 +1984,7 @@ function renderTextLayer(ctx, model, selectedTitle = null, namePatternImage = nu
   }
   ctx.restore();
   if (protectedInk) {
-    protectOrdinaryInk(ctx, fittedTextBoxes(model).find(box => box.key === 'desc'));
+    protectOrdinaryInk(ctx, fittedTextBoxes(model));
     target.drawImage(ctx.canvas, 0, 0);
   }
   return rowX;
@@ -2310,19 +2313,19 @@ async function prepareCardPaint(
     renderIconsLayer(ctx, model, plan, images, textView);
     renderEffectBoxLogoLayer(ctx, plan.logo ? images.get(plan.logo) : null, watermark);
     if (textView) {
-      if (styledStats && model.frameType !== 'legendary') {
+      if (styledStats && model.frameType !== 'legendary' && !needsProtectedInk(plan)) {
         ctx.fillStyle = '#111111';
         ctx.fillRect(65, 1075, 684, 2);
       }
       if (selectedTitle) {
         paintSelectedTitle(ctx, model, selectedTitle, images.get(selectedTitle.plan.patternId),
-          getModelFrameStyle(model).title, titleLayer, needsProtectedInk(plan));
+          getModelFrameStyle(model).title, titleLayer, needsProtectedInk(plan), frameOpacity);
       }
       textView.paintTo(ctx);
     } else {
-      renderPendulumLayer(ctx, model);
+      if (!needsProtectedInk(plan)) renderPendulumLayer(ctx, model);
       const bottomRowFreeX = renderTextLayer(ctx, model, selectedTitle,
-        selectedTitle ? images.get(selectedTitle.plan.patternId) : null, needsProtectedInk(plan));
+        selectedTitle ? images.get(selectedTitle.plan.patternId) : null, needsProtectedInk(plan), frameOpacity);
       renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX, needsProtectedInk(plan));
     }
     if (!isCurrent()) throw new Error('Artwork source changed during paint');
@@ -3288,7 +3291,7 @@ async function registerRetainedTypographyFace(material, identity, registration, 
  * output owner authenticates its private target and checked frame background
  * through paintTo's currentness predicate, including the texture sample.
  */
-export async function prepareCheckedSelectedTitle(front, material, assetMode, artMode = null) {
+export async function prepareCheckedSelectedTitle(front, material, assetMode, frameOpacity = 1) {
   if (!ordinaryRecord(front) || !ordinaryRecord(front.model) || !Object.isFrozen(front) ||
       !Object.isFrozen(front.model) || !Object.isFrozen(material) || !ordinaryRecord(front.front) ||
       !Object.isFrozen(front.front) || !Array.isArray(material?.fronts) || !Object.isFrozen(material.fronts) ||
@@ -3303,8 +3306,6 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, ar
   const plan = front.front.titlePlan;
   const drawPlan = front.front.drawPlan;
   const protectedInk = needsProtectedInk(drawPlan);
-  const checkedPatternMatte = Boolean(drawPlan?.linkProtection ||
-    (artMode === 'normal' && drawPlan?.normalProtection));
   if (JSON.stringify(plan) !== JSON.stringify(selectedTitlePlan(front.model)) ||
       JSON.stringify(front.front.providerRequirement) !== JSON.stringify(selectedTitleProviderRequirement(plan))) {
     throw new OrdinaryTextUnavailable('name', 'invalid-owner-material');
@@ -3535,7 +3536,7 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, ar
             ctx.shadowColor = 'transparent';
             ctx.filter = 'none';
             paintSelectedTitle(ctx, front.model, title, pattern, getModelFrameStyle(front.model).title,
-              makeLayer, protectedInk, checkedPatternMatte);
+              makeLayer, protectedInk, frameOpacity);
             assertCurrent();
           } finally {
             ctx.restore();
@@ -3709,10 +3710,18 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
     }
   };
   const fits = [];
+  // The styled divider shares the stat-label layer for protected frames.
+  if (protectedInk && !measureOnly && projection.roles.some(row => row.input.role === 'statLabel')) {
+    ctx.fillStyle = '#111111';
+    ctx.fillRect(65, 1075, 684, 2);
+  }
   let inkProtected = false;
   const protectText = () => {
     assertCurrent();
-    if (!measureOnly) protectOrdinaryInk(ctx, projection.roles.find(row => row.input.role === 'desc').geometry);
+    if (!measureOnly) {
+      const boxes = projection.roles.filter(row => row.geometry.kind === 'effect').map(row => row.geometry);
+      protectOrdinaryInk(ctx, boxes);
+    }
     assertCurrent();
     inkProtected = true;
   };
@@ -4437,7 +4446,7 @@ async function composeOwnedCheckedFront(front, material, {
       }
     }
     const ordinary = await acquire(() => prepareCheckedOrdinaryText(front, material));
-    const title = await acquire(() => prepareCheckedSelectedTitle(front, material, requested, art.mode));
+    const title = await acquire(() => prepareCheckedSelectedTitle(front, material, requested, art.values.frameOpacity));
     if (ordinary?.front !== front || ordinary.material !== material ||
         Boolean(title) !== Boolean(sourcePlan.titlePlan) || (title && (title.front !== front || title.material !== material))) {
       throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
@@ -4522,7 +4531,7 @@ async function composeOwnedCheckedFront(front, material, {
       renderEffectBoxLogoLayer(ctx, image(plan.logo), { effectLogo: true });
       completeImage(plan.logo);
     }
-    if (styledStats && model.frameType !== 'legendary') {
+    if (styledStats && model.frameType !== 'legendary' && !needsProtectedInk(plan)) {
       ctx.fillStyle = '#111111';
       ctx.fillRect(65, 1075, 684, 2);
     }

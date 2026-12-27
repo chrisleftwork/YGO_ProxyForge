@@ -1414,7 +1414,11 @@ async function drawPreview() {
           if (current()) {
             clearPublishedPreview(host.getLang());
             showPreviewStatus([], host.getLang());
-            if (dom.artPreviewNotice) setArtNotice(dom.artPreviewNotice, 'artPreviewUnavailable');
+            const protectedFrameUnavailable = err instanceof OrdinaryTextUnavailable &&
+              err.detail.role === 'art' && err.detail.reason === 'protected-frame-unavailable';
+            if (dom.artPreviewNotice) {
+              setArtNotice(dom.artPreviewNotice, protectedFrameUnavailable ? 'artProtectedFrameUnavailable' : 'artPreviewUnavailable');
+            }
             console.warn('[CardEdit] Checked draft preview unavailable:', err);
           }
           continue;

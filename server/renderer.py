@@ -333,14 +333,35 @@ def frame_source_id(model: dict[str, Any]) -> str:
     return f"frame:{frame_type}"
 
 
-def _normal_frame_needs_protected_ink(model, frame_opacity):
-    return (frame_opacity < 1 and model.get("cardCategory") == "monster" and model.get("frameType") == "normal"
-            and (model.get("frameStyle") or "auto") == "auto" and not model.get("isPendulum"))
+_BAKED_STAT_FRAMES = {
+    "normal", "effect", "fusion", "ritual", "synchro", "xyz", "dark-synchro",
+    "token", "obelisk", "slifer", "ra", "legendary-stats", "pendulum-normal",
+    "pendulum-effect", "pendulum-fusion", "pendulum-ritual", "pendulum-synchro", "pendulum-xyz",
+}
+_STATLESS_AUTO_FRAMES = {"skill", "token-no-stats", "legendary"}
+
+
+def _frame_opacity_protection(model, frame_opacity):
+    frame = model.get("frameType")
+    if frame_opacity >= 1 or frame == "link":
+        return None
+    styled = (model.get("frameStyle") or "auto") != "auto"
+    baked_stats = not styled and frame in _BAKED_STAT_FRAMES
+    stock_statless = not styled and frame in _STATLESS_AUTO_FRAMES
+    category = model.get("cardCategory")
+    has_independent_ink = (styled and category == "monster") or category in ("spell", "trap")
+    needs_default_rim = has_independent_ink and (model.get("border") or "normal") == "normal"
+    if not baked_stats and not stock_statless and not needs_default_rim:
+        return None
+    return {
+        "frameClip": (28, 28, 757, 1129),
+        "inkBands": ((61, 1073, 691, 7), (423, 1081, 259, 28)) if baked_stats else (),
+    }
 
 
 def _protected_frame_ink(model, frame_opacity):
-    return ((model["frameType"] == "link" and frame_opacity < 1)
-            or _normal_frame_needs_protected_ink(model, frame_opacity))
+    return (frame_opacity < 1 and model.get("frameType") == "link"
+            or _frame_opacity_protection(model, frame_opacity) is not None)
 
 
 def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | None = None,
@@ -351,7 +372,7 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
     if not is_opacity(frame_opacity):
         raise CompositionModelError("frameOpacity", "range")
     protected_link = model.get("frameType") == "link" and frame_opacity < 1
-    protected_normal = _normal_frame_needs_protected_ink(model, frame_opacity)
+    frame_protection = _frame_opacity_protection(model, frame_opacity)
     style = model.get("frameStyle") or "auto"
     link = "layered" if protected_link else link_draw_mode(model)
     lit = [c for c in LINK_MARKER_ORDER if c in (model.get("linkArrows") or ())]
@@ -386,7 +407,7 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
         "donor": {"assetId": "frame:link/" + "-".join(donor), "rect": _LINK_RATING_BOX} if donor else None,
         "markers": markers,
         "digit": digit,
-        "border": f"border:{border}" if protected_link or protected_normal or border != "normal" else None,
+        "border": f"border:{border}" if protected_link or frame_protection or border != "normal" else None,
         "attribute": {"assetId": f"attribute:{attribute}", "rect": (ATTR_X, ATTR_Y, ATTR_SIZE, ATTR_SIZE)}
         if attribute in ATTRIBUTE_KEYS
         else None,
@@ -394,11 +415,8 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
         "spellTrapIcon": f"icon:{icon}" if fits else None,
         "logo": "logo:effect" if (watermark or {}).get("effectLogo") else None,
     }
-    if protected_normal:
-        plan["normalProtection"] = {
-            "frameClip": (28, 28, 757, 1129),
-            "inkBands": ((61, 1073, 691, 7), (423, 1081, 259, 28)),
-        }
+    if frame_protection is not None:
+        plan["frameProtection"] = frame_protection
     if protected_link:
         # The frame surface alone fades; these independent ink sources are
         # requested by the same owner plan as its visible markers and rim.
@@ -623,8 +641,8 @@ def _ink_contrast_halo(image, own, close_image):
     return halo
 
 
-def _split_normal_frame_ink(image, plan, own, close_image):
-    # Mirror splitNormalFrameInk. Each baked ink band lies between two clean
+def _split_frame_stat_ink(image, plan, own, close_image):
+    # Mirror splitFrameStatInk. Each baked ink band lies between two clean
     # rows of the same paper. Extract black coverage from that local matte.
     size = (CARD_WIDTH, CARD_HEIGHT)
     body = own(image.copy() if image.size == size else image.resize(size, Image.Resampling.LANCZOS))
@@ -664,25 +682,31 @@ def _split_normal_frame_ink(image, plan, own, close_image):
     return body, layers
 
 
-def _protect_ordinary_ink(layer, box, own, close_image):
-    # As in the browser, retain the measured effect box as a separate clip
-    # so no protective edge extends its visible text outside that rectangle.
-    x, y, width, height = (box[key] for key in ("x", "y", "width", "maxHeight"))
-    for rect in (
-        (0, 0, CARD_WIDTH, y),
-        (0, y, x, y + height),
-        (x, y, x + width, y + height),
-        (x + width, y, CARD_WIDTH, y + height),
-        (0, y + height, CARD_WIDTH, CARD_HEIGHT),
-    ):
+def _protect_ordinary_ink(layer, boxes, own, close_image):
+    # Match the browser clip for ordinary text and each effect box.
+    def protect(rect):
         if rect[2] <= rect[0] or rect[3] <= rect[1]:
-            continue
+            return
         ink = own(layer.crop(rect))
         halo = _ink_contrast_halo(ink, own, close_image)
         halo.alpha_composite(ink)
         layer.paste(halo, rect[:2])
         close_image(halo)
         close_image(ink)
+
+    top = 0
+    for box in boxes:
+        x, y, width, max_height = (box[key] for key in ("x", "y", "width", "maxHeight"))
+        bottom = y + max_height
+        for rect in (
+            (0, top, CARD_WIDTH, y),
+            (0, y, x, bottom),
+            (x, y, x + width, bottom),
+            (x + width, y, CARD_WIDTH, bottom),
+        ):
+            protect(rect)
+        top = bottom
+    protect((0, top, CARD_WIDTH, CARD_HEIGHT))
 
 
 def _styled_link_rating(img: Image.Image) -> Image.Image:
@@ -2304,13 +2328,15 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             assert_current()
 
         protected_ink = _protected_frame_ink(model, frame_opacity)
+        if protected_ink and any(row["input"]["role"] == "statLabel" for row in projection["roles"]):
+            ImageDraw.Draw(layer).rectangle((65, 1075, 748, 1076), fill="#111111")
         ink_protected = False
 
         def protect_text():
             nonlocal ink_protected
             assert_current()
-            box = next(row["geometry"] for row in projection["roles"] if row["input"]["role"] == "desc")
-            _protect_ordinary_ink(layer, box, own, close_image)
+            boxes = [row["geometry"] for row in projection["roles"] if row["geometry"]["kind"] == "effect"]
+            _protect_ordinary_ink(layer, boxes, own, close_image)
             assert_current()
             ink_protected = True
 
@@ -3096,12 +3122,12 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
     """
     return _prepare_checked_selected_title(
         job, front, operation=operation, generation=generation, is_current=is_current,
-        pattern_identity=pattern_identity, frame_opacity=frame_opacity, art_mode=art_mode,
+        pattern_identity=pattern_identity, frame_opacity=frame_opacity,
     )
 
 
 def _prepare_checked_selected_title(job, front, *, operation, generation, is_current, pattern_identity,
-                                    frame_opacity, art_mode=None, pdf=None):
+                                    frame_opacity, pdf=None):
     from .pdf_builder import Job, prepare_job_face, prepare_job_title_material
 
     if pdf is None and (type(job) is not Job or operation is None or type(generation) is not int or generation < 0
@@ -3488,9 +3514,7 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                             if pattern_lease is not None and pattern_lease.pattern_image() is not pattern:
                                 raise source_failure(plan["patternId"], "invalid")
                             fill = own(canvas.crop((60, 0, 60 + _TITLE_LAYER_WIDTH, _TITLE_LAYER_HEIGHT)))
-                            draw_plan = snapshot["drawPlan"]
-                            if draw_plan.get("linkProtection") or (
-                                    art_mode == "normal" and draw_plan.get("normalProtection")):
+                            if frame_opacity < 1:
                                 # Match the browser matte on the temporary title layer before blending.
                                 matte = own(Image.new("RGBA", fill.size, "#121212"))
                                 matte.alpha_composite(fill)
@@ -3829,8 +3853,8 @@ def paint_pdf_front(front, art, *, image_variants, pack_images, originals, font_
 
 
 def _checked_protected_frame(model, plan, opacity):
-    # Only the independently sealed Link surface and protected sources
-    # can use this separate opacity pass; other held frames still refuse.
+    # An approved split or an independently selected border and ink must
+    # cover the frame opacity pass; other combinations still refuse.
     styled_stats = model["cardCategory"] == "monster" and model["frameStyle"] != "auto" and model["frameType"] != "link"
     if opacity != 1 and not _protected_frame_ink(model, opacity) and not (plan["border"] and
             (styled_stats or model["cardCategory"] in ("spell", "trap"))):
@@ -4163,7 +4187,7 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         title = acquire(lambda: _prepare_checked_selected_title(
             job, front, operation=operation, generation=generation, is_current=child_current,
             pattern_identity=material["patternIdentity"] if pdf is None else None,
-            frame_opacity=values["frameOpacity"], art_mode=art["mode"], pdf=pdf))
+            frame_opacity=values["frameOpacity"], pdf=pdf))
         if ordinary is None or (title is None) != (title_plan is None):
             raise OrdinaryTextUnavailable("front", "invalid-owner-material")
         fits = ordinary["fits"]
@@ -4235,25 +4259,25 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             complete(asset_id)
 
         protection = plan.get("linkProtection")
-        normal_protection = plan.get("normalProtection")
-        normal_ink = ()
-        if not protection and not normal_protection:
+        frame_protection = plan.get("frameProtection")
+        stat_ink = ()
+        if not protection and not frame_protection:
             draw_source(plan["frame"], OVERFRAME_RECT, values["frameOpacity"])
         else:
             full_frame = source(plan["frame"])
-            if normal_protection:
-                full_frame, normal_ink = _split_normal_frame_ink(full_frame, normal_protection, own, close_image)
-            frame_clip = (normal_protection or protection)["frameClip"]
+            if frame_protection and frame_protection["inkBands"]:
+                full_frame, stat_ink = _split_frame_stat_ink(full_frame, frame_protection, own, close_image)
+            frame_clip = (frame_protection or protection)["frameClip"]
             x, y, w, h = frame_clip
             body = own(full_frame.crop((x, y, x + w, y + h)))
             draw_image(body, frame_clip, values["frameOpacity"])
             close_image(body)
-            if normal_protection:
+            if stat_ink:
                 close_image(full_frame)
             complete(plan["frame"])
         if plan["border"]:
             draw_source(plan["border"], OVERFRAME_RECT)
-        for ink_layer, position in normal_ink:
+        for ink_layer, position in stat_ink:
             stage.alpha_composite(ink_layer, position)
             close_image(ink_layer)
         if plan["donor"]:
@@ -4310,7 +4334,7 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             raise OrdinaryTextUnavailable("spellTrapHeader", "invalid-owner-material")
         if plan["logo"]:
             draw_source(plan["logo"], (314, 909, 185, 185), 0.065)
-        if styled_stats and model["frameType"] != "legendary":
+        if styled_stats and model["frameType"] != "legendary" and not plan.get("frameProtection"):
             ImageDraw.Draw(stage).rectangle((65, 1075, 748, 1076), fill="#111111")
         assert_current()
 
