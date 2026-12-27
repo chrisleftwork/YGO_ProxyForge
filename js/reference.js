@@ -840,18 +840,18 @@ export function onReferenceChange(listener) {
 // ---------------------------------------------------------------------------------------------
 // Offline editable catalog source. This separate derived resource opens from
 // caller-retained bytes of the approved local catalog projection.
-// Private B03a mount binding for the preserved B11b.3 pair.
+// Private companion binding for the reviewed B11c.4 pair.
 
 export const CATALOG_SOURCE = freeze({
   datasetId: 'pf-catalog-source',
-  version: '2026-12-14.catalog-source.b03a-b11b3.1',
+  version: '2026-12-14.catalog-source.b11c4.1',
   path: 'assets/reference/catalog-source.json',
-  sha256: 'c6ca6b44ee62c580a95a5b8551a6c9673fd2a6b689388cd39d7423d5aa91152c',
-  bytes: 11497515,
+  sha256: '1944ef3e9c7f109db0b09e95d81d0ba47a16e4a626778e8f8d732423a2f90b12',
+  bytes: 11497510,
   sourceSha256: '15d63d0f3e4645bebf7be02553f09031a75e6d833c223d1514704edb37f544a1',
-  referenceVersion: '2026-12-14.b11b.3',
-  manifestSha256: '823d0741d0251f279aef250b89c2243591495dd68cc9d684b53892fb7447393f',
-  indexSha256: '862591748d6bd03ebf42d00050ef0bf22a23bc60259dc62d6b811b3aa9da5f18',
+  referenceVersion: '2026-12-14.b11c.4',
+  manifestSha256: 'fa3373e101c2b06675900a83c6493c3575c67f9900d00ca891d1a31f0ec45a3a',
+  indexSha256: '63651b76f5b3a5c5c4a8fe2f87a478476e75fa3a307df134bb3f79325a7c9e0e',
 });
 
 export class CatalogSourceError extends Error {
