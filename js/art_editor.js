@@ -1586,7 +1586,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const name = event.target.dataset.artValue;
     if (!name) return;
     if (event.key === 'Enter') {
-      if (event.target.type === 'number') applyValue(name, Number(event.target.value));
+      onValueChange(event);
       return;
     }
     if (event.target.type !== 'range') return;
@@ -1612,7 +1612,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   function onValueChange(event) {
     const input = event.target;
-    if (input.dataset.artValue && input.type === 'number') applyValue(input.dataset.artValue, Number(input.value));
+    const name = input.dataset.artValue;
+    // The native number value keeps blank or incomplete entries uncommitted.
+    if (name && input.type === 'number') applyValue(name, input.valueAsNumber);
   }
 
   // ----- Gestures (pointer and touch; the value controls are their keyboard equivalents)
