@@ -5,7 +5,7 @@ const edison = Object.freeze({
   "version": "s1-f21784cd",
   "path": "edison_errata.json",
   "sha256": "f21784cd9b50c3670b7be34c57b952319876e1c1455e4c9eb44fd4f63dc28877",
-  "declarationSha256": "056ac52156ed99ded66733046417a90366496bb9002a57431aafc5d8c3e77111"
+  "declarationSha256": "485fabbf413caf895bc38d0355fd0ca30cf72130844ca367a4e55dc5a4bf4405"
 });
 
 const goat = Object.freeze({
@@ -13,17 +13,17 @@ const goat = Object.freeze({
   "version": "2026-12-18.b12a.r2",
   "path": "goat_errata.json",
   "sha256": "50b723ba53a0387bad3d2789b2eb95da2b5d2d3247b44ac9ef4eccd60c743354",
-  "declarationSha256": "056ac52156ed99ded66733046417a90366496bb9002a57431aafc5d8c3e77111"
+  "declarationSha256": "485fabbf413caf895bc38d0355fd0ca30cf72130844ca367a4e55dc5a4bf4405"
 });
 
 export const referenceExpectation = Object.freeze({
   "datasetId": "pf-reference",
-  "version": "2026-12-14.b11a.1",
+  "version": "2026-12-14.b11b.3",
   "manifestPath": "assets/reference/manifest.json",
-  "manifestSha256": "22d129bfb36e4326f798751a7c43cc7420872f12950b63ea32277e41603a686a",
+  "manifestSha256": "823d0741d0251f279aef250b89c2243591495dd68cc9d684b53892fb7447393f",
   "indexPath": "assets/reference/index.json",
-  "indexSha256": "7c9a05eaad906056eb4a54373c29b39649eb98466435fc47189af675b14f4a1a",
-  "declarationSha256": "056ac52156ed99ded66733046417a90366496bb9002a57431aafc5d8c3e77111"
+  "indexSha256": "862591748d6bd03ebf42d00050ef0bf22a23bc60259dc62d6b811b3aa9da5f18",
+  "declarationSha256": "485fabbf413caf895bc38d0355fd0ca30cf72130844ca367a4e55dc5a4bf4405"
 });
 
 export function historyExpectation(datasetId) {

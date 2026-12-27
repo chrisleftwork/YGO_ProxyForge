@@ -10,10 +10,10 @@ const freeze = Object.freeze;
 
 export const TOKEN_CATALOG_SOURCE = freeze({
   datasetId: 'pf-token-catalog-source',
-  version: '2026-12-14.token-catalog-source.1',
+  version: '2026-12-14.token-catalog-source.b03a-b11b3.1',
   path: 'assets/reference/token-catalog-source.json',
-  sha256: '0b4a2e0cf9a72b1da8b886d58f5f4d725afe3c727f5818ace8f83e79af5636eb',
-  bytes: 80791,
+  sha256: '3b6de3fa3d34b63fc56ccec0fdc414848b98fb51ce340bb885027fe6583bed5c',
+  bytes: 80813,
   registry: freeze({ path: 'token_stats.json', sha256: '585a5485404c7ce0a09509c23a47079ab27d0c75ec2e09bb2733cdb32a834cad', bytes: 12547 }),
   catalog: freeze({ datasetId: CATALOG_SOURCE.datasetId, version: CATALOG_SOURCE.version,
     path: CATALOG_SOURCE.path, sha256: CATALOG_SOURCE.sha256, bytes: CATALOG_SOURCE.bytes,
