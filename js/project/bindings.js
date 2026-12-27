@@ -28,6 +28,8 @@ import { validateDeck, defaultKeyOf, DeckStateError, SECTIONS, KINDS } from '../
 import { formatSetCode } from '../catalog.js';
 import { transferredRestoredOriginal } from '../art_editor.js';
 import { hasUploadedForeground } from '../art_placement.js';
+import { rebuildProjectSelection } from '../selection.js';
+import { olderProjectReference } from './reference_lineage.js';
 import {
   isKnownSource, sourcePath, variantFor, VARIANT_LOSSLESS, VARIANT_STANDARD, VARIANT_SHARED,
   loadCheckedLosslessAuthority,
@@ -2140,12 +2142,19 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   const dataRequires = checkRequiredTriples(dataNeed, listedData, ctx.declaration, issues);
   issues.finish();
 
-  const verified = await verifyRequirements(dataRequires, ctx.declaration, { readFile: ctx.readFile, signal: ctx.signal });
+  const savedReference = dataRequires.find((r) => r.id === REFERENCE_DATASET);
+  const installedReference = savedReference && ctx.declaration?.get(requireKey(savedReference));
+  const olderReference = detachedOpen && mode === 'open' && savedReference
+    ? olderProjectReference(savedReference.version, installedReference) : null;
+  const installedData = olderReference
+    ? dataRequires.map((r) => r === savedReference ? installedReference : r) : dataRequires;
+  const verified = await verifyRequirements(installedData, ctx.declaration, { readFile: ctx.readFile, signal: ctx.signal });
 
   // F5: catalog claims against the installed, verified C02 snapshot (independent of selectors)
   let reference = null;
   let unverified = [];
-  const refTriple = dataRequires.find((r) => r.id === REFERENCE_DATASET);
+  let rebasedSelection = null;
+  const refTriple = olderReference ? installedReference : savedReference;
   if (refTriple) {
     const bytes = referenceBytesOf(verified, refTriple.version);
     try {
@@ -2156,7 +2165,11 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
     if (reference.descriptor.datasetVersion !== refTriple.version) {
       throw new ProjectError('requires', { reason: 'version', kind: 'data', id: REFERENCE_DATASET, installed: reference.descriptor.datasetVersion });
     }
-    if (isRecord(records.selection.snapshot)) {
+    if (olderReference) {
+      const { data, problem } = rebuildProjectSelection(records.selection, owners, olderReference, reference);
+      if (problem) throw new ProjectError('slot', { slot: 'selection', ...problem });
+      rebasedSelection = data;
+    } else if (isRecord(records.selection.snapshot)) {
       const sel = records.selection;
       for (const key of C02_DESCRIPTOR) {
         if (sel.snapshot[key] !== reference.descriptor[key]) {
@@ -2185,7 +2198,7 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   // Verified installed datasets by ID, including their declared digests (C06 opens history packs
   // from these exact bytes and pins, never from the live app's loaded copies).
   const datasets = new Map();
-  for (const r of dataRequires) {
+  for (const r of installedData) {
     const key = requireKey(r);
     const digests = new Map(ctx.declaration.get(key).files.map(({ path, sha256 }) => [path, sha256]));
     datasets.set(r.id, { version: r.version, files: verified.get(key), digests });
@@ -2195,7 +2208,7 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   // (any shape problem has already been reported: issues.finish() above throws before this point)
   runProducer(after, 'text', records.text, owners, { ...local, reference, datasets });
   // A chosen Format or Banlist: P03 recomputes every row against the same verified view (X03)
-  const sel = records.selection;
+  const sel = rebasedSelection ?? records.selection;
   if (sel.formatId !== null || sel.banlistId !== null) {
     runProducer(after, 'selection', sel, owners, { ...local, reference, datasets });
   }
@@ -2257,6 +2270,7 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   );
   const checked = { owners, requires, reference, unverified, datasets, language, projectVersion,
     verifiedMaterials, nameRecipeMaterial,
+    ...(rebasedSelection === null ? {} : { rebasedSelection }),
     ...(mode === 'save' || projectVersion === CONVERTED_PROJECT_VERSION ? { settingsRevision } : {}) };
   return detachedOpen ? Object.freeze({ ...checked, editorEligibility: assetContext.editorEligibility }) : checked;
 }

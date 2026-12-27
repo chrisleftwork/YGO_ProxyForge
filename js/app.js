@@ -10077,7 +10077,8 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
     if (!selectionOwner) throw new ProjectError('binding-unavailable', { slot: 'selection', reason: 'restore-owner' });
     token = selectionOwner.prepareProjectSelection({ operation, nextDoc: frame.nextDoc,
       deckRecord: frame.rows.records.deck, owners: candidate.checked.owners,
-      data: frame.rows.records.selection, reference: candidate.checked.reference, host: hostBinding });
+      data: candidate.checked.rebasedSelection ?? frame.rows.records.selection,
+      reference: candidate.checked.reference, host: hostBinding });
     const projection = selectionOwner.selectionPresentation(token, operation);
     const scope = Object.freeze({ operation, instance: frame.nextDoc.instance, revision: frame.nextDoc.revision,
       locale: frame.rows.language, owner: hostBinding });

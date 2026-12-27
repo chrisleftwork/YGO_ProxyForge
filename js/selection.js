@@ -23,6 +23,7 @@
 
 import { DeckStateError, defaultKeyOf, tilesOf, validateDeck } from './deck_state.js';
 import { getReferenceState, loadReference, onReferenceChange, retryReference } from './reference.js';
+import { isRetiredReferenceChoice } from './project/reference_lineage.js';
 
 export const SELECTION_RECORD_VERSION = 1;
 
@@ -236,6 +237,9 @@ function sameSnapshot(left, right) {
   return firstDifference(left, right, DESCRIPTOR_KEYS) === null;
 }
 
+const knownFormat = (view, id) => view.format(id) || isRetiredReferenceChoice(view, 'formatId', id);
+const knownList = (view, id) => view.list(id) || isRetiredReferenceChoice(view, 'banlistId', id);
+
 /**
  * Checks a saved selection against the verified installed C02 view and the deck's owners
  * (js/project/bindings.js ownersOf): known IDs, the exact snapshot, one row per tile in
@@ -274,8 +278,8 @@ function checkSelection(data, { owners, reference } = {}) {
     add('data.snapshot', 'data-unavailable');
     return result();
   }
-  if (pair.formatId !== null && !reference.format(pair.formatId)) add('data.formatId', 'selection-key');
-  if (pair.banlistId !== null && !reference.list(pair.banlistId)) add('data.banlistId', 'selection-key');
+  if (pair.formatId !== null && !knownFormat(reference, pair.formatId)) add('data.formatId', 'selection-key');
+  if (pair.banlistId !== null && !knownList(reference, pair.banlistId)) add('data.banlistId', 'selection-key');
 
   const snap = firstDifference(data.snapshot, reference.descriptor, DESCRIPTOR_KEYS);
   if (snap !== null) add(snap === '' ? 'data.snapshot' : `data.snapshot.${snap}`, 'snapshot');
@@ -311,6 +315,42 @@ function checkSelection(data, { owners, reference } = {}) {
 /** Preserve the existing P13 validator result; private preparation also uses its recomputed rows. */
 export function validateSelection(data, context) {
   return checkSelection(data, context).problems;
+}
+
+/** Rebuild only the saved selector cache during an admitted C02 transition.
+ * The old descriptor identifies the archived record, never the authority for a query. */
+export function rebuildProjectSelection(data, owners, previous, reference) {
+  const pair = pairOf(data);
+  if (nothingChosen(pair)) return { data: EMPTY_SELECTION };
+  const snapshot = firstDifference(data.snapshot, previous.descriptor, DESCRIPTOR_KEYS);
+  if (snapshot !== null) {
+    return { problem: { path: snapshot ? `data.snapshot.${snapshot}` : 'data.snapshot', reason: 'snapshot' } };
+  }
+  for (const key of ['formatId', 'banlistId']) {
+    if (pair[key] !== null && !previous[key].includes(pair[key])) {
+      return { problem: { path: `data.${key}`, reason: 'selection-key' } };
+    }
+  }
+  const keysOf = (row, keys) => isObject(row) && Object.keys(row).length === keys.length &&
+    keys.every((key) => Object.hasOwn(row, key));
+  const nullableString = (value) => value === null || typeof value === 'string';
+  const nullableDate = (value) => value === null || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
+  const fact = (row) => typeof row.reason === 'string' && row.reason !== '' && nullableString(row.evidenceId);
+  for (const [i, { tileId, pool, restriction }] of data.byTile.entries()) {
+    if (!keysOf(pool, POOL_KEYS) || !['unchecked', 'in', 'out', 'unknown'].includes(pool.state) ||
+        !['none', 'format', 'linked', 'rolling', 'unlinked'].includes(pool.via) ||
+        ![null, 'TCG', 'OCG'].includes(pool.region) || !nullableDate(pool.cutoff) ||
+        !nullableDate(pool.releaseDate) || !fact(pool)) {
+      return { problem: { path: `data.byTile[${i}].pool`, reason: 'fields', tileId } };
+    }
+    if (!keysOf(restriction, RESTRICTION_KEYS) ||
+        !['unchecked', 'limited', 'unrestricted', 'unknown'].includes(restriction.state) ||
+        (restriction.state === 'limited' ? !LIMITS.includes(restriction.limit) : restriction.limit !== null) ||
+        !fact(restriction)) {
+      return { problem: { path: `data.byTile[${i}].restriction`, reason: 'fields', tileId } };
+    }
+  }
+  return { data: selectionData(reference, owners.tileOrder.map((tileId) => owners.tiles.get(tileId)), pair) };
 }
 
 export class SelectionError extends Error {
@@ -691,12 +731,6 @@ export function createSelection(options = {}) {
       if (difference !== null) {
         throw new SelectionError('snapshot', { path: difference === '' ? 'data.snapshot' : `data.snapshot.${difference}`, reason: 'snapshot' });
       }
-      if (chosen.formatId !== null && !ready.format(chosen.formatId)) {
-        throw new SelectionError('selection-key', { path: 'data.formatId', reason: 'selection-key' });
-      }
-      if (chosen.banlistId !== null && !ready.list(chosen.banlistId)) {
-        throw new SelectionError('selection-key', { path: 'data.banlistId', reason: 'selection-key' });
-      }
     }
     const nextPairGeneration = base.pairGeneration + 1;
     const binding = deriveBinding(nextDoc, chosen, nextPairGeneration, base.referenceState, base.state, null, rows);
@@ -894,10 +928,10 @@ export function createSelection(options = {}) {
       if (nothingChosen(pair)) return EMPTY_SELECTION;
       const view = readyView();
       if (!view) throw new SelectionError('unavailable', { path: 'data.snapshot', reason: 'data-unavailable' });
-      if (pair.formatId !== null && !view.format(pair.formatId)) {
+      if (pair.formatId !== null && !knownFormat(view, pair.formatId)) {
         throw new SelectionError('selection-key', { path: 'data.formatId', reason: 'selection-key' });
       }
-      if (pair.banlistId !== null && !view.list(pair.banlistId)) {
+      if (pair.banlistId !== null && !knownList(view, pair.banlistId)) {
         throw new SelectionError('selection-key', { path: 'data.banlistId', reason: 'selection-key' });
       }
       return selectionData(view, tilesOf(atDoc), pair);

@@ -364,9 +364,7 @@ export function prepareSelectionPresentation({ projection, scope, metadata } = {
     if (!object(projection.data.descriptor) || typeof projection.data.descriptor.sha256 !== 'string' ||
         typeof projection.data.descriptor.asOf !== 'string') bad();
   } else if (projection.data.descriptor !== null) bad();
-  if (bound && (projection.data.state !== 'ready' ||
-      (projection.pair.formatId !== null && !projection.formats.some((record) => record.id === projection.pair.formatId)) ||
-      (projection.pair.banlistId !== null && !projection.lists.some((record) => record.id === projection.pair.banlistId)))) bad();
+  if (bound && projection.data.state !== 'ready') bad();
 
   const seen = new Set();
   for (let index = 0; index < projection.tiles.length; index += 1) {
@@ -413,7 +411,9 @@ export function prepareSelectionPresentation({ projection, scope, metadata } = {
         }))),
       }));
     const selected = groups.flatMap((group) => group.options).find((option) => option.selected);
-    const fullText = held === null ? '' : selected?.label ?? '';
+    const heldMissing = held !== null && !selected
+      ? Object.freeze({ value: held, label: translate('selectionHeldOption', { id: held }) }) : null;
+    const fullText = selected?.label ?? heldMissing?.label ?? '';
     const record = held === null ? null : (spec.kind === 'format' ? ctx.formatById : ctx.listById).get(held);
     const note = record ? optionExplanation(spec.kind, record, translate) : '';
     const hint = records.some((item) => item.status === 'unsupported') ? translate('selectionHintUnsupported') : '';
@@ -425,7 +425,7 @@ export function prepareSelectionPresentation({ projection, scope, metadata } = {
       value: held ?? '',
       disabled: projection.data.state !== 'ready' && held === null,
       none: Object.freeze({ value: '', label: translate('selectionNone'), selected: held === null, disabled: false }),
-      heldMissing: null,
+      heldMissing,
       groups: Object.freeze(groups),
       fullText,
       summaryHidden: fullText === '',
@@ -869,6 +869,11 @@ function buildSelectionView({ mount, controller, translate, onAssetFault, doc },
       none.value = data.none.value;
       none.disabled = data.none.disabled;
       const options = [none];
+      if (data.heldMissing) {
+        const option = make('option', '', data.heldMissing.label);
+        option.value = data.heldMissing.value;
+        options.push(option);
+      }
       for (const group of data.groups) {
         const optgroup = make('optgroup');
         optgroup.label = group.region;

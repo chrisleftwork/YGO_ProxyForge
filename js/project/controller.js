@@ -151,6 +151,7 @@ export const MESSAGE_KEYS = Object.freeze([
   'projectReplaceBtn',
   'projectSaveFirstBtn',
   'projectOpened',
+  'projectOpenedUpdatedLists',
   'projectOpenErrorTitle',
   'projectSaveErrorTitle',
   'projectKeepIntro',
@@ -460,7 +461,7 @@ export function createProjectController(host, {
   }
 
   /** Finish an already committed Open. Ancillary UI failures cannot change its outcome. */
-  function finishOpened(op, file) {
+  function finishOpened(op, file, listsUpdated) {
     let committed = null;
     const currentBinding = () => hasCurrentBinding(op, committed);
     try {
@@ -471,7 +472,8 @@ export function createProjectController(host, {
       });
       effect('status', () => {
         if (!currentBinding()) return;
-        const message = host.t('projectOpened', { name: file.name || PROJECT_FILENAME });
+        const key = listsUpdated ? 'projectOpenedUpdatedLists' : 'projectOpened';
+        const message = host.t(key, { name: file.name || PROJECT_FILENAME });
         if (currentBinding()) view.status(message);
       });
     } finally {
@@ -1111,7 +1113,7 @@ export function createProjectController(host, {
       if (imageMaterial) checkedImageCandidates.delete(imageMaterial);
       if (prepared) effect('discard', () => host.discard(prepared));
       if (staged) discardStagedCustody(staged, operation, signal);
-      if (opened) finishOpened(op, file);
+      if (opened) finishOpened(op, file, candidate.checked.rebasedSelection !== undefined);
       else end(op, () => {
         if (draftInvalid) {
           focusInvalidDraft(op, focusBinding, draftFocus);
