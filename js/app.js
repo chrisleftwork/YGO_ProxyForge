@@ -7606,6 +7606,13 @@ function updateLiveCheckedFronts(publication) {
   const catalogContext = marked || owners.some(({ live, unresolved }) => live !== null || unresolved !== null)
     ? referenceContext : null;
   const catalogExpectations = marked || catalogContext ? historyExpectations : null;
+  // A restored receipt identifies the exact deeply frozen model used to
+  // build the initial key. All other models keep the full per-check comparison.
+  const restoredOwner = marked ? publication.restoredReceiptOwner : null;
+  const restoredWatermarkKey = restoredOwner && owners.every(({ entry, model }) => {
+    const receipt = entry?.checkedFrontReceipt;
+    return receipt?.owner === restoredOwner && receipt.model === model;
+  }) ? JSON.stringify(view.watermark) : null;
   const attempt = { publication, owners, controller, assetMode, view, values, back, catalogContext, catalogExpectations, isCurrent: null };
   attempt.isCurrent = () => liveFrontPreparation === attempt && !controller.signal.aborted &&
     imagePublication === publication && imageFrameIsCurrent(publication.frame) && imageCleanup.size === 0 &&
@@ -7622,7 +7629,8 @@ function updateLiveCheckedFronts(publication) {
       item.model === model && item.canvas === canvas && canvas.isConnected &&
       canvas.width === CARD_WIDTH && canvas.height === CARD_HEIGHT && !item.drawn &&
       !item.drawFailure && !item.historyDrawFailed && item.painted === preliminaryKey && item.paintedMode === assetMode &&
-      paintKey(model, state.watermark, assetMode) === key);
+      ((restoredWatermarkKey !== null && JSON.stringify(state.watermark) === restoredWatermarkKey) ||
+        paintKey(model, state.watermark, assetMode) === key));
   liveFrontPreparation = attempt;
   imagePublicationEpoch++;
   attempt.done = prepareLiveCheckedFronts(attempt);
@@ -9857,7 +9865,8 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         },
         release() { closed = true; bundle.art.release(); },
       });
-      stagedImages = { frame: imageFrame, operation: publication.operation, publication, restored: true };
+      stagedImages = { frame: imageFrame, operation: publication.operation, publication, restored: true,
+        restoredReceiptOwner: receiptOwner };
       imagePublication = stagedImages;
       for (const { item } of checkedTiles.owners) {
         const entry = compositionRows.get(item);
