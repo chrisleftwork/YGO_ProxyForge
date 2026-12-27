@@ -680,11 +680,17 @@ test('T04-2 (GH-03/A2): a Hi-Fi Effect frame cut to 300 bytes is refused before 
   await page.eval(`__h.addCustom('effect')`);
   await page.eval(`__h.addCustom('link', async () => __h.setValue(document.getElementById('card-edit-link-rating'), '3'))`);
   await settle(page);
+  await page.eval('__h.snap("standard")');
   const before = await look();
   await toggle();
   await settle(page);
   const warned = await warnedCards(before, [0, 1], 'the truncated Effect frame');
   assert.deepEqual(warned.map((w) => w.text), [await frameWarning(), await frameWarning()]);
+  await page.eval('__h.snap("fallback")');
+  // Sample the left frame strip away from artwork, attribute and text.
+  const frameDiffs = await page.eval('__h.cmp("standard", "fallback", [24, 300, 54, 650])');
+  assert.deepEqual(frameDiffs.slice(0, 2), [0, 0], 'both affected Effect frames match their Lo-Fi paint');
+  assert.ok(frameDiffs[2] > 1, 'the unaffected Link frame draws in Hi-Fi during the Effect fallback');
   assert.ok(srv.log.some((e) => e.rel === EFFECT && e.status === 200), 'served as 200, refused by the page');
   assert.deepEqual(await capturedResponses(1), [{ status: 200, type: 'image/webp', bytes: 300,
     sha256: createHash('sha256').update(cut).digest('hex') }], 'the actual first response is the original 300-byte WebP');
@@ -785,7 +791,8 @@ test('T04-2 (GH-03/A2): a Hi-Fi Effect frame cut to 300 bytes is refused before 
   assert.deepEqual(page.errors, []);
 });
 
-test('PDF-1 (browser): every page uses the click-time images; sealed fronts are drawn for the PDF', { skip: SKIP }, async () => {
+// PDF-1 observes the legacy FakePDF image recording. The checked binary writer has no FakePDF pages.
+test('PDF-1 (legacy FakePDF recording): every page uses the click-time images', { skip: SKIP }, async () => {
   await open({ [L('backs/Back_card_yugioh_OG.webp')]: { delayGet: 2500 } });
   await page.eval('__h.buildDeck()');
   // A fifth card whose text does not fit, so Export PDF stops to ask about it
@@ -917,41 +924,66 @@ test('PDF-1 (browser): every page uses the click-time images; sealed fronts are 
   assert.deepEqual(page.errors, []);
 });
 
-test('PDF-2 (browser): a Hi-Fi master that fails pauses the PDF: nothing is downloaded or saved until a choice; Export all Lo-Fi then prints it once', { skip: SKIP }, async () => {
-  await open({ [L('backs/Back_card_yugioh_OG.webp')]: { failGet: true } });
-  await page.eval('__h.buildDeck()');
-  await settle(page);
-  await page.eval('__h.snap("lofi"); __h.setBack("og")');
-  await toggle();
-  await settle(page);
-  const settings = await page.eval(`localStorage.getItem('gprx_settings')`);
-  const downloads0 = await page.eval('window.__downloads.length');
-  const anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
-  await page.eval('__h.exportPdf()');
-  await page.waitFor(`!document.getElementById('pdf-job-panel').hidden`, 20000, 'the PDF paused');
-  const panel = await page.eval(`({
-    retry: !document.getElementById('pdf-job-retry').hidden,
-    allStandard: !document.getElementById('pdf-job-all-standard').hidden,
-    mixed: !document.getElementById('pdf-job-mixed').hidden,
-    cancel: !document.getElementById('pdf-job-cancel').hidden,
-    rows: document.getElementById('pdf-job-disclosure').children.length })`);
-  assert.deepEqual({ ...panel, rows: panel.rows >= 1 }, { retry: true, allStandard: true, mixed: false, cancel: true, rows: true },
-    'Retry, Export all Lo-Fi and Cancel; mixed waits for two retries or 30 s');
-  assert.equal(await page.eval('window.__downloads.length'), downloads0, 'nothing downloaded');
-  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0, 'no download link was clicked while paused');
-  assert.equal(await page.eval(`localStorage.getItem('gprx_settings')`), settings, 'saved settings untouched');
-  assert.equal(await page.eval('__h.switchEl().checked'), true, 'Hi-Fi still on');
-  await click('pdf-job-all-standard');
-  await page.waitFor(`window.__downloads.length > ${downloads0}`, 20000, 'the PDF downloaded');
-  await page.waitFor(`(window.__anchorDownloads || 0) > ${anchorDownloads0}`, 20000, 'the PDF download link was clicked');
-  await page.waitFor('document.getElementById("pdf-job-panel").hidden', 20000, 'the panel closed');
-  assert.equal(await page.eval('window.__downloads.length'), downloads0 + 1, 'downloaded once');
-  assert.equal(await page.eval('window.__anchorDownloads || 0'), anchorDownloads0 + 1, 'the actual PDF download link was clicked once');
-  const rec = await page.eval('__h.pdfRecord()');
-  assert.deepEqual(rec.pages[0].map((im) => im.hash), await page.eval('Promise.all(__h.snaps.lofi.map(__h.hash))'), 'the Lo-Fi fronts');
-  assert.equal(JSON.parse(await page.eval(`localStorage.getItem('gprx_settings')`))['asset-mode-switch'], true, 'the click settings saved after the download');
-  assert.ok(assetRequests(page).includes('assets/backs/Back_card_yugioh_OG.webp'), 'the Lo-Fi back read');
-  assert.deepEqual(page.errors, []);
+test('PDF-2 (checked browser writer): a missing Hi-Fi back pauses export and Export all Lo-Fi produces one real PDF', { skip: SKIP }, async () => {
+  const master = L('backs/Back_card_yugioh_OG.webp');
+  const standard = 'assets/backs/Back_card_yugioh_OG.webp';
+  try {
+    await open({ [master]: { failGet: true } });
+    assert.equal(await page.eval('__h.addCustom("normal")'), 1);
+    await page.eval('__h.setBack("og")');
+    assert.equal(await toggle(), true);
+    await settle(page);
+    await page.waitFor(`!document.getElementById('export-pdf-btn').disabled`, 10000, 'Export PDF ready');
+    const settings = await page.eval(`localStorage.getItem('gprx_settings')`);
+    const downloads0 = await page.eval('window.__downloads.length');
+    const clicks0 = await page.eval('window.__anchorDownloads || 0');
+    const start = srv.log.length;
+    await click('export-pdf-btn');
+    await page.waitFor(`!document.getElementById('pdf-job-panel').hidden &&
+      !document.getElementById('pdf-job-all-standard').hidden`, 20000, 'the checked PDF paused with a Lo-Fi choice');
+    const panel = await page.eval(`({
+      retry: !document.getElementById('pdf-job-retry').hidden,
+      mixed: !document.getElementById('pdf-job-mixed').hidden,
+      cancel: !document.getElementById('pdf-job-cancel').hidden,
+      exportDisabled: document.getElementById('export-pdf-btn').disabled,
+      issue: document.getElementById('pdf-job-disclosure').textContent
+    })`);
+    assert.deepEqual([panel.retry, panel.mixed, panel.cancel, panel.exportDisabled], [true, false, true, true]);
+    assert.ok(panel.issue.includes(await words('qualityPartBack')), 'the affected back is disclosed');
+    assert.ok(srv.log.slice(start).some((e) => e.method === 'GET' && e.rel === master && e.status === 404),
+      'the current export read the unavailable master');
+    assert.equal(await page.eval('window.__downloads.length'), downloads0, 'no PDF Blob while paused');
+    assert.equal(await page.eval('window.__anchorDownloads || 0'), clicks0, 'no download click while paused');
+    assert.equal(await page.eval(`localStorage.getItem('gprx_settings')`), settings, 'saved settings untouched');
+    assert.equal(await page.eval('__h.switchEl().checked'), true, 'Hi-Fi still selected in the app');
+
+    await click('pdf-job-all-standard');
+    await page.waitFor(`document.getElementById('pdf-job-panel').hidden &&
+      (window.__anchorDownloads || 0) > ${clicks0}`, 25000, 'the same job publishes after the Lo-Fi choice');
+    assert.equal(await page.eval('window.__downloads.length'), downloads0 + 1, 'one published PDF Blob');
+    assert.equal(await page.eval('window.__anchorDownloads || 0'), clicks0 + 1, 'one intercepted download click');
+    assert.equal(await page.eval(`document.getElementById('pdf-job-status').textContent`), await words('pdfJobDoneLoFi'));
+    assert.ok(srv.log.slice(start).some((e) => e.method === 'GET' && e.rel === standard && e.status === 200),
+      'the standard back was available');
+    const pdf = await page.eval(`(async () => {
+      const blob = window.__downloads[${downloads0}];
+      return { type: blob.type, body: new TextDecoder('latin1').decode(await blob.arrayBuffer()) };
+    })()`);
+    assert.equal(pdf.type, 'application/pdf');
+    assert.match(pdf.body, /^%PDF-1\.4\n/);
+    assert.match(pdf.body, /\/Type \/Pages \/Count 2\b/, 'one front sheet and one back sheet');
+    assert.equal([...pdf.body.matchAll(/\/Subtype \/Image\b/g)].length, 2, 'the two card rasters are embedded');
+    const xref = /startxref\n(\d+)\n%%EOF\n$/.exec(pdf.body);
+    assert.ok(xref, 'complete PDF trailer');
+    assert.equal(pdf.body.slice(Number(xref[1]), Number(xref[1]) + 5), 'xref\n', 'the trailer locates the xref table');
+    assert.equal(await page.eval('__h.switchEl().checked'), true, 'the Lo-Fi choice applies only to this PDF');
+    assert.equal((await savedCopy())['asset-mode-switch'], true, 'the saved preference still requests Hi-Fi');
+    assert.equal(page.requests.some(({ method, url }) => method === 'POST' &&
+      /\/api\/(?:export-pdf|measure-text)/.test(new URL(url).pathname)), false, 'the browser makes the PDF locally');
+    assert.deepEqual(page.errors, []);
+  } finally {
+    srv.rules.delete(master);
+  }
 });
 
 // The switch's help and Escape (LL1-F-011). Each path starts from help seen visible, then requires
@@ -1348,7 +1380,7 @@ async function keptOn(before, what) {
 /** The warning text of a card whose Frame failed, in the page's language. */
 const frameWarning = async () => words('qualityTileFallback', { parts: await words('qualityPartFrame') });
 
-// The next PDF is made in Hi-Fi: its fronts are the tiles, which are not the Lo-Fi ones
+// Legacy FakePDF image-recording observation for the next Hi-Fi export.
 async function nextPdfHifi(what) {
   const anchorDownloads0 = await page.eval('window.__anchorDownloads || 0');
   const st = await page.eval('__h.exportPdf()');

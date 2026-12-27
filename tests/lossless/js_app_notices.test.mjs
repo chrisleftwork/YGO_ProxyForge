@@ -1,7 +1,7 @@
-// The status line when the messages that must be seen meet other work (LL1-F-002 … LL1-F-005): a
-// PDF that failed (CL-Q09) and Hi-Fi switched off because a file the cards shown needed failed
-// (P02, QA01), with a language refresh, an import and Refetch Token Stats running at the same
-// time. Headless Chrome over CDP, the app on a static subpath that answers like the local server:
+// The status line for PDF failures and scoped Hi-Fi fallback during a language refresh,
+// import or Refetch Token Stats (LL1-F-002 … LL1-F-005, CL-Q09 and QA01).
+// The PDF stubs cover the older separate measure-text and JSON export routes. The current
+// native single-request route needs its own observation. Headless Chrome on a static subpath:
 // every request the page makes is paused before it is sent (CDP Fetch). The app's own files go on
 // to the test server; /api/* and the card service are answered here, from fixtures, or held until
 // a test answers them; anything else fails. Nothing leaves the machine. The expected words are

@@ -74,6 +74,7 @@ const PACKS = { full: [], absent: MASTERS, 'without the Effect master': [EFFECT_
 let app;
 let srv;
 let page;
+let artworkFault;
 
 before(async () => {
   if (SKIP) return;
@@ -104,8 +105,13 @@ async function onRequest({ requestId, request }) {
   }
   // Artwork comes through the image proxy, with the card service's address as its url
   const image = url.hostname === 'wsrv.nl' ? url.searchParams.get('url') : url.hostname === 'images.ygoprodeck.com' ? url.pathname : '';
-  const color = ART[/(\d+)\.jpg$/.exec(image ?? '')?.[1]];
+  const artworkId = /(\d+)\.jpg$/.exec(image ?? '')?.[1];
+  const color = ART[artworkId];
   if (color) {
+    if (artworkFault?.id === artworkId) {
+      artworkFault.requests.push(url.href);
+      return fulfil(requestId, 503, 'text/plain', 'fixture artwork unavailable');
+    }
     return fulfil(requestId, 200, 'image/svg+xml',
       `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="rgb(${color})"/></svg>`);
   }
@@ -241,9 +247,9 @@ async function setLanguage(lang) {
 
 /**
  * A fresh page (no storage) at this size, in this language, with the pack as given, and the
- * fixture card loaded and drawn with its first artwork.
+ * fixture card loaded with its first artwork. The missing-artwork case checks its own outcome.
  */
-async function openDeck({ width = 1280, height = 800, lang = 'en', pack = 'full' } = {}) {
+async function openDeck({ width = 1280, height = 800, lang = 'en', pack = 'full', expectArtwork = true } = {}) {
   srv.rules.clear();
   for (const rel of PACKS[pack]) srv.rules.set(rel, { hide: true });
   await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -268,11 +274,43 @@ async function openDeck({ width = 1280, height = 800, lang = 'en', pack = 'full'
   await availabilitySettled();
   await page.eval('document.fonts.ready.then(() => true)');
   await settle(page);
-  assert.deepEqual(await artworkColor(), ART[CARD.id], 'the tile shows the fixture\'s first artwork');
+  if (expectArtwork) assert.deepEqual(await artworkColor(), ART[CARD.id], 'the tile shows the fixture\'s first artwork');
 }
 
 // The colour in the middle of the tile's artwork window
 const artworkColor = () => page.eval(`[...__h.pixels(__h.tiles()[0]).data.slice((500 * 813 + 406) * 4, (500 * 813 + 406) * 4 + 3)]`);
+
+test('A missing selected original is named on the tile and refuses PDF export before a job starts', { skip: SKIP }, async () => {
+  const selected = CARD.card_images[0];
+  const fault = { id: String(selected.id), requests: [] };
+  artworkFault = fault;
+  try {
+    await openDeck({ expectArtwork: false });
+    const warning = translate('en', 'qualitySelectedArtworkUnavailable', { name: CARD.name, artworkId: fault.id });
+    await page.waitFor(`(() => {
+      const tile = document.querySelector('#preview-grid .proxy-card-item');
+      const notice = tile?.querySelector('.tile-quality-warning');
+      return notice?.checkVisibility() && notice.querySelector('.tile-quality-text').textContent === ${JSON.stringify(warning)};
+    })()`, 10000, 'the settled warning names the selected original');
+    assert.ok(fault.requests.includes(selected.image_url_cropped), 'the selected direct original received the local fault');
+    assert.equal(await tiles(), 1, 'the card stays in the deck');
+
+    await page.waitFor(`!document.getElementById('export-pdf-btn').disabled`, 10000, 'Export PDF ready for the user');
+    const sideEffects = () => page.eval(`({
+      blobs: window.__downloads.length, clicks: window.__anchorDownloads || 0,
+      settings: localStorage.getItem('gprx_settings')
+    })`);
+    const before = await sideEffects();
+    await page.eval(`document.getElementById('export-pdf-btn').click()`);
+    const refusal = translate('en', 'pdfJobMissingPicture', { name: CARD.name });
+    await page.waitFor(`__h.status().text.includes(${JSON.stringify(refusal)})`, 10000, 'the named PDF refusal');
+    assert.match((await page.eval('__h.status()')).cls, /\bstatus-error\b/);
+    assert.equal(await page.eval(`document.getElementById('pdf-job-panel').hidden`), true, 'no PDF job starts');
+    assert.deepEqual(await sideEffects(), before, 'no PDF Blob, download click or settings change');
+  } finally {
+    artworkFault = null;
+  }
+});
 
 // U1: the page in each language
 
