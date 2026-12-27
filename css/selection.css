@@ -120,6 +120,11 @@
   object-fit: contain;
 }
 
+/* The hand PNG has transparent margins; enlarge its artwork without changing the 20 px slot. */
+.selection-marker--hand {
+  transform: scale(1.27);
+}
+
 /* The same meaning in words when an image cannot be shown */
 .selection-marker-text.is-fallback {
   max-width: 8em;

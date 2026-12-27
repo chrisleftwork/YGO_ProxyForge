@@ -217,6 +217,20 @@ test('P03 prepared presentation keeps literal option order and checked tile text
       'Not tied to a catalog card with verified identity. The results of the selected checks are unknown.',
       false, true, 'none', '', false],
   ]);
+  // Focused private check: the detached plan carries localized hover text before activation.
+  const expectedTooltips = {
+    en: 'Limited: at most one copy allowed by the selected Banlist.',
+    it: 'Limitata: al massimo una copia ammessa dalla Banlist selezionata.',
+    fr: 'Limitée : un exemplaire maximum autorisé par la Banlist sélectionnée.',
+    de: 'Limitiert: Höchstens eine Kopie ist laut ausgewählter Banlist erlaubt.',
+    pt: 'Limitada: no máximo uma cópia permitida pela Banlist selecionada.',
+  };
+  for (const [locale, tooltip] of Object.entries(expectedTooltips)) {
+    const localized = makePresentationInput(binding, { locale });
+    const localizedPlan = prepareSelectionPresentation({ projection: binding.projection, ...localized });
+    assert.equal(localizedPlan.tiles[0].markerTooltip, tooltip);
+    assert.equal(localizedPlan.tiles[2].markerTooltip, '');
+  }
   // Synthetic owner-confirmed asset-fault input; this does not assert that an icon was painted.
   const faultedInput = makePresentationInput(binding, { faultedMarkers: [1] });
   const faultedPlan = prepareSelectionPresentation({ projection: binding.projection, ...faultedInput });

@@ -26,10 +26,10 @@
 import { SUPPORTED_LANGS, t as uiText } from './i18n.js';
 
 const MARKERS = Object.freeze({
-  hand: Object.freeze({ file: 'out-of-pool.png', key: 'selectionMarkerOut' }),
-  0: Object.freeze({ file: 'limited-0.svg', key: 'selectionMarkerForbidden' }),
-  1: Object.freeze({ file: 'limited-1.svg', key: 'selectionMarkerLimited' }),
-  2: Object.freeze({ file: 'limited-2.svg', key: 'selectionMarkerSemiLimited' }),
+  hand: Object.freeze({ file: 'out-of-pool.png', key: 'selectionMarkerOut', tooltipKey: 'selectionMarkerTooltipOut' }),
+  0: Object.freeze({ file: 'limited-0.svg', key: 'selectionMarkerForbidden', tooltipKey: 'selectionMarkerTooltipForbidden' }),
+  1: Object.freeze({ file: 'limited-1.svg', key: 'selectionMarkerLimited', tooltipKey: 'selectionMarkerTooltipLimited' }),
+  2: Object.freeze({ file: 'limited-2.svg', key: 'selectionMarkerSemiLimited', tooltipKey: 'selectionMarkerTooltipSemiLimited' }),
 });
 
 const ICON_BASE = new URL('../assets/indicators/', import.meta.url);
@@ -460,6 +460,7 @@ export function prepareSelectionPresentation({ projection, scope, metadata } = {
       hasDescription: result.text !== '',
       marker: result.marker,
       markerMeaning: spec ? translate(spec.key) : '',
+      markerTooltip: spec ? translate(spec.tooltipKey) : '',
       markerFaulted: spec ? faulted.has(result.marker) : false,
     });
   });
@@ -765,17 +766,22 @@ function buildSelectionView({ mount, controller, translate, onAssetFault, doc },
     const spec = markerSpec(marker);
     if (!spec) { rec.slotSig = sig; return; }
     rec.marker = marker;
-    const meaning = make('span', failed ? 'selection-marker-text is-fallback' : 'selection-marker-text sr-only', translate(spec.key));
+    const meaning = make('span', 'selection-marker-text sr-only', translate(spec.key));
     if (failed) {
-      rec.slot.append(meaning);
+      const fallback = make('span', 'selection-marker-text is-fallback', translate(spec.key));
+      fallback.setAttribute('aria-hidden', 'true');
+      fallback.title = translate(spec.tooltipKey);
+      rec.slot.append(fallback, meaning);
       rec.slotSig = sig;
       return;
     }
     const src = markerAssetUrl(marker);
     const image = doc.createElement('img');
-    image.className = 'selection-marker';
+    image.className = marker === 'hand' ? 'selection-marker selection-marker--hand' : 'selection-marker';
     // The words beside it carry the meaning: one accessible meaning per mark
     image.alt = '';
+    image.setAttribute('aria-hidden', 'true');
+    image.title = translate(spec.tooltipKey);
     image.draggable = false;
     const token = rec.token;
     image.addEventListener('error', () => {
@@ -926,7 +932,10 @@ function buildSelectionView({ mount, controller, translate, onAssetFault, doc },
       if (data.marker !== 'none') {
         // Required marker meaning is already visible even if supplementary
         // image loading later fails or cannot be started.
-        rec.slot.append(make('span', 'selection-marker-text is-fallback', data.markerMeaning));
+        const fallback = make('span', 'selection-marker-text is-fallback', data.markerMeaning);
+        fallback.setAttribute('aria-hidden', 'true');
+        fallback.title = data.markerTooltip;
+        rec.slot.append(fallback, make('span', 'selection-marker-text sr-only', data.markerMeaning));
       }
     }
     faulted = new Set(faultedMarkers);
@@ -948,9 +957,11 @@ function buildSelectionView({ mount, controller, translate, onAssetFault, doc },
         const generation = controller.getState().generation;
         const token = rec.token;
         const image = doc.createElement('img');
-        image.className = 'selection-marker';
+        image.className = marker === 'hand' ? 'selection-marker selection-marker--hand' : 'selection-marker';
         image.style.display = 'none';
         image.alt = '';
+        image.setAttribute('aria-hidden', 'true');
+        image.title = meaning.title;
         image.draggable = false;
         const current = () => active() && rec.token === token && tiles.get(rec.tileId) === rec &&
           controller.getState().generation === generation && image.parentNode === rec.slot;
