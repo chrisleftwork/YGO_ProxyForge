@@ -57,6 +57,7 @@ import {
 } from './art_sources.js';
 import { tilesOf, validateDeck } from './deck_state.js';
 import { attachmentIdOf } from './project/attachments.js';
+import { getReferenceState } from './reference.js';
 
 // Retain the established editor export; pure checked-record validation uses the same error type.
 export { ArtStateError } from './art_placement.js';
@@ -885,9 +886,28 @@ export async function prepareLiveDocumentArt(doc, {
         const selected = typeof selectedId === 'string' && /^[1-9][0-9]*$/.test(selectedId);
         const cardId = cardJson?.id;
         const sourceId = cardJson?.sourceId;
+        const cardIdentity = (typeof cardId === 'string' || Number.isSafeInteger(cardId)) &&
+          /^[1-9][0-9]*$/.test(String(cardId));
+        let sameCatalogOwner = cardIdentity && String(cardId) === tile.canonicalId;
+        if (catalogTile && cardIdentity && !sameCatalogOwner) {
+          // The service can return a card under an alternate artwork passcode.
+          // C02 must identify both that passcode and the selected art as this tile's.
+          const reference = getReferenceState();
+          const view = reference.state === 'ready' ? reference.view : null;
+          const alias = view?.resolve(String(cardId));
+          sameCatalogOwner = alias?.match === 'alias' && alias.canonicalId === tile.canonicalId &&
+            view.artwork(tile.canonicalId, tile.artworkId) === tile.artworkId &&
+            view.tokenStatus(tile.canonicalId) === (tile.kind === 'catalogToken' ? 'token' : 'nonToken');
+          if (sameCatalogOwner) {
+            sourceAssertions.push(() => {
+              if (getReferenceState() !== reference) {
+                throw new ArtStateError('changed', { tileId: tile.tileId, reason: 'selected-original' });
+              }
+            });
+          }
+        }
         const identity = catalogTile
-          ? (typeof cardId === 'string' || Number.isSafeInteger(cardId)) && String(cardId) === tile.canonicalId &&
-            tile.artworkId === selectedId
+          ? sameCatalogOwner && tile.artworkId === selectedId
           : tile.kind === 'custom' && tile.artworkId === null && typeof cardJson?.customCard === 'string' &&
             (typeof sourceId === 'string' || Number.isSafeInteger(sourceId)) && /^[1-9][0-9]*$/.test(String(sourceId));
         if (!selected || !identity || typeof address !== 'string' || address === '' ||

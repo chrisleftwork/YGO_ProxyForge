@@ -3695,7 +3695,7 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
         if (ctx.font !== token.font) throw faceError(run.fontId, 'invalid');
         const shift = gapShifts.filter(({ cut }) => cut <= run.start).reduce((sum, gap) => sum + gap.extra, 0);
         if (g.kind === 'effect' &&
-            (baselineY - token.ascent < g.y || baselineY + token.descent > g.y + g.maxHeight ||
+            (baselineY - token.ascent < g.y - 1e-8 || baselineY + token.descent > g.y + g.maxHeight + 1e-8 ||
              x + (run.offsetX + shift + run.left) * scaleX < g.x - 1e-8 ||
              x + (run.offsetX + shift + run.right) * scaleX > g.x + g.width + 1e-8)) {
           throw new OrdinaryTextUnavailable(role, 'ink-outside-box', { roleIndex: result.row.ordinal,
@@ -3743,8 +3743,22 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
       fits.push(Object.freeze({ fit: Object.freeze({ ...layout.fit,
         omittedRanges: Object.freeze(layout.fit.omittedRanges.map((range) => Object.freeze([...range]))) }),
       rowSpans: Object.freeze(layout.rowSpans.map((span) => Object.freeze({ ...span }))), display: layout.display }));
+      // Nominal line advances and the font's actual ink can differ. Move the
+      // block only if all its measured ink fits with the existing line spacing.
+      const { y, maxHeight } = result.row.geometry;
+      let top = Infinity;
+      let bottom = -Infinity;
+      for (const { baselineY, row } of placement.paintRows) {
+        for (const { drawToken } of row.measure.paintRuns) {
+          top = Math.min(top, baselineY - drawToken.ascent);
+          bottom = Math.max(bottom, baselineY + drawToken.descent);
+        }
+      }
+      const minShift = y - top;
+      const maxShift = y + maxHeight - bottom;
+      const shift = minShift <= maxShift ? Math.min(maxShift, Math.max(minShift, 0)) : 0;
       for (const row of placement.paintRows) {
-        paint(result, row.x, row.baselineY, row.scaleX, row.gapShifts, row.row.measure.paintRuns);
+        paint(result, row.x, row.baselineY + shift, row.scaleX, row.gapShifts, row.row.measure.paintRuns);
       }
     } else {
       paint(result, placement.x, placement.baselineY, placement.scaleX, placement.gapShifts, result.measure.paintRuns);

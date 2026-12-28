@@ -2212,6 +2212,20 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
                                        "baselineY": g["y"] + measured["yOffset"] + metric["baselineOffset"],
                                        "scaleX": measured["ratio"],
                                        "gapShifts": [(end, extra) for _, end in gaps] if extra else []})
+                # Keep existing line spacing and move the measured block only
+                # when its full ink extent fits inside the box.
+                top, bottom = math.inf, -math.inf
+                for placement in paint_rows:
+                    baseline = placement["baselineY"]
+                    for run in placement["row"]["measure"]["paintRuns"]:
+                        top = min(top, baseline + run["top"])
+                        bottom = max(bottom, baseline + run["bottom"])
+                min_shift = g["y"] - top
+                max_shift = g["y"] + g["maxHeight"] - bottom
+                if min_shift <= max_shift:
+                    shift = min(max_shift, max(min_shift, 0))
+                    for placement in paint_rows:
+                        placement["baselineY"] += shift
                 result.update(layout=layout, paintRows=paint_rows)
                 fits.append(fit_receipt(layout, row["input"]["role"]))
             else:
@@ -2265,7 +2279,7 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             for run in runs:
                 offset = run["offsetX"] + sum(extra for cut, extra in placement["gapShifts"] if cut <= run["start"])
                 if g["kind"] == "effect" and (
-                    baseline + run["top"] < g["y"] or baseline + run["bottom"] > g["y"] + g["maxHeight"]
+                    baseline + run["top"] < g["y"] - 1e-8 or baseline + run["bottom"] > g["y"] + g["maxHeight"] + 1e-8
                     or x + (offset + run["left"]) * scale < g["x"] - 1e-8
                     or x + (offset + run["right"]) * scale > g["x"] + g["width"] + 1e-8
                 ):
