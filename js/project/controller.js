@@ -24,6 +24,7 @@
  *                                  quantity view. Allows existing drafts to reach C01 validation.
  *   pending({includeQuantityDrafts:true})
  *                                  strict later fence adds actual unresolved quantity drafts.
+ *   artworkPending()               optional passive read of the pending artwork fence for Save.
  *   commitDrafts()                 atomic C01 validation on the still-current old owner;
  *                                  {ok:true} or {ok:false,focus}. The optional focus capability
  *                                  checks exact refused input/epoch, guards native blur, returns
@@ -284,6 +285,7 @@ export function createProjectController(host, {
     : null;
   let seq = 0;
   let current = null; // { id, kind, abort, parent }
+  let clearArtworkPending = null;
 
   const env = () => host.env || {};
   const readFile = () => env().readFile || readInstalledFile;
@@ -307,12 +309,31 @@ export function createProjectController(host, {
   }
 
   /** Translate before the visible effect, then recheck the operation after any callback. */
-  function showStatus(allowed, key, params, options) {
+  function showStatus(allowed, key, params, options, saveArtwork = false) {
     effect('status', () => {
       if (!allowed()) return;
       const message = host.t(key, params);
-      if (allowed()) view.status(message, options);
+      const temporary = saveArtwork && host.artworkPending && view.temporaryStatus &&
+        params.operation === host.t('cardArtworkLabel');
+      if (!allowed()) return;
+      if (temporary) {
+        clearArtworkPending = view.temporaryStatus(message, options);
+        refreshArtworkPending();
+      } else {
+        view.status(message, options);
+      }
     });
+  }
+
+  function refreshArtworkPending() {
+    if (!clearArtworkPending || host.artworkPending()) return;
+    const clear = clearArtworkPending;
+    clearArtworkPending = null;
+    effect('status', clear);
+  }
+
+  function showPending(allowed, kind, parent, operation) {
+    showStatus(allowed, 'projectPending', { operation }, { error: true }, kind === 'save' && !parent);
   }
 
   /**
@@ -335,7 +356,7 @@ export function createProjectController(host, {
         : host.pending();
       if (!eligible()) return null;
       if (pend.length > 0) {
-        showStatus(eligible, 'projectPending', { operation: pend[0] }, { error: true });
+        showPending(eligible, kind, parent, pend[0]);
         return null;
       }
       const op = { id: ++seq, kind, abort: new AbortController(), parent, preparation, staging: kind === 'open' && !parent };
@@ -830,7 +851,7 @@ export function createProjectController(host, {
         return false;
       }
       if (error instanceof ProjectError && error.code === 'pending') {
-        operationStatus(op, 'projectPending', { operation: error.details.operation }, { error: true });
+        showPending(() => owned(op), 'save', parent, error.details.operation);
         return false;
       }
       try {
@@ -1155,7 +1176,7 @@ export function createProjectController(host, {
     });
   }
 
-  return { save, open, cancel, attach, busy: () => current !== null };
+  return { save, open, cancel, attach, refreshArtworkPending, busy: () => current !== null };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1165,30 +1186,35 @@ function createDialogUI(host) {
   let statusEl = null;
   let cancelBtn = null;
   let dialogEl = null;
-  let clearCurrentProgress = null;
+  let clearCurrentStatus = null;
 
   function mount(el) {
-    clearCurrentProgress = null;
+    clearCurrentStatus = null;
     statusEl = el;
   }
   function setStatus(text, { error = false } = {}) {
     if (!statusEl) return;
     statusEl.textContent = text;
-    clearCurrentProgress = null;
+    clearCurrentStatus = null;
     statusEl.classList.toggle('status-error', error);
     statusEl.classList.toggle('status-info', !error);
   }
-  function busy(text, onCancel, cancelLabel) {
-    setStatus(text);
+  function temporaryStatus(text, options) {
+    setStatus(text, options);
     if (!statusEl) return;
-    const progressNode = statusEl.firstChild;
-    const clearProgress = () => {
-      if (clearCurrentProgress === clearProgress && statusEl.firstChild === progressNode &&
+    const statusNode = statusEl.firstChild;
+    const clear = () => {
+      if (clearCurrentStatus === clear && statusEl.firstChild === statusNode &&
           statusEl.textContent === text) {
         setStatus('');
       }
     };
-    clearCurrentProgress = clearProgress;
+    clearCurrentStatus = clear;
+    return clear;
+  }
+  function busy(text, onCancel, cancelLabel) {
+    const clearProgress = temporaryStatus(text);
+    if (!statusEl) return;
     statusEl.setAttribute('aria-busy', 'true');
     // One Cancel button at a time: a newer operation replaces the superseded one's
     if (cancelBtn) cancelBtn.remove();
@@ -1334,5 +1360,5 @@ function createDialogUI(host) {
     if (invoker && invoker.isConnected) invoker.focus();
   }
 
-  return { mount, status: setStatus, busy, idle, dialog, focus, returnFocus };
+  return { mount, status: setStatus, temporaryStatus, busy, idle, dialog, focus, returnFocus };
 }

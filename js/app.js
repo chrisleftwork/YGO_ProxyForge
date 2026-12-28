@@ -4523,7 +4523,10 @@ async function uploadGroupPhoto(item, file) {
     if (noticeKey && current()) setStatus(t(state.lang, noticeKey, error?.details), 'warn');
     return;
   } finally {
-    if (photoUploads.get(key) === attempt) photoUploads.delete(key);
+    if (photoUploads.get(key) === attempt) {
+      photoUploads.delete(key);
+      scheduleImagePublication();
+    }
   }
 
   const url = URL.createObjectURL(blob);
@@ -6098,6 +6101,7 @@ function downloadBlob(blob, name, { keepAliveMs = 0, requireCurrent } = {}) {
 
 // P13's Save Project for the full committed deck (set when the project controller is there)
 let projectSaveHook = null;
+let refreshProjectArtworkPending = null;
 
 /** The review's Save Project: the whole committed deck, never the exchange's projection. */
 async function saveProjectFromExchange() {
@@ -6703,6 +6707,7 @@ function scheduleImagePublication() {
     } catch (error) {
       console.warn('[Images] Publication unavailable:', error);
     } finally {
+      refreshProjectArtworkPending?.();
       syncPdfExportControl();
     }
   });
@@ -11001,6 +11006,11 @@ function initProject() {
         },
       };
     },
+    artworkPending(settlingFront = null) {
+      return photoUploadIsPending() || state.deck.some((item) => photoOriginals.get(item.customArtUrl)?.pending) ||
+        Boolean(imagePreparation || (liveFrontPreparation && liveFrontPreparation !== settlingFront) ||
+          (deckDoc.copies.length === 0 && imagePublication) || imageCleanup.size);
+    },
     pending({ includeQuantityDrafts = false, settlingFront = null } = {}) {
       // Only the next top-level attempt may retry cleanup before P13 claims
       // and stamps its live revision. Child Save and later operation gates
@@ -11019,14 +11029,7 @@ function initProject() {
         pending.push(t(lang, 'editModalTitle'));
       }
       if (backPicking) pending.push(t(lang, 'backCustom'));
-      if (photoUploadIsPending() || state.deck.some((item) => photoOriginals.get(item.customArtUrl)?.pending)) {
-        pending.push(t(lang, 'cardArtworkLabel'));
-      }
-      if (imagePreparation || (liveFrontPreparation && liveFrontPreparation !== settlingFront) ||
-          (deckDoc.copies.length === 0 && imagePublication)) {
-        pending.push(t(lang, 'cardArtworkLabel'));
-      }
-      if (imageCleanup.size) pending.push(t(lang, 'cardArtworkLabel'));
+      if (host.artworkPending(settlingFront)) pending.push(t(lang, 'cardArtworkLabel'));
       if (quantityTransaction || quantityViewIncomplete || (includeQuantityDrafts && state.deck.some(hasQuantityDraft))) {
         pending.push(quantityPendingLabel());
       }
@@ -11188,6 +11191,7 @@ function initProject() {
     statusEl: document.getElementById('project-status'),
   });
   projectSaveHook = () => project.save({ invoker: saveButton });
+  refreshProjectArtworkPending = project.refreshArtworkPending;
   return project;
 }
 

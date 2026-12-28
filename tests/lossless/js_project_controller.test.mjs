@@ -303,6 +303,59 @@ test('installed material version, path, declaration digest, and actual bytes mus
   }
 });
 
+test('Save clears its artwork pending notice and a fresh click downloads after settlement', async () => {
+  let pending = 'cardArtworkLabel';
+  let status = null;
+  const f = fixture({
+    host: {
+      t: (key, params) => params?.operation ? key + ': ' + params.operation : key,
+      artworkPending: () => pending === 'cardArtworkLabel',
+      pending: () => pending ? [pending] : [],
+      env: { validators: {}, assetRequirements: () => [] },
+      capture: () => {
+        f.calls.capture++;
+        return {
+          instance: f.live.instance,
+          revision: f.live.revision,
+          deck: { version: 1, copies: [], editGroups: {} },
+          generatorOf: () => null,
+          sourceIdOf: () => null,
+          records: emptyRecords(),
+          originals: new Map(),
+        };
+      },
+    },
+    ui: {
+      status: (text) => { status = { text }; },
+      temporaryStatus: (text) => {
+        const notice = { text };
+        status = notice;
+        return () => { if (status === notice) status = null; };
+      },
+    },
+  });
+
+  assert.equal(await f.controller.save(), false);
+  assert.equal(status.text, 'projectPending: cardArtworkLabel');
+  assert.equal(f.calls.capture, 0);
+  f.controller.refreshArtworkPending();
+  assert.equal(status.text, 'projectPending: cardArtworkLabel');
+
+  pending = null;
+  f.controller.refreshArtworkPending();
+  assert.equal(status, null);
+  assert.equal(f.calls.download, 0);
+  assert.equal(await f.controller.save(), true);
+  assert.equal(f.calls.download, 1);
+
+  pending = 'cardArtworkLabel';
+  assert.equal(await f.controller.save(), false);
+  pending = 'busyChangingLanguage';
+  assert.equal(await f.controller.save(), false);
+  f.controller.refreshArtworkPending();
+  assert.equal(status.text, 'projectPending: busyChangingLanguage');
+});
+
 test('Save refuses an invalid quantity draft before capture or download and focuses its guarded target', async () => {
   let focused = 0;
   const f = fixture({ host: {
