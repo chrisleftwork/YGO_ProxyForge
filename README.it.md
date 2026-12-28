@@ -25,6 +25,8 @@
 
 Vuoi testare al tavolo mazzi Edison (*Alanera*, *Vayu Turbo*, *Frog Monarch*, *Quickdraw*) senza spendere una fortuna o impazzire con screenshot sfocati? **YGO Edison Proxy Forge** genera proxy da playtest a **350 DPI (`59 × 86 mm`)** direttamente nel browser — **senza backend, senza build step e con supporto multilingua completo**.
 
+Questa versione di [Chris](https://github.com/chrisleftwork) si basa su [YGO Edison Proxy Forge](https://github.com/GregorioCavulla/YGO_ProxyForge), creato da Gregorio Cavulla.
+
 👉 **[Apri subito la Web App su GitHub Pages](https://chrisleftwork.github.io/YGO_ProxyForge/)**
 
 ---
@@ -33,8 +35,8 @@ Vuoi testare al tavolo mazzi Edison (*Alanera*, *Vayu Turbo*, *Frog Monarch*, *Q
 
 A differenza della maggior parte dei generatori bloccati sul solo inglese, **YGO Edison Proxy Forge** gestisce **5 lingue (`EN` default, `IT`, `FR`, `DE`, `PT`)** in ogni singolo dettaglio della carta:
 
-- **🌐 Cambio lingua istantaneo:** passa in un clic tutta l'interfaccia e le carte caricate tra **Italiano, Inglese, Francese, Tedesco e Portoghese** senza ricaricare la pagina.
-- **🧠 Ricerca intelligente cross-lingua:** incolla una lista mista (es. `3 Drago Bianco Occhi Blu`, `2 Stardust Dragon`, `1 46986414`, `1 Force de Miroir`) e il client **YGOPRODeck v7** risolve automaticamente ogni carta restituendola **nella lingua che hai selezionato**.
+- **🌐 Cambio lingua istantaneo:** cambia la lingua dell’interfaccia senza ricaricare la pagina.
+- **🧠 Ricerca intelligente cross-lingua:** incolla una lista mista (es. `3 Drago Bianco Occhi Blu`, `2 Stardust Dragon`, `1 46986414`, `1 Force de Miroir`). **YGOPRODeck v7** restituisce il testo delle carte nella lingua scelta quando è disponibile una traduzione.
 - **🏷️ Localizzazione completa:** traduce automaticamente Tipi e Sottotipi (`[Bestia Alata / Effetto]`, `[Spellcaster / Synchro]`), intestazioni Magia/Trappola (`[Carta Magia]`, `[Carte Piège]`, `[Zauberkarte]`) e sovrappone il nome dell'Attributo nella lingua corretta (`OSCURITÀ`, `DARK`, `TÉNÈBRES`, `FINSTERNIS`, `TREVAS`).
 - **🔤 Accenti e maiuscole fedeli:** supporto completo ai caratteri accentati (`à è é ì ò ù â ê î ô û ä ö ü ç ã õ...`). Nomi, righe del tipo e intestazioni Magia/Trappola si stampano esattamente come sono scritti: maiuscole a piena altezza, ogni altra lettera in maiuscoletto, senza cambiare maiuscole e minuscole.
 
@@ -51,7 +53,7 @@ A differenza della maggior parte dei generatori bloccati sul solo inglese, **YGO
 - **✏️ Editor e creatore di carte:** ✎, o un clic sulla carta stessa, apre una finestra di modifica con anteprima dal vivo per nome, riga del tipo, testo effetto e Pendulum, ATK/DEF, Attributo, Livello/Rango, Scale Pendulum, Frecce Link e Valore Link, e icona Magia/Trappola. Le modifiche valgono per ogni copia e per il PDF, e ogni campo ha il suo ripristino. La riga del tipo dei mostri ha caselle per Tipo, Evocazione, Pendulum, Abilità, Tuner ed Effetto/Normale, con le parole della lingua scelta; puoi comunque scriverla a mano. **+ Carta personalizzata** crea una carta da zero in qualsiasi frame disegnato dall'app, più Dark Synchro e Leggendaria, con il tuo artwork. Le caselle della riga del tipo offrono solo le parole del tipo di carta scelto, e la riga si adatta quando cambi tipo. Se la carta ha più artwork, il creatore ha un selettore `‹ 1/N ›` per sceglierlo. **+ Segna-Mostro** e **+ Segna-Mostro (non mostro)** aggiungono Segna-Mostri vuoti. ⧉ aggiunge di nuovo una carta con un altro dei suoi artwork, e i duplicati tengono artwork diversi, così un mazzo può stampare più artwork della stessa carta; può anche aprire il creatore partendo da quella carta, con testo, modifiche e artwork.
 - **🔖 Codice Set distintivo (`GPRX-IT001`, `GPRX-EN001`, ...):** numerazione incrementale per carta unica salvata in `localStorage` / `catalog.json` con sync opzionale su Google Sheets.
 - **🏅 Edizione, codice set e passcode:** il pannello Watermark Proxy imposta l'edizione che ogni carta stampa sotto l'artwork (*1st Edition* con la "st" in apice, *LIMITED EDITION*, *SPEED DUEL*, *DUEL TERMINAL* o un tuo testo) e se codice set e passcode sono quelli originali, nascosti o un tuo testo. In ✎ una carta può scegliere i propri, e un proprio testo del watermark o nessuno. Le carte Pendulum li stampano dove li stampano le vere carte Pendulum.
-- **🖨️ Export PDF pronto per la stampa (`jsPDF`):** griglia centrata con tutte le carte che entrano nel foglio (da **A5** ad **A2**, **Letter**, **Legal**, **Tabloid**), carte da `59 × 86 mm`, cursori per scala (70–130%) e spazio tra carte (0–10 mm), crocini di taglio, bleed tipografico, bordo di taglio opzionale (0,5 o 1 mm), margine di sicurezza stampante opzionale di 10 mm (disattivato di default), fronti PNG lossless e retro duplex **specchiato orizzontalmente**: scegli tra le miniature di nove retri (TCG, OCG, Coreano, Proxy Forge, Classico, Originale, Master Duel, Geroglifici, Anime) o carica il tuo.
+- **🖨️ Export PDF pronto per la stampa (`jsPDF`):** griglia centrata con tutte le carte che entrano nel foglio (da **A5** ad **A2**, **Letter**, **Legal**, **Tabloid**), carte da `59 × 86 mm`, cursori per scala (70–130%) e spazio tra carte (0–10 mm), crocini di taglio, bleed tipografico, bordo di taglio opzionale (0,5 o 1 mm), margine di sicurezza stampante opzionale di 10 mm (disattivato di default), immagini JPEG o senza perdita e retro duplex **specchiato orizzontalmente**: scegli tra le miniature di nove retri (TCG, OCG, Coreano, Proxy Forge, Classico, Originale, Master Duel, Geroglifici, Anime) o carica il tuo.
 - **👁️ Anteprima di stampa:** il selettore **Carte / Anteprima di stampa** mostra i fogli che il PDF stamperà, ogni fronte seguito dal suo retro specchiato quando hai scelto un retro.
 - **✂️ Siser Print & Cut (sperimentale):** segni di registro Siser opzionali nel PDF e un file di taglio SVG con i contorni delle carte, per tagliare il foglio stampato con Leonardo Design Studio (vedi sotto).
 - **🌗 Temi colore:** il menu dei temi nella barra in alto cambia i colori dell'interfaccia tra Proxy Forge (default), Duel Disk, Millennio, Tavolo da Duello, Raccoglitore e Originale. Carte e PDF restano uguali con ogni tema.
@@ -66,7 +68,7 @@ Hai trovato un bug di impaginazione, una traduzione mancante o un problema con u
 👉 **[Segnala un Bug o Richiedi una Funzione su GitHub](https://github.com/GregorioCavulla/YGO_ProxyForge/issues)**
 
 ### 🔮 Roadmap & Supporto Volontario
-Il generatore è costruito attorno al **formato Edison (Pre-Xyz)** perché **è il formato a cui gioco personalmente**!  
+Il generatore è costruito attorno al **formato Edison (Pre-Xyz)** perché **è il formato a cui gioco personalmente**!
 Ora disegna anche carte **Xyz, Pendulum, Link, Abilità (Skill) e Divinità Egizie**. Se una di queste si stampa male, apri una issue.
 
 > *Nota: eventuali donazioni volontarie future servono esclusivamente a sostenere il tempo di sviluppo e manutenzione del software open-source, mai alla vendita di carte, proxy o asset protetti da copyright.*
@@ -83,35 +85,65 @@ Ora disegna anche carte **Xyz, Pendulum, Link, Abilità (Skill) e Divinità Egiz
 
 ## 🛠️ Versione Locale Veloce (Consigliata per > 54 carte)
 
-La Web App su GitHub Pages elabora i PDF interamente nel browser: per mazzi molto grandi (oltre **54 carte**) la generazione può richiedere diversi minuti.  
-Per stampare interi mazzi o più liste in **pochi secondi**, scarica la **versione locale con backend Python (Pillow + ReportLab)** dalla pagina **[Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)**:
+La Web App su GitHub Pages elabora i PDF interamente nel browser: per mazzi molto grandi (oltre **54 carte**) la generazione può richiedere diversi minuti.
+Per stampare interi mazzi o più liste in locale, scarica la **versione locale con backend Python (Pillow + ReportLab)** dalla pagina **[Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)**:
 
 ### 1️⃣ Pacchetto pronto (Windows / macOS — consigliato, senza installare Python)
-1. Vai nella sezione **[Releases su GitHub](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)** e scarica `YGO-ProxyForge-Windows.zip` (oppure `YGO-ProxyForge-macOS.zip`).
-2. Estrai tutto lo `.zip` in una cartella.
-3. Fai doppio clic su **`YGO-ProxyForge.exe`**: il browser si aprirà automaticamente su `http://127.0.0.1:8000` (non chiudere la finestra nera finché usi l'app).
+
+**Windows (x64)**
+1. Vai nella sezione **[Releases su GitHub](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)** e scarica `YGO-ProxyForge-Windows.zip`.
+2. Estrai lo `.zip` in una cartella. Il percorso può contenere spazi.
+3. Fai doppio clic su **`YGO-ProxyForge.exe`**: il browser si aprirà automaticamente all’indirizzo mostrato nella console. Non chiudere la finestra della console finché usi l'app.
+
+Le istruzioni di avvio Windows non sono state verificate in questo round.
+
+**macOS (Apple silicon; Mac Intel: usa Portable)**
+1. Scarica `YGO-ProxyForge-macOS.zip` ed estrailo.
+2. Nel Terminale vai nella cartella estratta ed esegui `./YGO-ProxyForge`. Il browser si apre all'indirizzo mostrato nella finestra del Terminale, che va lasciata aperta mentre usi l'app.
 
 ### 2️⃣ Pacchetto Portable / Linux / da sorgente (con Python 3.10+)
-Scarica `YGO-ProxyForge-Portable.zip` dalle Releases (o clona il repository) ed esegui:
+Scarica `YGO-ProxyForge-Portable.zip` dalle Releases (o clona il repository), estrailo (si apre nella cartella `YGO-ProxyForge-Portable`) ed esegui dall'interno di quella cartella:
 - **Windows:** doppio clic su **`Start-Local-Windows.bat`**
-- **macOS / Linux:**
-```bash
-chmod +x start-local.sh
-./start-local.sh
-```
-*(Al primo avvio crea automaticamente `.venv`, installa le dipendenze e apre il browser).*
+- **macOS / Linux:** dalla cartella esegui `./start-local.sh`. Se lo script non è eseguibile, esegui prima `chmod +x start-local.sh`.
 
-### 🖼️ Facoltativo: immagini senza perdita per Hi-Fi
+*(Al primo avvio crea `.venv` e installa i pacchetti Python. Questo passaggio richiede internet; gli avvii successivi partono senza. Su macOS e Linux, se `uv` è installato, `start-local.sh` crea `.venv` con Python 3.12 tramite uv, che al primo avvio può scaricare quel Python; altrimenti usa il `python3` di sistema (3.10 o successivo). `Start-Local-Windows.bat` usa `py -3` o `python` dal PATH e non usa uv.)*
 
-L'app locale può usare anche cornici, attributi, icone e il retro «YGO Originale» senza perdita di qualità. Il set sorgente comprende 401 file master Hi-Fi, per circa 141 MB prima della compressione ZIP. Quando si invia un tag di versione, il workflow GitHub crea gli ZIP predefiniti con i file Hi-Fi. In un’esecuzione manuale, `omit_hifi` seleziona le varianti `-NoHiFi`. L’opzione `include_masters` aggiunge `YGO-ProxyForge-Masters.zip` alla variante scelta. Le build locali includono i file Hi-Fi per impostazione predefinita. `--omit-hifi` li omette, mentre il comando `masters` crea lo ZIP separato. I 141 MB indicano i file immagine prima della compressione, non la dimensione dello ZIP scaricato o dell'app installata. L'app non scarica mai questo pacchetto da sola.
+### 🖼️ Immagini Hi-Fi senza perdita (facoltative)
 
-1. Estrai lo ZIP in una cartella nuova e vuota.
-2. Copia le quattro cartelle contenute nella sua cartella `assets` (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) nella cartella `assets` già presente nell'app. Non sostituire la cartella `assets`.
-   - Portable o sorgente: `assets` è accanto a `index.html`.
-   - Pacchetto Windows o macOS: `assets` è accanto a `index.html`, dentro `_internal`.
-3. Chiudi l'app, riavviala e ricarica la pagina.
+La scelta Hi-Fi usa cornici, attributi, icone e il retro «YGO Originale» senza perdita di qualità: 401 file master Hi-Fi, circa 141 MB prima della compressione ZIP. I download predefiniti li includono; è la dimensione del set di immagini sorgente, non di uno ZIP o dell'app installata. Lo-Fi resta la scelta iniziale.
 
-L'interruttore **Lo-Fi / Hi-Fi** è sempre visibile accanto al menu Tema. Se manca un'immagine Hi-Fi, la carta interessata usa l'immagine Lo-Fi corrispondente per quella parte e mostra un avviso.
+- L'interruttore **Lo-Fi / Hi-Fi** (accanto al menu Tema) è sempre visibile. L’app parte in **Lo-Fi** se non hai salvato la preferenza Hi-Fi. Il cambio ridisegna le carte, l'anteprima dell'editor, l'anteprima di stampa e i PDF senza ricaricare il mazzo.
+- **Salva impostazioni** conserva la scelta per la visita successiva, sullo stesso indirizzo. **Torna alle impostazioni salvate** torna a quella scelta; **Ripristina le impostazioni predefinite** torna a Lo-Fi.
+- Se manca un file Hi-Fi (per esempio in una versione `-NoHiFi` o dopo una copia danneggiata), la carta interessata mostra Lo-Fi per quella parte, con un avviso e il pulsante **Riprova** accanto alla carta. Il resto della carta e del mazzo resta in Hi-Fi.
+- Se manca un’immagine Hi-Fi necessaria, l’esportazione PDF si ferma. Scegli **Riprova**, **Esporta tutto in Lo-Fi** o **Annulla**. Dopo due tentativi falliti o 30 secondi, a seconda di quale condizione si verifica prima, può comparire **Esporta qualità mista** se alcune immagini Hi-Fi sono ancora utilizzabili. Controlla l’elenco. **Esporta con queste immagini Lo-Fi** sostituisce solo le immagini elencate per questo PDF. **Non ora** riporta alla scelta precedente. Con `-NoHiFi` senza master aggiunti, **Esporta tutto in Lo-Fi** richiede tutti i file Lo-Fi necessari.
+
+**Formato delle immagini**: scegli **JPEG** o **Senza perdita**. Questa impostazione PDF è distinta dall'interruttore delle immagini sorgente Lo-Fi / Hi-Fi.
+
+**Versioni e file Hi-Fi**
+- Un tag di versione crea i tre ZIP predefiniti di GitHub Release per Windows, macOS e Portable con i file Hi-Fi.
+- Il workflow GitHub controlla il tag remoto prima di creare i pacchetti e di nuovo prima di allegarli. La verifica usa `FETCH_HEAD` e non modifica i tag locali.
+- Un'esecuzione manuale del workflow su un tag esistente può creare le varianti `-NoHiFi` con `omit_hifi`. `include_masters` aggiunge `YGO-ProxyForge-Masters.zip` come ZIP separato; il push di un tag non lo crea. Le build manuali aggiungono i file alla release esistente senza sostituire i download predefiniti.
+- Lo strumento locale di creazione pacchetti include Hi-Fi per impostazione predefinita. `--omit-hifi` esclude i file; il comando locale `masters` crea lo ZIP Masters separato.
+- Web app e repository clonato includono già i file Hi-Fi.
+
+- Per aggiungere i file a una versione `-NoHiFi`, scarica `YGO-ProxyForge-Masters.zip` dalla **stessa release**, se la release lo offre:
+  1. Estrai lo ZIP in una cartella nuova e vuota.
+  2. Copia le quattro cartelle contenute nella sua cartella `assets` (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) nella cartella `assets` già presente nell'app. Non sostituire la cartella `assets`.
+     - Portable o sorgente: `assets` è accanto a `index.html`.
+     - Pacchetto Windows o macOS: `assets` è accanto a `index.html`, dentro `_internal`.
+  3. Chiudi l'app, riavviala e ricarica la pagina.
+
+**Indirizzo e impostazioni salvate:** le impostazioni salvate valgono separatamente per ogni indirizzo. L'app usa `127.0.0.1` sulla porta indicata nella console. Se la porta 8000 è occupata, usa 8001, 8080 o un'altra porta libera: le impostazioni salvate su una porta non compaiono su un'altra, quindi salvale di nuovo.
+
+### File del progetto e testo delle carte salvato
+
+**Salva progetto** scarica un file `.pfproject` con il mazzo, le modifiche, le immagini e le impostazioni del progetto. **Apri progetto** chiede conferma prima di sostituire il progetto attuale. Le preferenze salvate e il tema restano invariati. All’apertura ritrovi il testo esatto che hai salvato, comprese le traduzioni del catalogo online. Il progetto conserva la lingua del testo e identifica i testi online che differiscono dal catalogo installato.
+
+Dopo l’apertura, l’app può verificare online, nella lingua del progetto, il testo delle carte del catalogo che supportano questa funzione. Se il testo è cambiato, un avviso indica il numero di carte interessate. **Mantieni il testo salvato** lascia il testo invariato. Solo **Aggiorna** modifica il nome, il testo dell’effetto e l’effetto Pendulum di base. Il testo salvato resta invariato se sei offline, se la verifica fallisce o se manca una traduzione utilizzabile.
+
+Le modifiche manuali a nome, riga tipo, testo effetto ed effetto Pendulum restano anche dopo un aggiornamento o un cambio di lingua, inclusi i campi lasciati vuoti di proposito. Reimpostando un campo vedi il testo di base con gli aggiornamenti accettati. Le carte personalizzate, i testi storici e le immagini restano invariati. Usa di nuovo **Salva progetto** per scaricare una copia aggiornata. Il file originale resta intatto.
+
+**Uso offline:** una volta avviata l'app locale, ripristinare un progetto salvato, modificarlo ed esportare PDF non richiede internet. Cercare carte e caricare artwork da YGOPRODeck, sincronizzare il catalogo e scaricare artwork da DeviantArt o Imgur richiedono internet.
 
 ---
 
@@ -127,16 +159,27 @@ Stampa il PDF con la tua stampante, poi taglia le carte con un plotter Siser in 
 6. Carica il foglio stampato e taglia. Lo stesso lavoro vale per ogni foglio del PDF.
 7. Prova prima su carta comune. Se i tagli sono spostati, esegui la calibrazione del plotter.
 
-> *Questa procedura è sperimentale e non è supportata da Siser. Le misure dei segni vengono dal progetto [MTGProxyPrinter-Siser](https://github.com/bigntazt/MTGProxyPrinter-Siser/blob/siser-dev/doc/architecture/siser-page-marks.md) di bigntazt, i cui fogli con questi segni sono stati tagliati come un foglio stampato da LDS su Letter (Siser Juliet, LDS 1.1.31); anche un foglio A4 con la grafica in orizzontale è stato tagliato in modo pulito. Gli altri formati, l'A4 verticale e il Siser Romeo non sono stati provati. Il Juliet legge i segni su una larghezza massima di 282 mm, quindi i fogli A3 e A2 non sono adatti.*
+> *Questa procedura è sperimentale e non è supportata da Siser. Le misure dei segni provengono dal progetto collegato. Il taglio fisico non è stato verificato in questo round. Prova prima su carta comune; se i tagli sono spostati, calibra il plotter.*
+
+---
+
+## 🧪 Controllo UI mirato (U1–U5)
+
+Dalla cartella principale del codice sorgente, esegui il controllo approvato di interfaccia e accessibilità con Node.js 22 o successivo:
+
+```sh
+node --test tests/lossless/js_app_ui.test.mjs
+```
+
+I controlli del dizionario vengono eseguiti anche senza browser. I controlli nel browser vengono saltati se Chrome o Chromium non sono disponibili; uno skip è incompleto, non un risultato positivo.
 
 ---
 
 ## ⚖️ Note Legali e Fair Use
 
 - **Progetto Fan-Made non ufficiale:** **YGO Edison Proxy Forge** è uno strumento open-source indipendente e gratuito creato unicamente per **playtesting amichevole, cube e prototipazione mazzi**. Non è affiliato, approvato o sponsorizzato da Konami Digital Entertainment, Konami Group Corporation, Studio Dice, Shueisha o Kazuki Takahashi.
-- **Marchi e Dati Carte:** *Yu-Gi-Oh!* e tutti i relativi nomi, meccaniche e artwork appartengono ai rispettivi titolari dei diritti. I dati e le immagini delle carte vengono caricati dinamicamente dall'API pubblica [YGOPRODeck](https://ygoprodeck.com/api-guide/). L'app e i suoi download includono due piccole tabelle ricavate dal testo delle carte: `token_stats.json` (Attributo, Livello, ATK e DEF di 102 Segna-Mostri, letti dal testo delle carte di YGOPRODeck da `tools/gen_token_stats.py`) e `edison_errata.json` (il testo inglese pre-errata di 90 carte).
+- **Dati delle carte e artwork:** la ricerca delle carte e il caricamento delle immagini possono usare la [API pubblica di YGOPRODeck](https://ygoprodeck.com/api-guide/). I file di dati inclusi comprendono `assets/reference/manifest.json`, `assets/reference/index.json`, `assets/reference/catalog-source.json`, `assets/reference/token-catalog-source.json`, `token_stats.json`, `edison_errata.json`, `goat_errata.json`; i dati di riferimento compatti sono registrati come `2026-12-14.b11c.4`. `token_stats.json` contiene Attributo, Livello, ATK e DEF di 102 Segna-Mostri ed è generato dal testo delle carte YGOPRODeck da `tools/gen_token_stats.py`; `edison_errata.json` contiene il testo inglese pre-errata di 90 carte. Vedi i [crediti delle risorse grafiche](./assets/CREDITS.txt). La licenza MIT copre solo il codice originale; dati e risorse di terze parti restano soggetti ai rispettivi diritti e avvisi.
 - **Crediti dei dorsi:** le immagini ufficiali dei dorsi TCG, OCG e coreano provengono da [Yugipedia](https://yugipedia.com). I dorsi Master Duel, geroglifici e anime provengono dal progetto [yugioh-proxy](https://github.com/lucasfrag/yugioh-proxy).
 - Alcuni elementi grafici, tra cui cornici, bordi, grafiche Link e icone degli Attributi, si basano su materiali di **ygocarder**, il cui README ringrazia Grezar, 9558able, SlackerMagician e icycatelf per i template forniti. [Crediti delle risorse grafiche](./assets/CREDITS.txt)
 - **Uso non commerciale e divieto nei tornei:** le stampe generate riportano il watermark `PROXY - NOT FOR TOURNAMENT USE` e il codice set custom `GPRX`. Non vendere, scambiare o utilizzare mai proxy in tornei ufficiali sanzionati.
 - **Licenza Codice:** il codice sorgente originale è rilasciato sotto [Licenza MIT](./LICENSE). Asset, template e font di terze parti restano soggetti ai diritti dei rispettivi proprietari; per qualsiasi segnalazione, apri una issue su GitHub e verrà gestita tempestivamente.
-

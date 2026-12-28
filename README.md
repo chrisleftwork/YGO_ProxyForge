@@ -56,7 +56,7 @@ Several features come from another proxy app I like and use: [**yugioh-proxy**](
 - **🔤 Exact casing:** names, type lines and Spell/Trap headers print as written, capitals at full height and every other letter in small caps.
 - **✂️ Siser Print & Cut (experimental):** registration marks in the PDF and an SVG cut file, for cutting printed sheets on a Siser cutter. See **Siser Print & Cut** below.
 - **💾 Saved settings:** **Save settings** keeps the sidebar's settings in your browser for next time, with **Reset to saved** and **Reset to defaults**.
-- **📦 Release builds** include the Hi-Fi masters by default. A manual workflow run can create the smaller `-NoHiFi` ZIPs and add the optional Masters ZIP. The local package tool uses the same variants. See [How the downloads are built](#-how-the-downloads-are-built).
+- **📦 Release builds:** Windows and macOS native bundles are built from pinned packages in a fresh environment. The Portable download contains the source and launchers, which install Python dependencies from `requirements.txt` on first use. The default downloads include Hi-Fi images. Choose `-NoHiFi` for a smaller download. See [How the downloads are built](#-how-the-downloads-are-built).
 - **🌍 All of it in five languages:** every new control, dialog and help text is translated into English, Italian, French, German and Portuguese.
 
 ---
@@ -65,27 +65,33 @@ Several features come from another proxy app I like and use: [**yugioh-proxy**](
 
 Proxy Forge draws each card from image layers: the frame, the Attribute, the Level and Spell/Trap icons, and the card back. These come in two qualities.
 
-| | **Lo-Fi** (default) | **Hi-Fi** (optional) |
+| | **Lo-Fi** (default) | **Hi-Fi** (optional, your choice) |
 | --- | --- | --- |
 | Frames | 421 × 614 px, lossy WebP | 813 × 1185 px, lossless WebP |
 | Attributes, icons, Original YGO back | Standard files | Lossless masters |
-| Size | Ships with every download | 401 Hi-Fi master files, about 141 MB before ZIP compression. This is the image set, not the size of a download or installed app. |
+| Files | Included in every download | 401 Hi-Fi master files, about 141 MB before ZIP compression. This estimate covers the source images alone. The default downloads include them. |
 | Speed | Faster loading | Loading may take longer |
 
-Both draw onto the same 813 × 1185 px card, so card size, text layout, bleed, crop marks and the cut file are identical in both modes. Card artwork and PDF compression don't change either. Hi-Fi only swaps in sharper source images for the frame layers.
+Both draw onto the same 813 × 1185 px card, so card size, text layout, bleed, crop marks and the cut file are identical in both modes. Card artwork and PDF compression don't change either. Hi-Fi only swaps in sharper source images for the card's image layers.
 
 **How the switch works**
 
-- The **Lo-Fi / Hi-Fi** switch is always visible next to the Theme menu. If a Hi-Fi image is missing, the affected card uses its Lo-Fi image for that part and shows a warning.
-- Every page starts in Lo-Fi. Switching redraws the cards, the editor preview, the print preview and both PDF paths without reloading your deck.
+- The **Hi-Fi card images** switch (shown as **Lo-Fi / Hi-Fi**) sits next to the Theme menu. It is always there, even when some Hi-Fi files are missing.
+- **Lo-Fi** is the default unless you saved a Hi-Fi preference. Switching redraws the cards, the editor preview, the print preview and both PDF paths without reloading your deck.
+- **Save settings** keeps your choice for next time, on the same address (see [Saved settings follow the address](#saved-settings-follow-the-address)). **Reset to saved** goes back to that saved choice. **Reset to defaults** goes back to Lo-Fi.
+- If a Hi-Fi file is missing, for example in a `-NoHiFi` download or after a damaged copy, the affected card shows Lo-Fi for that part. A warning and a **Retry** button appear beside the card. The rest of the card and the rest of the deck stay in Hi-Fi.
+- If a required Hi-Fi image is missing, PDF export pauses. Choose **Retry**, **Export all Lo-Fi** or **Cancel**. After two failed retries or 30 seconds, whichever comes first, **Export mixed quality** may become available if some Hi-Fi images still work. Review the list of replacements. **Export with these Lo-Fi images** approves just those replacements for this PDF. **Not now** returns to the panel. A `-NoHiFi` download without added masters can use **Export all Lo-Fi** only if all required Lo-Fi files work.
+
+**Image format**: choose **JPEG** or **Lossless**. This PDF output setting is separate from the Lo-Fi / Hi-Fi source-image switch.
 
 **Getting the Hi-Fi files**
 
-- **Using a default ZIP or default static build?** The Hi-Fi files are included.
-- **Cloned the repository?** The four `assets/lossless …` folders contain the Hi-Fi files.
-- **Adding Hi-Fi to a `-NoHiFi` package?** Use a matching `YGO-ProxyForge-Masters.zip` from a [release](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest) that offers it, or build it locally with `tools/package_runtime.py masters`.
+- **Using the [web app](https://chrisleftwork.github.io/YGO_ProxyForge/)?** Nothing to do. The Hi-Fi files are already on the site.
+- **Cloned the repository?** You already have them, in the four `assets/lossless …` folders.
+- **Using the default Windows, macOS or Portable download?** Nothing to do. These downloads include the Hi-Fi files.
+- **Using a `-NoHiFi` download?** It leaves the Hi-Fi files out and runs in Lo-Fi, with the fallback described above. To add them, download `YGO-ProxyForge-Masters.zip` from the **same release**, if that release lists it (not every release does), then:
   1. Unzip it into a new, empty folder.
-  2. Copy the four folders inside its `assets` folder (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) into the app's existing `assets` folder. Don't replace the `assets` folder itself.
+  2. Copy the four folders inside its `assets` folder (`lossless attributes`, `lossless backs`, `lossless frames`, `lossless icons`) into the app's existing `assets` folder. Don't replace the `assets` folder itself. Nothing else in `assets` changes.
      - Portable or source: `assets` is next to `index.html`.
      - Windows or macOS bundle: `assets` is next to `index.html`, inside `_internal`.
   3. Close the app, start it again and reload the page.
@@ -98,15 +104,32 @@ The app never downloads the pack for you.
 
 Releases are built by GitHub Actions from [`.github/workflows/release.yml`](./.github/workflows/release.yml).
 
-- A **version-tag push** such as `v1.2.3` selects the default set from that commit. `YGO-ProxyForge-Windows.zip` and `YGO-ProxyForge-macOS.zip` are native bundles. `YGO-ProxyForge-Portable.zip` includes the app source and its launchers for Python 3.10+. All three include the Hi-Fi masters.
-- A **manual workflow run** (Actions → *Build & Publish Local Release*) uses an existing version tag on the selected commit. Turn on `omit_hifi` for `YGO-ProxyForge-Windows-NoHiFi.zip`, `YGO-ProxyForge-macOS-NoHiFi.zip`, and `YGO-ProxyForge-Portable-NoHiFi.zip`. Turn on `include_masters` to also build `YGO-ProxyForge-Masters.zip` with either variant.
-- For **local builds**, `tools/package_runtime.py build` reads a committed source. Use `--omit-hifi` to omit the masters. The `static` target stages a tree, and the `masters` command builds the separate optional ZIP.
-- Native workflow builds use pinned wheels in fresh Python 3.12 environments. The package tool checks the delivered files against the manifest for the selected variant.
-- **Check an existing release tag:** For a local-only check, resolve an existing tag with `git rev-parse --verify 'refs/tags/<tag>^{commit}'` and compare its full SHA with the reviewed commit. To check the remote tag, run `python3 -B tools/package_runtime.py check-tag --tag '<existing-version-tag>' --sha '<reviewed-commit>'`; it requires network access and updates local `FETCH_HEAD`, while leaving local tags and the remote unchanged. It stops if the tag is missing or names another commit. Neither check creates or pushes a tag or publishes a release. The workflow checks the remote tag before packaging and again before attaching files.
+- **Pushing a version tag** (`v1.2.3`) builds three downloads from the tagged commit and publishes them as a GitHub Release. Each one includes the Hi-Fi files:
+  - `YGO-ProxyForge-Windows.zip` (Windows x64) and `YGO-ProxyForge-macOS.zip` (Macs with Apple silicon; Intel Macs use the Portable download): standalone bundles made with PyInstaller on Python 3.12, so no Python install is needed.
+  - `YGO-ProxyForge-Portable.zip`: the source app with its launchers, for Python 3.10+ on any system.
+- **Running the workflow by hand** (Actions → *Build & Publish Local Release* → *Run workflow*) with an existing tag gives two options:
+  - **omit_hifi** builds `-NoHiFi` versions, named `YGO-ProxyForge-Windows-NoHiFi.zip`, `YGO-ProxyForge-macOS-NoHiFi.zip` and `YGO-ProxyForge-Portable-NoHiFi.zip`. They leave out every Hi-Fi file and are smaller. Leave it unticked for the same names as the tag build.
+  - **include_masters** also builds `YGO-ProxyForge-Masters.zip`, the Hi-Fi pack for the fallback above. Tag pushes never build it.
+  - Manual builds add their files to the existing release. They never replace the default downloads.
+- The Windows and macOS native bundle builds install pinned Python packages from prebuilt wheels into a fresh virtual environment. The Portable archive includes `requirements.txt`; its launcher installs those dependencies on first use.
+- Each download is checked against its expected file list: every app file must match byte for byte, and a `-NoHiFi` download must contain no Hi-Fi file.
+- The release is only published if the tag still points at the commit that was built.
+- The workflow runs `tools/package_runtime.py check-tag --tag <tag> --sha <commit>` before packaging and again before attaching files. It fetches the remote tag into `FETCH_HEAD`, without changing a local tag.
+- The source register identifies compact card reference data as `2026-12-14.b11c.4`. Each ZIP has a matching `.zip.json` record with its SHA-256 and source commit; release notes list the files actually attached.
+
+**Building a variant yourself:** Install Node.js first; the package tool uses it to cross-check JavaScript asset paths. From the repository root, run `python -B tools/package_runtime.py build --target Portable --out <new empty folder outside the repository>`. Use `--target Windows` or `--target macOS` for the bundles. Add `--omit-hifi` for the `-NoHiFi` version. Run `python -B tools/package_runtime.py masters --out <new empty folder outside the repository>` to create the separate Masters ZIP.
 
 **Regenerating assets** (only needed to change the artwork, not to run the app): `tools/gen_link_frames.py` builds the 255 Link frames from the designer's SVG, with `--lossless` for the Hi-Fi set; `tools/gen_back_thumbs.py` makes the back picker thumbnails; `tools/gen_token_stats.py` rebuilds `token_stats.json`. Each script explains its setup at the top of the file.
 
-**Tests** for the Lo-Fi / Hi-Fi work are in `tests/lossless`: run the server tests with `.venv/bin/python -m unittest discover -s tests/lossless` and the browser tests with `node --test tests/lossless/`.
+**Tests** for the Lo-Fi / Hi-Fi work are in `tests/lossless`: run the server tests with `.venv/bin/python -m unittest discover -s tests/lossless` and the browser tests with `node --test tests/lossless/`. They need Node 22 or newer and Chrome or Chromium. If Chrome is not found automatically, set `CHROME` to its executable path. Without Chrome, browser checks are skipped; a skip is not a pass.
+
+**Focused UI check (U1–U5):** From the root of a source checkout, run the approved interface and accessibility check with Node.js 22+:
+
+```sh
+node --test tests/lossless/js_app_ui.test.mjs
+```
+
+The dictionary checks run without a browser. The browser checks are skipped if Chrome or Chromium is unavailable; record a skip as incomplete, not as a pass.
 
 ---
 
@@ -114,8 +137,8 @@ Releases are built by GitHub Actions from [`.github/workflows/release.yml`](./.g
 
 Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** treats **5 languages (`EN` default, `IT`, `FR`, `DE`, `PT`)** as first-class citizens across every part of the card:
 
-- **🌐 Instant Language Switching:** Toggle the entire UI and every loaded card between **Italian, English, French, German, and Portuguese** without reloading the page.
-- **🧠 Smart Cross-Language Lookup:** Paste a mixed-language list (e.g. `3 Drago Bianco Occhi Blu`, `2 Stardust Dragon`, `1 46986414`, `1 Force de Miroir`) and the **YGOPRODeck v7** client resolves each entry and outputs **every card in your selected target language**.
+- **🌐 Instant Language Switching:** Switch the interface between English, Italian, French, German and Portuguese without reloading the page.
+- **🧠 Smart Cross-Language Lookup:** Paste a mixed-language list (e.g. `3 Drago Bianco Occhi Blu`, `2 Stardust Dragon`, `1 46986414`, `1 Force de Miroir`). **YGOPRODeck v7** looks for each card in your selected language when a translation is available.
 - **🏷️ Full Card Anatomy Localization:** Automatically translates Monster Types & Subtypes (`[Bestia Alata / Effetto]`, `[Spellcaster / Synchro]`), Spell/Trap headers (`[Carta Magia]`, `[Carte Piège]`, `[Zauberkarte]`), and overlays localized Attribute labels (`OSCURITÀ`, `DARK`, `TÉNÈBRES`, `FINSTERNIS`, `TREVAS`) onto the attribute sphere.
 - **🔤 Accented Glyphs:** Full native accent support (`à è é ì ò ù â ê î ô û ä ö ü ç ã õ...`).
 
@@ -126,33 +149,58 @@ Unlike most proxy generators locked to English only, **YGO Edison Proxy Forge** 
 - **🎯 Edison Format First (Pre-Xyz):** Built around the 7 Edison-era layouts (*Normal, Effect, Ritual, Fusion, Synchro, Spell, Trap*).
 - **📥 Multi-Format Deck Import:** free-form text lists (with quantities and an artwork index `[1]`, `[2]`, ...), **`.ydk`** files (drag & drop or file picker) and **`ydke://`** links.
 - **🎨 5-Layer HTML5 Canvas Engine (`813 × 1185 px`):** justified effect text that shrinks step by step to fit, per-card controls (quantity `−`/`+`, artwork switcher `‹ 1/N ›`, your own artwork upload) and a built-in proxy watermark.
-- **📜 Pre-errata text:** a per-card errata toggle with the original English text of 90 Edison-era cards.
+- **📜 Historical card text** lets you choose Edison or GOAT wording where available and override the choice for individual cards.
 - **🔖 Custom Set Identifier (`GPRX-IT001`, `GPRX-EN001`, ...):** an incremental set code per unique card, saved locally (`localStorage` / `catalog.json`), with optional Google Sheets sync.
-- **🖨️ Print-Ready PDF Export (`jsPDF`):** exact `59 × 86 mm` cards, crop marks, print bleed, lossless PNG fronts and **horizontally mirrored duplex backs** for clean double-sided printing.
-- **⚡ Local Python backend:** a FastAPI + Pillow + ReportLab server that builds large PDFs in seconds.
+- **🖨️ Print-Ready PDF Export (`jsPDF`):** exact `59 × 86 mm` cards, crop marks, print bleed, JPEG or Lossless images and **horizontally mirrored duplex backs** for clean double-sided printing.
+- **⚡ Local Python backend:** a FastAPI + Pillow + ReportLab server for local PDF export.
 
 ---
 
 ## 🛠️ Fast Local Version (Recommended for > 54 cards)
 
-The browser builds PDFs itself, which can take several minutes for large decks (**> 54 cards**). The **local version with its Python backend (Pillow + ReportLab)** exports large decks in **a few seconds**. Download it from **[GitHub Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)**:
+The browser builds PDFs itself, which can take several minutes for large decks (**> 54 cards**). The **local version with its Python backend (Pillow + ReportLab)** can speed up large exports. Download it from **[GitHub Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)**:
 
-### 1️⃣ Ready-to-run Bundle (Windows / macOS — no Python needed)
-1. Go to **[GitHub Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)** and download `YGO-ProxyForge-Windows.zip` (or `YGO-ProxyForge-macOS.zip`).
-2. Extract the `.zip` archive.
-3. Double-click **`YGO-ProxyForge.exe`**: your browser will automatically open `http://127.0.0.1:8000` (keep the console window open while using the app).
+### 1️⃣ Ready-to-run Bundle (Windows x64 or macOS on Apple silicon — no Python needed)
+
+**Windows**
+1. Download `YGO-ProxyForge-Windows.zip` from **[GitHub Releases](https://github.com/chrisleftwork/YGO_ProxyForge/releases/latest)**.
+2. Extract the `.zip` archive into a folder. The folder's path may contain spaces.
+3. Double-click **`YGO-ProxyForge.exe`**. Your browser opens the address shown in the console. Keep the console window open while you use the app.
+
+Windows startup instructions were not verified in this round.
+
+**macOS (Apple silicon; Intel Macs: use the Portable download)**
+1. Download `YGO-ProxyForge-macOS.zip` and extract it.
+2. In Terminal, go to the extracted folder and run `./YGO-ProxyForge`. Your browser opens the address shown in the Terminal window. Keep the window open while you use the app.
 
 ### 2️⃣ Portable / Linux / From Source (Python 3.10+)
-Download `YGO-ProxyForge-Portable.zip` from Releases (or clone the repo) and run:
-- **Windows:** double-click **`Start-Local-Windows.bat`**
-- **macOS / Linux:**
-```bash
-chmod +x start-local.sh
-./start-local.sh
-```
-*(Automatically sets up `.venv`, installs dependencies on first launch, and opens the app in your browser.)*
 
-Want the Hi-Fi images too? See [Getting the Hi-Fi files](#-lo-fi-and-hi-fi).
+Download `YGO-ProxyForge-Portable.zip` from Releases (or clone the repository), extract it (it unpacks to a `YGO-ProxyForge-Portable` folder), and run from inside that folder:
+- **Windows:** double-click **`Start-Local-Windows.bat`**
+- **macOS / Linux:** from the folder, run `./start-local.sh`. If the script is not executable, run `chmod +x start-local.sh` first.
+
+*(The first launch creates `.venv` and installs the Python packages. That step needs internet access. Later launches start without it. On macOS and Linux, if `uv` is installed, `start-local.sh` makes `.venv` with Python 3.12 through uv, which may download that Python on first start; otherwise it uses your system `python3` (3.10 or newer). `Start-Local-Windows.bat` uses `py -3` or `python` from your PATH and does not use uv.)*
+
+The Portable download includes the Hi-Fi files. The `-NoHiFi` version does not; see [Lo-Fi and Hi-Fi](#-lo-fi-and-hi-fi).
+
+### Saved settings follow the address
+
+Browsers keep saved settings separately for each address. The local app runs on `127.0.0.1` at the port shown in its console. If port 8000 is busy, it uses 8001, 8080 or another free port. Settings saved on one port don't appear on another, so save them again on the new address.
+
+### Project files and saved card text
+
+**Save Project** downloads a `.pfproject` file with the deck, edits, images and project settings. **Open Project** asks before replacing your project. Your saved preferences and theme stay the same. The project opens with the exact wording you saved, including localized text from the online catalog. The project keeps the text’s language and identifies online wording that differs from the installed catalog.
+
+After opening the project, the app can check eligible catalog cards online in the project’s language. If the current wording differs, a notice shows how many cards changed. **Keep saved text** leaves the wording as it is. Only **Update** changes the underlying name, effect text and Pendulum effect. The saved wording stays in place if you’re offline, the check fails or no usable translation is available.
+
+Updates and language changes preserve your manual name, type line, effect text and Pendulum effect, even when you deliberately leave a field blank. Resetting a field reveals its underlying text, including any update you accepted. Custom cards, historical text and artwork stay unchanged. Use **Save Project** again to download a copy with the update. The original file stays unchanged.
+
+### Offline use
+
+Once you’ve set up the local app, you can open a saved project, edit it and export PDFs offline.
+
+- Card search, catalog sync, online text checks and remote artwork require internet access.
+- The Portable first launch needs internet access to install its Python packages (see above).
 
 ---
 
@@ -168,7 +216,7 @@ Print the PDF on your own printer, then cut the cards with a Siser cutter in **L
 6. Load the printed sheet and cut. The same job serves every sheet of the PDF.
 7. Test on plain paper first. If the cuts are offset, run the cutter's calibration.
 
-> *This workflow is experimental and is not supported by Siser. The mark measurements come from the [MTGProxyPrinter-Siser](https://github.com/bigntazt/MTGProxyPrinter-Siser/blob/siser-dev/doc/architecture/siser-page-marks.md) project by bigntazt, whose sheets with these marks cut the same as an LDS-printed sheet on Letter (Siser Juliet, LDS 1.1.31); an A4 sheet with landscape artwork also cut cleanly. Other sizes, portrait A4 and the Siser Romeo are untested. The Juliet reads marks across at most 282 mm, so A3 and A2 sheets do not fit.*
+> *This workflow is experimental and is not supported by Siser. The page-mark measurements come from the linked project. Physical cutting was not verified in this round. Test on plain paper first; if cuts are offset, calibrate the cutter.*
 
 ---
 
@@ -181,7 +229,7 @@ Found a problem with something this fork added (anything in [What this fork adds
 ## ⚖️ Legal & Fair Use Notice
 
 - **Unofficial Fan Project:** **YGO Edison Proxy Forge** is an independent, free, open-source software utility created solely for **casual home playtesting, cube drafting, and deck prototyping**. It is **not** affiliated with, endorsed by, sponsored by, or associated with Konami Digital Entertainment, Konami Group Corporation, Studio Dice, Shueisha, or Kazuki Takahashi.
-- **Trademarks & Card Data:** *Yu-Gi-Oh!* and all related card names, mechanics, and artwork remain the intellectual property of their respective copyright and trademark holders. Card metadata and artwork are retrieved dynamically from the public [YGOPRODeck API](https://ygoprodeck.com/api-guide/). The app and its downloads include two small tables built from card text: `token_stats.json` (Attribute, Level, ATK and DEF of 102 Tokens, read from YGOPRODeck card text by `tools/gen_token_stats.py`) and `edison_errata.json` (the pre-errata English text of 90 cards).
+- **Trademarks & Card Data:** *Yu-Gi-Oh!* and all related card names, mechanics, and artwork remain the intellectual property of their respective holders. Card search and artwork may use the public [YGOPRODeck API](https://ygoprodeck.com/api-guide/). Bundled data files are `assets/reference/manifest.json`, `assets/reference/index.json`, `assets/reference/catalog-source.json`, `assets/reference/token-catalog-source.json`, `token_stats.json`, `edison_errata.json`, `goat_errata.json`; the compact reference data is registered as `2026-12-14.b11c.4`. `token_stats.json` contains Attribute, Level, ATK and DEF for 102 Tokens, generated from YGOPRODeck card text by `tools/gen_token_stats.py`; `edison_errata.json` contains pre-errata English text for 90 cards. See [Asset credits](./assets/CREDITS.txt). The MIT License covers original code only; third-party data and assets remain subject to their respective rights and notices.
 - **Non-Commercial & No Tournament Use:** Generated printouts are marked as non-official playtest proxies (`PROXY - NOT FOR TOURNAMENT USE` and custom `GPRX` set identifier). Never sell, trade, or use proxies generated by this tool in sanctioned or official tournaments.
 - **Code License:** Original source code in this repository is licensed under the [MIT License](./LICENSE). Third-party assets, templates, and fonts remain subject to their respective owners' rights; if you are a rights holder with a concern, please open an issue on GitHub and it will be addressed promptly.
 
