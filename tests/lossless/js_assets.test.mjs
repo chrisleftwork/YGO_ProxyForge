@@ -18,16 +18,21 @@ import {
   BACK_FILES,
   LINK_ARROW_ORDER,
   LosslessAssetError,
+  createConvertedArtworkAdmission,
   getAttributeAssetUrl,
   getFrameImage,
   getIconAssetUrl,
   linkFramePath,
+  loadArtworkSource,
   losslessAssetPaths,
   normalizeAssetMode,
   preloadCoreAssets,
   resolveAssetPath,
   setAssetBaseUrl,
 } from '../../js/assets.js';
+
+import { buildCorsSafeImageUrls } from '../../js/api.js';
+import { parseDeckInput } from '../../js/parser.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' });
@@ -597,4 +602,107 @@ test('source check: a clear window inside an opaque frame passes in both modes, 
       assert.equal(alphaAt(0, 0), 255, `${mode}: the frame around it is opaque`);
     }
   });
+});
+
+test('a new Load reacquires a retired Tatsunecro picture without an explicit Retry', async (t) => {
+  const [padded, plain] = ['03096468', '3096468'].map((passcode) =>
+    parseDeckInput(`#main\n${passcode}\n#extra\n!side`)[0]);
+  assert.equal(padded.query, plain.query);
+  assert.equal(padded.raw, '03096468');
+  const id = plain.query;
+  const selectedAddress = `https://images.ygoprodeck.com/images/cards_cropped/${id}.jpg`;
+  const { primary } = buildCorsSafeImageUrls(selectedAddress);
+  const row = Object.freeze({ id: Number(id), image_url_cropped: selectedAddress });
+  const cardJson = Object.freeze({ id: Number(id), card_images: Object.freeze([row]) });
+  const selection = Object.freeze({ cardId: id, selectedId: id, address: selectedAddress, artworkUrl: primary, artIndex: 0 });
+  // The production header reader sees 1×1 JPEG dimensions. The two browser decoders are
+  // mocked here; this test exercises acquisition and retirement of the actual response.
+  const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0, 0xff, 0xd9);
+  const savedFetch = globalThis.fetch;
+  const savedImage = globalThis.Image;
+  const savedDecode = globalThis.createImageBitmap;
+  t.after(() => {
+    globalThis.fetch = savedFetch;
+    globalThis.Image = savedImage;
+    globalThis.createImageBitmap = savedDecode;
+  });
+  let directRequests = 0;
+  let convertedRequests = 0;
+  let proxyAvailable = true;
+  globalThis.fetch = async (address) => {
+    if (String(address) === selectedAddress) {
+      directRequests++;
+      throw new TypeError('CORS blocked the direct response');
+    }
+    assert.equal(String(address), primary);
+    convertedRequests++;
+    const response = new Response(proxyAvailable ? jpeg : null, {
+      status: proxyAvailable ? 200 : 503,
+      headers: { 'content-type': 'image/jpeg' },
+    });
+    Object.defineProperty(response, 'url', { value: primary });
+    Object.defineProperty(response, 'type', { value: 'cors' });
+    return response;
+  };
+  globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
+  globalThis.Image = class {
+    width = 1;
+    height = 1;
+    naturalWidth = 1;
+    naturalHeight = 1;
+    srcset = '';
+    complete = true;
+    set src(url) {
+      this.currentSrc = url;
+      queueMicrotask(() => this.onload?.());
+    }
+    get src() { return this.currentSrc; }
+    removeAttribute() { this.currentSrc = ''; }
+  };
+
+  const root = {};
+  function acquire(acquisition) {
+    const controller = new AbortController();
+    const admission = createConvertedArtworkAdmission({
+      root, acquisition, cardJson, selection, canvas: {},
+      signal: controller.signal, isCurrent: () => true, deadlineMs: Date.now() + 2000,
+    });
+    return {
+      result: loadArtworkSource(primary, selectedAddress, { convertedArtworkAdmission: admission }),
+      retire: () => controller.abort(),
+    };
+  }
+  const firstAction = {};
+  const first = acquire(firstAction);
+  const sameLoad = acquire(firstAction);
+  const [firstArt, sharedArt] = await Promise.all([first.result, sameLoad.result]);
+  assert.equal(firstArt.branch, 'converted-catalog');
+  assert.equal(sharedArt.image, firstArt.image);
+  assert.equal(convertedRequests, 1);
+  first.retire();
+  sameLoad.retire();
+  assert.equal(firstArt.converted.isCurrent(), false);
+
+  const reloaded = acquire({});
+  const secondArt = await reloaded.result;
+  assert.equal(secondArt.branch, 'converted-catalog');
+  assert.equal(convertedRequests, 2);
+  reloaded.retire();
+
+  proxyAvailable = false;
+  const failedAction = {};
+  const failed = acquire(failedAction);
+  assert.equal((await failed.result).branch, 'missing');
+  const sameFailedLoad = acquire(failedAction);
+  assert.equal((await sameFailedLoad.result).branch, 'missing');
+  assert.equal(convertedRequests, 3);
+  failed.retire();
+  sameFailedLoad.retire();
+  proxyAvailable = true;
+
+  const afterFailure = acquire({});
+  assert.equal((await afterFailure.result).branch, 'converted-catalog');
+  assert.equal(convertedRequests, 4);
+  assert.equal(directRequests, 4);
+  afterFailure.retire();
 });

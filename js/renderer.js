@@ -4032,11 +4032,15 @@ async function composeOwnedCheckedFront(front, material, {
   }
   const ownerCurrent = () => {
     assertLive();
-    selectedImageUses?.assertCurrent();
-    if (liveBinding !== null && (selectedImageUses.binding !== liveBinding || !liveBinding.canvas.isConnected)) {
-      throw new OrdinaryTextUnavailable('front', 'changed-owner-material');
+    if (liveBinding === null) {
+      material.assertCurrent();
+    } else {
+      // The guarded access also verifies this exact material and its App owner.
+      selectedImageUses.assertCurrent();
+      if (selectedImageUses.binding !== liveBinding || !liveBinding.canvas.isConnected) {
+        throw new OrdinaryTextUnavailable('front', 'changed-owner-material');
+      }
     }
-    material.assertCurrent();
   };
   ownerCurrent();
   // The accepted ordinary roles retain the effective watermark mode. When

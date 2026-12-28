@@ -1784,10 +1784,10 @@ function loadCatalogArtwork(primaryUrl, selectedAddress) {
  * view fallback. Checked converted bytes still require a verified C02 owner.
  */
 export function createConvertedArtworkAdmission({
-  root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, directRetry, viewOnly = false,
+  root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, acquisition = {}, directRetry, viewOnly = false,
 }) {
   const admission = Object.freeze({
-    root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, directRetry, viewOnly,
+    root, cardJson, selection, canvas, signal, isCurrent, deadlineMs, acquisition, directRetry, viewOnly,
   });
   convertedArtworkAdmissions.add(admission);
   return admission;
@@ -1931,31 +1931,32 @@ function checkedCatalogPairAttempt(admission, primaryUrl, selectedAddress) {
   if (retry) usedDirectRetries.add(directRetry);
 
   const existing = attempts.get(primaryUrl);
+  const newAction = existing?.acquisition !== admission.acquisition;
   if (existing) {
-    const retryFailedDirect = retry && existing.direct.failed;
-    if (retryFailedDirect) existing.direct = checkedDirectAttempt(selectedAddress);
-    return { attempt: existing, retry, retryFailedDirect };
+    const settled = !existing.pending && !existing.picture && existing.subscribers.size === 0;
+    const retired = existing.controller.signal.aborted;
+    if (!retired && (!settled || !newAction || !existing.direct.failed)) {
+      return { attempt: existing, retry };
+    }
+    // Share a failed live acquisition within one action, even when its tiles start drawing
+    // at different times. A later Load, selection or Retry must get its own healthy attempt.
+    if (!newAction && existing.failure) return { attempt: existing, retry };
   }
 
-  // The canonical proxy URL names the entire approved pair in the stable owner root.
+  // The canonical proxy URL names the approved pair. Replace a retired generation so its
+  // asynchronous cleanup cannot abort the next deliberate action.
+  const direct = existing && (!newAction || !existing.direct.failed)
+    ? existing.direct : checkedDirectAttempt(selectedAddress);
   const attempt = {
-    direct: checkedDirectAttempt(selectedAddress), controller: new AbortController(),
-    subscribers: new Map(), conversionStarted: false,
-    pending: null, picture: null, failure: null,
+    acquisition: admission.acquisition,
+    direct, controller: new AbortController(), subscribers: new Map(),
+    conversionStarted: false, pending: null, picture: null, failure: null,
   };
   attempts.set(primaryUrl, attempt);
-  return { attempt, retry, retryFailedDirect: false };
+  return { attempt, retry };
 }
 
-function joinCatalogConversion(attempt, admission, primaryUrl, selectedAddress, retryFailedDirect) {
-  // An explicit retry may reopen a settled conversion after its new direct lookup fails.
-  // A pending conversion or a still-owned picture is shared with its current subscribers.
-  if (retryFailedDirect && attempt.conversionStarted && !attempt.pending &&
-      !attempt.picture && attempt.subscribers.size === 0) {
-    attempt.controller = new AbortController();
-    attempt.conversionStarted = false;
-    attempt.failure = null;
-  }
+function joinCatalogConversion(attempt, admission, primaryUrl, selectedAddress) {
   if (attempt.failure || attempt.controller.signal.aborted) return;
   subscribeToConvertedArtwork(attempt, admission);
   if (attempt.conversionStarted) return;
@@ -1988,7 +1989,7 @@ async function loadCheckedCatalogArtwork(primaryUrl, selectedAddress, admission)
   if (!validConvertedArtworkPair(admission, primaryUrl, selectedAddress) || !selectedAcquisitionIsCurrent(admission)) {
     return viewArtwork(null, 'missing', null);
   }
-  const { attempt, retry, retryFailedDirect } = checkedCatalogPairAttempt(admission, primaryUrl, selectedAddress);
+  const { attempt, retry } = checkedCatalogPairAttempt(admission, primaryUrl, selectedAddress);
   const directAttempt = attempt.direct;
   let direct;
   try {
@@ -2018,7 +2019,7 @@ async function loadCheckedCatalogArtwork(primaryUrl, selectedAddress, admission)
     }
     return viewArtwork(null, 'missing', null);
   }
-  joinCatalogConversion(attempt, admission, primaryUrl, selectedAddress, retryFailedDirect);
+  joinCatalogConversion(attempt, admission, primaryUrl, selectedAddress);
   try {
     if (attempt.pending && attempt.subscribers.has(admission)) {
       await waitForSelectedArtwork(attempt.pending, admission);

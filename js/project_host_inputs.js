@@ -1919,9 +1919,11 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
   };
   const assertOwner = () => {
     if (closed) throw new ProjectError('changed');
-    assertApp();
-    input?.assertCurrent();
-    raw?.assertCurrent();
+    // The material guard already checks its attempt, and that guard checks
+    // the App owner. Use the deepest active guard once.
+    if (raw) raw.assertCurrent();
+    else if (input) input.assertCurrent();
+    else assertApp();
     if (backProof.stock && sourceGeneration(backProof.stock) !== backProof.generation) throw new ProjectError('changed');
   };
   try {
@@ -2134,6 +2136,5 @@ export function assertLiveCheckedSelectedBinding(front, selectedResult, signal, 
   if (!binding || binding.front !== front || binding.selectedResult !== selectedResult ||
       binding.material !== state.selectedMaterial || binding.liveRoleReader !== liveRoleReader ||
       binding.signal !== signal || !state.selectedMaterial.fronts.includes(front)) throw new ProjectError('changed');
-  state.assertOwner();
   return binding;
 }

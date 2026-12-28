@@ -840,6 +840,7 @@ function cacheDom() {
   dom.progressContainer = document.getElementById('progress-container');
   dom.progressBar = document.getElementById('progress-bar');
   dom.statusMessage = document.getElementById('status-message');
+  dom.retryAllArtwork = document.getElementById('retry-all-artwork-btn');
 
   dom.watermarkMode = document.getElementById('watermark-mode');
   dom.watermarkText = document.getElementById('watermark-text');
@@ -1034,6 +1035,7 @@ function writeDeckSummary(owner, notes = []) {
 }
 
 function syncDeckSummary() {
+  syncArtworkRetryAll();
   if (deckSummaryNotes) writeDeckSummary(statusOwner, deckSummaryNotes);
 }
 
@@ -1166,6 +1168,7 @@ function syncBusyControls() {
   dom.ydkFileInput.disabled = importBlocked;
   dom.ydkDropzone.classList.toggle('is-busy', importBlocked);
   dom.ydkDropzone.setAttribute('aria-disabled', String(importBlocked));
+  syncArtworkRetryAll();
   syncBusyLabels();
 }
 
@@ -2564,14 +2567,23 @@ async function requestHistoryRetryProjection(item) {
 // What a tile shows once a model is drawn on it with a watermark, in Lo-Fi or Hi-Fi images (see
 // item.painted)
 function paintKey(model, watermark, assetMode) {
-  return JSON.stringify([model, watermark, assetMode]);
+  const cached = immutablePaintKeys.get(model);
+  if (!cached) return JSON.stringify([model, watermark, assetMode]);
+  const options = JSON.stringify([watermark, assetMode]);
+  if (cached.options !== options) {
+    cached.options = options;
+    cached.key = JSON.stringify([model, watermark, assetMode]);
+  }
+  return cached.key;
 }
 
-const immutableRestoredPaintModels = new WeakSet();
+// The same checked front revalidates its paint throughout asset preparation.
+// Only models we own and deeply freeze can reuse their serialized paint key.
+const immutablePaintKeys = new WeakMap();
 
-function restoredPaintModel(model) {
+function immutablePaintModel(model) {
   const immutable = immutablePdfValue(model);
-  immutableRestoredPaintModels.add(immutable);
+  if (!immutablePaintKeys.has(immutable)) immutablePaintKeys.set(immutable, {});
   return immutable;
 }
 
@@ -2641,6 +2653,7 @@ async function renderSelectedCatalogArtwork(items, targets, ready, { directRetry
   const assetMode = state.assetMode;
   const deadlineMs = Date.now() + CONVERTED_ARTWORK_ACTION_MS;
   const actions = new Map();
+  const acquisition = {};
   const owners = new Map(tilesOf(doc).map((tile) => [tile.tileId, tile]));
   for (const item of items) {
     const tile = owners.get(item.tileId);
@@ -2666,7 +2679,7 @@ async function renderSelectedCatalogArtwork(items, targets, ready, { directRetry
     retireConvertedArtworkAction(item);
     const action = {
       root, card, canvas, serviceId, artworkId: tile.artworkId, artIndex, address, artworkUrl, deadlineMs,
-      directRetry, viewOnly,
+      acquisition, directRetry: directRetry ? {} : undefined, viewOnly,
       controller: new AbortController(), waitingForHistory: false, draw: null,
       isCurrent: () => convertedArtworkActions.get(item) === action && !action.controller.signal.aborted &&
         Date.now() < deadlineMs && doc === deckDoc && root === tilesById && root.get(tile.tileId) === item &&
@@ -2713,7 +2726,8 @@ function admitSelectedArtwork(item, action, currentBase, model, isCurrent) {
   action.draw = draw;
   return createConvertedArtworkAdmission({
     root: action.root, cardJson, selection, canvas: action.canvas, signal: action.controller.signal,
-    deadlineMs: action.deadlineMs, directRetry: action.directRetry, viewOnly: action.viewOnly,
+    deadlineMs: action.deadlineMs, acquisition: action.acquisition,
+    directRetry: action.directRetry, viewOnly: action.viewOnly,
     isCurrent: () => action.isCurrent() && item.draws === draw && item.artIndex === action.artIndex && isCurrent(),
   });
 }
@@ -2853,7 +2867,7 @@ async function paintTile(item, isLatest, plan, replaced, qualityOnly, projection
   }
   const { base, model: builtModel } = await buildModel(input, view, currentBase);
   if (!current()) return;
-  const model = input.restoredSource ? restoredPaintModel(builtModel) : builtModel;
+  const model = immutablePaintModel(builtModel);
   const modelChanged =
     !qualityOnly ||
     JSON.stringify(item.baseModel) !== JSON.stringify(base) ||
@@ -3631,11 +3645,44 @@ function refreshQualitySubscribers(assetIds, artworkOwner) {
     item === artworkOwner || usesRetrySource(item, ids)) : [artworkOwner];
   const redraw = artworkOwner
     ? renderSelectedCatalogArtwork([artworkOwner], users, getReferenceState(), {
-        directRetry: Object.freeze({}), qualityOnly,
+        directRetry: true, qualityOnly,
       })
     : renderDeckItems(users, undefined, { qualityOnly });
   redraw.catch((error) => console.warn('[Images] Tile retry failed:', error));
   if (qualityOnly) refreshPrintPreview();
+}
+
+let retryingAllArtwork = false;
+
+function retryableArtworkTiles() {
+  return state.deck.filter((item) => item.cardEl?.parentElement === dom.previewGrid &&
+    selectedArtworkRetryIsAllowed(item, currentSelectedArtworkMissing(item)));
+}
+
+function syncArtworkRetryAll() {
+  const button = dom.retryAllArtwork;
+  if (!button) return;
+  button.hidden = !retryingAllArtwork && retryableArtworkTiles().length < 2;
+  button.disabled = retryingAllArtwork || isBusy();
+  button.setAttribute('aria-busy', String(retryingAllArtwork));
+}
+
+async function retryAllArtwork() {
+  if (retryingAllArtwork || isBusy()) return;
+  const items = retryableArtworkTiles().filter((item) => !convertedArtworkActions.get(item)?.isCurrent());
+  if (items.length === 0) return;
+  retryingAllArtwork = true;
+  syncArtworkRetryAll();
+  try {
+    // Mint all attempts together. Shared history or asset completion cannot redraw one
+    // candidate before the other candidates own their own Retry.
+    await renderSelectedCatalogArtwork(items, items, getReferenceState(), { directRetry: true });
+  } catch (error) {
+    console.warn('[Images] Artwork retry failed:', error);
+  } finally {
+    retryingAllArtwork = false;
+    syncArtworkRetryAll();
+  }
 }
 
 /** A view (editor or print preview) reports a source problem it handles itself: logged only. */
@@ -6130,6 +6177,10 @@ function projectSourceRevision() {
     return entry?.row && compositionBindingIsCurrent(item, entry.binding) &&
       (!isConvertedImageSource(base) || base.converted?.isCurrent() === true);
   });
+  return projectSourceStamp(current);
+}
+
+function projectSourceStamp(current) {
   return `${liveRevision()}.${compositionEpoch}.${current}.${historyBook.sourceEpoch}.${historyBook.pending}.${historyProjection !== null}.${historyProjectionFailed}.${photoSourceEpoch}`;
 }
 
@@ -6592,16 +6643,24 @@ function captureProjectImageSources(doc, revision, liveDoc = doc) {
 // draw entries. Exclude only the publication's own pending/ready transition
 // from its source stamp, so its transfer cannot invalidate itself.
 function imageFrameIsCurrent(frame) {
-  return frame.doc === deckDoc && frame.sourceRevision === projectSourceRevision() &&
-    !quantityTransaction && !quantityViewIncomplete && !state.deck.some(hasQuantityDraft) && !historyBook.pending &&
-    historyProjection === null && !historyProjectionFailed && historyViewIsCurrent() &&
-    frame.tiles.length === state.deck.length && frame.tiles.every(({ tileId, entry }, i) => {
-      const item = tilesById.get(tileId);
-      const photo = entry.imageSource.photo;
-      return item && item === state.deck[i] && compositionRows.get(item) === entry &&
-        compositionBindingIsCurrent(item, entry.binding) && imageBaseIsAvailable(item, entry.imageSource.base) &&
-        (photo === null || (photo && photoOriginals.get(item.customArtUrl) === photo && Boolean(photo.blob)));
-    });
+  if (frame.doc !== deckDoc || quantityTransaction || quantityViewIncomplete ||
+      state.deck.some(hasQuantityDraft) || historyBook.pending || historyProjection !== null ||
+      historyProjectionFailed || !historyViewIsCurrent() || frame.tiles.length !== state.deck.length) return false;
+
+  let sourceRowsCurrent = true;
+  for (const [i, { tileId, entry }] of frame.tiles.entries()) {
+    const item = tilesById.get(tileId);
+    const { base, photo } = entry.imageSource;
+    if (!item || item !== state.deck[i] || compositionRows.get(item) !== entry ||
+        !compositionBindingIsCurrent(item, entry.binding) || !imageBaseIsAvailable(item, base) ||
+        (photo !== null && (!photo || photoOriginals.get(item.customArtUrl) !== photo || !photo.blob))) return false;
+    // A checked catalog base already verified the converted receipt in
+    // imageBaseIsAvailable. The upload path verifies the foreground instead.
+    if (!entry.row || (base.kind === 'uploaded' && isConvertedImageSource(base) && base.converted?.isCurrent() !== true)) {
+      sourceRowsCurrent = false;
+    }
+  }
+  return frame.sourceRevision === projectSourceStamp(sourceRowsCurrent);
 }
 
 function imageFailureIsCurrent(failure) {
@@ -6971,7 +7030,9 @@ function updateImagePublication() {
     imagePublicationFailure = null;
     return;
   }
-  if (imageCleanup.size) {
+  if (imageCleanup.size || historyProjection || state.deck.some((item) => item.drawn || item.qualityRefreshing)) {
+    // The last draw and the history projection both wake publication on
+    // settlement. An incomplete deck cannot supply a checked front yet.
     retireUnreachableImagePublication();
     return;
   }
@@ -7520,7 +7581,7 @@ const checkedReceiptPaintOptions = new WeakMap();
 
 function checkedReceiptPaintKeyMatches(receipt, paintOptionsKey) {
   const { model, key } = receipt;
-  if (paintOptionsKey === null || !Object.isFrozen(receipt) || !immutableRestoredPaintModels.has(model)) {
+  if (paintOptionsKey === null || !Object.isFrozen(receipt) || !immutablePaintKeys.has(model)) {
     return key === paintKey(model, state.watermark, state.assetMode);
   }
   if (checkedReceiptPaintOptions.get(receipt) === paintOptionsKey) return true;
@@ -7888,7 +7949,7 @@ function updateLiveCheckedFronts(publication) {
         item.model === model && item.canvas === canvas && canvas.isConnected &&
         canvas.width === CARD_WIDTH && canvas.height === CARD_HEIGHT && !item.drawn &&
         !item.drawFailure && !item.historyDrawFailed && item.painted === preliminaryKey && item.paintedMode === assetMode &&
-        ((sameWatermark && immutableRestoredPaintModels.has(model)) ||
+        ((sameWatermark && immutablePaintKeys.has(model)) ||
           paintKey(model, state.watermark, assetMode) === key));
   };
   liveFrontPreparation = attempt;
@@ -9957,7 +10018,7 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
                 : { originalRow, copyBytes }) });
             checkedCatalogSources.set(restoredSource, liveSource);
           }
-          live.set(tile.tileId, { currentBase, base: immutablePdfValue(built.base), model: restoredPaintModel(model),
+          live.set(tile.tileId, { currentBase, base: immutablePdfValue(built.base), model: immutablePaintModel(model),
             restoredSource, photo, artBase });
           Object.assign(item, { model: live.get(tile.tileId).model, baseModel: live.get(tile.tileId).base,
             restoredSource, customArtUrl: photo?.url ?? null });
@@ -13392,6 +13453,8 @@ function bindEvents() {
       if (!dom.assetModeGroup.contains(e.relatedTarget)) showHelpAgain();
     });
   }
+
+  dom.retryAllArtwork?.addEventListener('click', retryAllArtwork);
 
   dom.clearDeckBtn.addEventListener('click', () => {
     // Not while an import or a language refresh runs: it would put cards back afterwards
