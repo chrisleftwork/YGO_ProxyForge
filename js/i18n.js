@@ -698,7 +698,6 @@ export const UI_STRINGS = {
     largeDeckWarningLink: 'Versione locale Python (GitHub)',
     downloadLocalBtn: 'Scarica Locale (Python)',
     reportBugBtn: 'Segnala un Bug / Issue',
-    footerRepoLink: 'Repository GitHub (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Disclaimer: strumento fan-made gratuito per solo playtest amichevole. Non affiliato a Konami, Studio Dice o Shueisha. Le proxy generate non devono mai essere vendute né utilizzate in tornei ufficiali sanzionati.',
   },
@@ -1388,7 +1387,6 @@ export const UI_STRINGS = {
     largeDeckWarningLink: 'Local Python version (GitHub)',
     downloadLocalBtn: 'Download Local (Python)',
     reportBugBtn: 'Report a Bug / Issue',
-    footerRepoLink: 'GitHub Repository (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Disclaimer: Free fan-made utility for casual playtesting only. Not affiliated with Konami, Studio Dice, or Shueisha. Generated proxies must never be sold or used in sanctioned official tournaments.',
   },
@@ -2081,7 +2079,6 @@ export const UI_STRINGS = {
     largeDeckWarningLink: 'Version locale Python (GitHub)',
     downloadLocalBtn: 'Télécharger Locale (Python)',
     reportBugBtn: 'Signaler un Bug / Issue',
-    footerRepoLink: 'Dépôt GitHub (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Avertissement : outil fan-made gratuit destiné uniquement au playtest amical. Non affilié à Konami, Studio Dice ou Shueisha. Les proxies générés ne doivent jamais être vendus ni utilisés en tournoi officiel.',
   },
@@ -2771,7 +2768,6 @@ export const UI_STRINGS = {
     largeDeckWarningLink: 'Lokale Python-Version (GitHub)',
     downloadLocalBtn: 'Lokal laden (Python)',
     reportBugBtn: 'Bug / Issue melden',
-    footerRepoLink: 'GitHub-Repository (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Hinweis: Kostenloses Fan-Tool ausschließlich für privates Playtesting. Nicht mit Konami, Studio Dice oder Shueisha verbunden. Erstellte Proxies dürfen niemals verkauft oder auf offiziellen Turnieren verwendet werden.',
   },
@@ -3464,7 +3460,6 @@ export const UI_STRINGS = {
     largeDeckWarningLink: 'Versão local Python (GitHub)',
     downloadLocalBtn: 'Baixar Local (Python)',
     reportBugBtn: 'Reportar Bug / Issue',
-    footerRepoLink: 'Repositório GitHub (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Aviso: ferramenta gratuita feita por fãs apenas para playtest casual. Sem afiliação com Konami, Studio Dice ou Shueisha. As proxies geradas nunca devem ser vendidas ou usadas em torneios oficiais.',
   },
