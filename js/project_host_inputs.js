@@ -986,6 +986,9 @@ function checkedMaterialIdentity(declaration, authority, requirement, copyIds, v
   return Object.freeze({ kind, id, version: declared.version, path: file.path, sha256: file.sha256 });
 }
 
+// Only the private restored-live issuer can authorize absence-based selection.
+const RESTORED_LIVE_MATERIAL = Symbol();
+
 /** Retained material for one immutable checked front snapshot. A PDF click
  * owns its accepted inputs independently of later edits. A live composition
  * supplies the additional currentness predicate of its actual grid owner.
@@ -993,7 +996,7 @@ function checkedMaterialIdentity(declaration, authority, requirement, copyIds, v
 export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, watermark, assetMode, backMode,
   artCapture, backOriginal, artFailure, isCurrent = null, enableQualityAssessment = false,
   enableNativeRetention = false, nativeProjectionOnly = false, pdfPicturesOnly = false,
-  additionalRetainedBytes = 0, attributeLiveBackErrors = false }) {
+  additionalRetainedBytes = 0, attributeLiveBackErrors = false, restoredMaterial = null }) {
   checkLimit('fileBytes', additionalRetainedBytes);
   validateDeck(deck);
   const tiles = tilesOf(deck);
@@ -1279,17 +1282,18 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
           const variants = requirements.map(({ requirement: { id } }) =>
             variantFor(id, policy === 'all-standard' || approvedIds.has(id) ? ASSET_MODE_STANDARD : assetMode));
           const authority = await qualifiedDeclaration(controller.signal, assertMaterial, variants.includes(VARIANT_LOSSLESS));
-          const entries = Object.freeze(requirements.map(({ requirement, copyIds }, i) =>
-            checkedMaterialIdentity(declaration, authority, requirement, copyIds, variants[i])));
-          for (const [i, identity] of entries.entries()) {
+          const entries = requirements.map(({ requirement, copyIds }, i) =>
+            checkedMaterialIdentity(declaration, authority, requirement, copyIds, variants[i]));
+          const missingMasters = restoredMaterial === RESTORED_LIVE_MATERIAL ? [] : null;
+          const retain = async (identity, copyIds, allowAbsent = false) => {
             assertMaterial();
             let read = pathReads.get(identity.path);
             if (!read) {
               const observed = await readQualityFile(identity.path, controller.signal, assertMaterial, retainedBytes);
               assertMaterial();
+              if (allowAbsent && observed.reason === 'missing') return false;
               if (observed.reason !== null) {
-                throw new ProjectError('requires', { reason: 'unreadable', why: observed.reason, ...identity,
-                  copyIds: requirements[i].copyIds });
+                throw new ProjectError('requires', { reason: 'unreadable', why: observed.reason, ...identity, copyIds });
               }
               const digest = await sha256Hex(observed.bytes);
               assertMaterial();
@@ -1298,10 +1302,24 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
               pathReads.set(identity.path, read);
             }
             if (read.digest !== identity.sha256) {
-              throw new ProjectError('requires', { reason: 'hash', ...identity, copyIds: requirements[i].copyIds });
+              throw new ProjectError('requires', { reason: 'hash', ...identity, copyIds });
             }
             retained.set(identity, read.bytes);
+            return true;
+          };
+          for (const [i, row] of requirements.entries()) {
+            const { requirement, copyIds } = row;
+            const allowAbsent = missingMasters !== null && variants[i] === VARIANT_LOSSLESS;
+            if (await retain(entries[i], copyIds, allowAbsent)) continue;
+            // The same pinned declaration authenticates the standard bytes. Only
+            // an observed absent master takes this path; a bad master still refuses.
+            const standard = checkedMaterialIdentity(declaration, authority, requirement, copyIds, VARIANT_STANDARD);
+            await retain(standard, copyIds);
+            assertMaterial();
+            entries[i] = standard;
+            missingMasters.push(row);
           }
+          Object.freeze(entries);
           pathReads.clear();
           const recipe = entries.find((entry) => entry.kind === 'render' && entry.id === 'name-recipes');
           const nameRecipeMaterial = recipe ? Object.freeze({
@@ -1313,6 +1331,7 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
           const material = Object.freeze({
             jobId, attempt, policy, snapshotId: deck.snapshotId, fronts, runs: runOwners, requirements,
             entries, art: verifiedArt, nameRecipeMaterial, declarationSha256: declaration.digest, assertCurrent: assertMaterial,
+            ...(missingMasters ? { missingMasters: Object.freeze(missingMasters) } : {}),
             copyBytes(identity) {
               assertMaterial();
               const accepted = entries.find((entry) => sameRecord(identity, entry));
@@ -1507,8 +1526,7 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
         instance: deck.instance, revision: deck.revision, runs: runOwners,
         assertCurrent,
         projection() { assertCurrent(); return assertPlan(); },
-        // The live entry retains its existing requested-only behavior until
-        // the independent producer/consumer integration authorizes opt-in.
+        // The restored live issuer retains selected bytes without exposing this assessment.
         ...(enableQualityAssessment === true ? { prepareQualityMaterial({ onReadFailure } = {}) {
           return qualityMaterial(onReadFailure);
         } } : {}),
@@ -1731,6 +1749,7 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
     liveCheckedFail('live-converted-coverage');
   }
   let markedIndex = 0;
+  let restoredConverted = true;
   for (const [i, tile] of tiles.entries()) {
     const row = record.byTile[i];
     const base = row?.base;
@@ -1762,6 +1781,10 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
           !sameRecord(owner.converted.attachment, attached[0]) || attached[0].mime !== 'image/jpeg') {
         liveCheckedFail('live-converted-owner', { tileId: tile.tileId, editGroupId: tile.editGroupId });
       }
+      const offline = owner.offline;
+      restoredConverted &&= offline?.convertedRow === owner.converted.attachment &&
+        offline.ready === ready && typeof offline.matchesConverted === 'function' &&
+        offline.matchesConverted(originals.get(base.attachmentId));
     } else if (base && Object.hasOwn(base, 'provenance')) {
       liveCheckedFail('live-converted-marker', { tileId: tile.tileId });
     } else if (tile.kind === 'catalog' || tile.kind === 'catalogToken') {
@@ -1875,7 +1898,7 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
     additionalRetainedBytes, attributeLiveBackErrors: true, isCurrent: () => {
       assertApp();
       return true;
-    }, enableQualityAssessment: false });
+    }, restoredMaterial: restoredConverted ? RESTORED_LIVE_MATERIAL : null });
   let input = null;
   let raw = null;
   let selection = null;
@@ -1903,8 +1926,8 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
   };
   try {
     assertOwner();
-    // The requested-only loader authenticates the exact variant for every owner.
-    // Live role reads use those selected materials without entering PDF quality recovery.
+    // Authenticate the selected resource for each requirement in this attempt
+    // before issuing the existing live role reader.
     input = owner.beginAttempt({ jobId, attempt: 0, policy: 'requested', approved: [], signal });
     raw = await input.prepareMaterial();
     guardedPreparedImageMaterials.add(raw);
@@ -1937,13 +1960,19 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
       }
       backProof = Object.freeze({ ...backProof, attachment: row });
     }
-    const approved = Object.freeze([]);
+    const missingMasters = raw.missingMasters ?? Object.freeze([]);
+    const pairedCount = raw.requirements.filter(({ requirement }) => sourceVariants(requirement.id) === 'paired').length;
+    const policy = missingMasters.length === 0 ? 'requested' :
+      missingMasters.length === pairedCount ? 'all-standard' : 'mixed';
+    // These ordered rows describe live paint material only. PDF owns its choices.
+    const approved = Object.freeze(policy === 'mixed' ? missingMasters.map(({ requirement, copyIds }) =>
+      Object.freeze({ assetId: requirement.id, copyIds })) : []);
     const roleCache = new WeakMap();
     const bindings = new Map();
     let reader;
     let selectedMaterial;
     selectedMaterial = Object.freeze({
-      jobId: raw.jobId, attempt: raw.attempt, policy: 'requested', snapshotId: raw.snapshotId,
+      jobId: raw.jobId, attempt: raw.attempt, policy, snapshotId: raw.snapshotId,
       fronts: raw.fronts, runs: raw.runs, requirements: raw.requirements, entries: raw.entries,
       art: raw.art, nameRecipeMaterial: raw.nameRecipeMaterial,
       declarationSha256: raw.declarationSha256,
@@ -1959,7 +1988,7 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
     });
     guardedPreparedImageMaterials.add(selectedMaterial);
     const selectedResult = Object.freeze({
-      material: selectedMaterial, assetMode, policy: 'requested', approved, recovery: null,
+      material: selectedMaterial, assetMode, policy, approved, missingMasters,
     });
     selection = selectedResult;
     const state = { app, admission, issuer, input, raw, selectedResult, selectedMaterial,
@@ -2048,7 +2077,7 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
           inherited: kind === 'foreground' && group.foreground === null })));
       bindings.set(front, Object.freeze({ front, selectedResult, material: selectedMaterial,
         attempt: input, appAttempt: attempt, publication, publicationOperation, doc, sourceRevision,
-        reference, historyExpectations, signal, liveRoleReader: reader, assetMode, policy: 'requested', approved,
+        reference, historyExpectations, signal, liveRoleReader: reader, assetMode, policy, approved,
         requirements: selectedMaterial.requirements, canvas: owners[i].canvas, model: owners[i].model,
         projectedModel: front.model, paintKey: owners[i].key, tileId: tile.tileId, editGroupId: tile.editGroupId,
         copyIds: front.copyIds, typedBase: base, group, projected, expectedUses }));

@@ -7420,18 +7420,23 @@ async function prepareCheckedQualityView(material, assetMode, signal) {
   return Object.freeze({ material: selected, recovery });
 }
 
-function checkedFrontResult(layer, front, assetMode) {
+function checkedFrontResult(layer, front, assetMode, standardSources = null) {
   const sources = new Map([...front.front.imageEntries, ...front.front.titleSharedEntries,
     ...front.ordinary.sourceEntries.map(({ assetId }) => ({ assetId, role: 'font' }))].map(({ assetId, role }) => [assetId, role]));
   const results = layer.sourceResults;
   if (!Array.isArray(results) || !Object.isFrozen(results) || results.length !== sources.size ||
       [...results].some((result) => !result || !Object.isFrozen(result) || !sources.has(result.assetId) ||
-        result.drawn !== variantFor(result.assetId, assetMode) || !Array.isArray(result.failures) || result.failures.length) ||
+        result.drawn !== variantFor(result.assetId, standardSources?.has(result.assetId) ? ASSET_MODE_STANDARD : assetMode) ||
+        !Array.isArray(result.failures) || result.failures.length) ||
       new Set(results.map(({ assetId }) => assetId)).size !== sources.size) {
     throw new ProjectError('binding-unavailable', { slot: 'requires', reason: 'front-result',
       tileId: front.tileId, editGroupId: front.editGroupId, copyIds: front.copyIds });
   }
-  return { results, quality: results.map((result) => ({ ...result, role: sources.get(result.assetId) })) };
+  const quality = results.map((result) => ({ ...result, role: sources.get(result.assetId),
+    ...(standardSources?.has(result.assetId)
+      ? { requested: assetMode, failures: [{ variant: ASSET_MODE_LOSSLESS, reason: 'missing' }] } : {}),
+  }));
+  return { results, quality };
 }
 
 // Only the paint-key comparison is reusable. Receipt ownership, source
@@ -8139,6 +8144,7 @@ async function prepareLiveCheckedFronts(attempt) {
     let selectedResult = null;
     let liveRoleReader = null;
     let markedBack = null;
+    let liveStandardSources = null;
     if (marked) {
       markedBack = captureMarkedLiveBack(back);
       const saved = markedBack.savedOriginal;
@@ -8183,11 +8189,12 @@ async function prepareLiveCheckedFronts(attempt) {
       markedHandle.assertCurrent();
       ({ selectedResult, liveRoleReader } = markedHandle);
       material = selectedResult?.material;
+      const missingMasters = selectedResult?.missingMasters;
       if (!Object.isFrozen(selectedResult) || selectedResult?.assetMode !== assetMode ||
-          selectedResult.policy !== 'requested' || !Array.isArray(selectedResult.approved) ||
-          !Object.isFrozen(selectedResult.approved) || selectedResult.approved.length || selectedResult.recovery !== null ||
+          !Array.isArray(missingMasters) || !Object.isFrozen(missingMasters) ||
+          !Array.isArray(selectedResult.approved) || !Object.isFrozen(selectedResult.approved) ||
           !material || !Object.isFrozen(material) || material.jobId !== jobId || material.snapshotId !== deck.snapshotId ||
-          material.attempt !== 0 || material.policy !== 'requested' || !liveRoleReader ||
+          material.attempt !== 0 || material.policy !== selectedResult.policy || !liveRoleReader ||
           !Array.isArray(material.requirements) || !Object.isFrozen(material.requirements) ||
           !Array.isArray(material.entries) || !Object.isFrozen(material.entries) ||
           material.entries.length !== material.requirements.length ||
@@ -8197,11 +8204,24 @@ async function prepareLiveCheckedFronts(attempt) {
         throw new ProjectError('binding-unavailable', { slot: 'requires', reason: 'live-selected-material' });
       }
       const deckCopyIds = deck.copies.map(({ copyId }) => copyId);
-      for (const [i, { requirement, copyIds }] of material.requirements.entries()) {
+      const missingRows = new Set(missingMasters);
+      let missingIndex = 0;
+      let pairedCount = 0;
+      liveStandardSources = new Set();
+      for (const [i, row] of material.requirements.entries()) {
+        const { requirement, copyIds } = row;
         const { id, kind } = requirement;
         const variants = sourceVariants(id);
         const selected = material.entries[i];
-        const pairedPath = variants === 'paired' ? `assets/${sourcePath(id, variantFor(id, assetMode))}` : null;
+        if (variants === 'paired') pairedCount++;
+        if (missingRows.has(row)) {
+          if (assetMode !== ASSET_MODE_LOSSLESS || variants !== 'paired' || row !== missingMasters[missingIndex++]) {
+            throw new ProjectError('binding-unavailable', { slot: 'requires', reason: 'live-selected-material', id, copyIds });
+          }
+          liveStandardSources.add(id);
+        }
+        const selectedMode = liveStandardSources.has(id) ? ASSET_MODE_STANDARD : assetMode;
+        const pairedPath = variants === 'paired' ? `assets/${sourcePath(id, variantFor(id, selectedMode))}` : null;
         const copyOwners = new Set(copyIds);
         if ((!variants && kind !== 'font' && !(kind === 'render' && id === 'name-recipes')) ||
             selected?.kind !== kind || selected.id !== id || (pairedPath && selected.path !== pairedPath) ||
@@ -8209,6 +8229,14 @@ async function prepareLiveCheckedFronts(attempt) {
             !sameSourceValue(copyIds, deckCopyIds.filter((copyId) => copyOwners.has(copyId)))) {
           throw new ProjectError('binding-unavailable', { slot: 'requires', reason: 'live-selected-material', id, copyIds });
         }
+      }
+      const policy = missingIndex === 0 ? 'requested' : missingIndex === pairedCount ? 'all-standard' : 'mixed';
+      const approved = selectedResult.approved;
+      if (missingIndex !== missingMasters.length || selectedResult.policy !== policy ||
+          approved.length !== (policy === 'mixed' ? missingIndex : 0) ||
+          approved.some((row, i) => !Object.isFrozen(row) ||
+            row.assetId !== missingMasters[i].requirement.id || row.copyIds !== missingMasters[i].copyIds)) {
+        throw new ProjectError('binding-unavailable', { slot: 'requires', reason: 'live-selected-material' });
       }
       assertMarkedBackSelection(markedBack, markedHandle, material);
     } else {
@@ -8282,7 +8310,8 @@ async function prepareLiveCheckedFronts(attempt) {
         layer.paintTo(canvas, (actualFront, actualMaterial, actualCanvas) =>
           isCurrent() && watch.isCurrent() && actualFront === front && actualMaterial === material && actualCanvas === canvas);
         layer.assertCurrent();
-        const { results, quality } = recovery ? recovery.frontResults(front, layer) : checkedFrontResult(layer, front, assetMode);
+        const { results, quality } = recovery ? recovery.frontResults(front, layer) :
+          checkedFrontResult(layer, front, assetMode, liveStandardSources);
         const rendered = layer;
         layer = null;
         releaseImageOwner(() => rendered.release());
@@ -8297,7 +8326,8 @@ async function prepareLiveCheckedFronts(attempt) {
         if (!isTargetCurrent()) throw new ProjectError('changed');
         requireCurrent();
         receipts.set(entry, Object.freeze({ owner: receiptOwner, imageOperation: publication.operation, doc, sourceRevision,
-          model, front, results, canvas, key, assetMode, viewPolicy: recovery?.policy ?? 'requested', entries: material.entries,
+          model, front, results, canvas, key, assetMode,
+          viewPolicy: selectedResult?.policy ?? recovery?.policy ?? 'requested', entries: material.entries,
           requirements: material.requirements, art: material.art, liveCatalogSource: live,
           catalogRecovery: catalogRecoveries.get(tile.tileId) ?? null,
           unresolvedCatalogSource: unresolved, unresolvedRecovery: unresolvedRecoveries.get(tile.tileId) ?? null,
@@ -13159,6 +13189,8 @@ function bindEvents() {
     if (e.target === dom.exchangeModal) closeExchange();
   });
   dom.exchangeModal.addEventListener('close', () => {
+    // A queued close from the previous dialog opening must leave the new review active.
+    if (dom.exchangeModal.open) return;
     // Cancel, Escape, × or a click outside: the review and its consent end; the focus goes back
     const review = exchangeReview;
     exchangeReview = null;

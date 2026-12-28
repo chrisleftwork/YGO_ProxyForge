@@ -857,7 +857,7 @@ export function createBrowserPdfAdapter(job) {
     }
     const JsPDF = window.jspdf?.jsPDF;
     if (imageFormat === undefined && !JsPDF) throw new Error('jsPDF library not loaded.');
-    if (attempt > 0) retryAssetSources(requirements.map(({ assetId }) => assetId));
+    // Each checked attempt reads its own verified material. Keep the live source generations intact.
     let material;
     let qualityMaterial;
     let qualityChecks;
