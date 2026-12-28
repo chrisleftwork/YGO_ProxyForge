@@ -759,3 +759,46 @@ test('an unchanged pending-free failed child returns to the parent confirmation'
   assert.equal(f.calls.install, 0);
   assert.equal(f.calls.discard, 1);
 });
+
+test('Save requests a safe project filename and reports the same name', async () => {
+  const names = [
+    ['', 'project.pfproject'],
+    [' .PFPROJECT.pfproject ', 'project.pfproject'],
+    ['Duel à São Paulo.PFPROJECT.pfproject', 'Duel à São Paulo.pfproject'],
+    [`${'界'.repeat(60)}.PFPROJECT.pfproject`, `${'界'.repeat(60)}.pfproject`],
+    ['../deck\\winter:round?\u0000', '-deck-winter-round--.pfproject'],
+    ['COM1', '_COM1.pfproject'],
+  ];
+  for (const [value, expected] of names) {
+    let projectName = value;
+    let download = null;
+    const records = emptyRecords();
+    const f = fixture({
+      host: {
+        t: (key, params) => key === 'projectSaveStarted' ? params.name : key,
+        projectName: () => projectName,
+        env: {
+          validators: {}, assetRequirements: () => [],
+          readFile: async () => { throw new Error('no declaration installed'); },
+        },
+        capture: () => ({
+          instance: f.live.instance,
+          revision: f.live.revision,
+          deck: { version: 1, copies: [], editGroups: {} },
+          generatorOf: () => null,
+          sourceIdOf: () => null,
+          records,
+          originals: new Map(),
+        }),
+        download: (blob, name) => { download = { blob, name }; },
+      },
+    });
+    const saved = f.controller.save();
+    projectName = 'Edited after clicking Save';
+    assert.equal(await saved, true, expected);
+    assert.equal(download.name, expected);
+    assert.equal(f.calls.status.at(-1).text, expected);
+    const archive = await openArchive(download.blob);
+    assert.equal(archive.manifest.records.settings.data.destination, records.settings.destination);
+  }
+});

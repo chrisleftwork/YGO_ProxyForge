@@ -2309,6 +2309,19 @@ select:focus {
 .pdf-job-heading:focus-visible, .pdf-job-actions button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
 /* Save / Open Project (P13 controller; markup in #project-mount) */
+.project-name-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.85rem;
+}
+
+.project-name-control input {
+  width: 10rem;
+  min-width: 0;
+}
+
 .project-status { margin: 0; font-size: 0.85rem; overflow-wrap: anywhere; }
 .project-status:empty { display: none; }
 .project-modal-list { margin: 0.5rem 0 1rem; padding-left: 1.2rem; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }

@@ -36,7 +36,7 @@ import { loadReference, getReferenceState, onReferenceChange, openSnapshot, CATA
   CatalogSourceError } from './reference.js';
 import { TOKEN_CATALOG_SOURCE } from './reference_tokens.js';
 import * as offlineCatalogModels from './offline_catalog_model.js';
-import { createProjectController, isProjectFile, hasStageCustody, DECLARATION_PATH, PROJECT_FILENAME } from './project/controller.js';
+import { createProjectController, isProjectFile, hasStageCustody, DECLARATION_PATH } from './project/controller.js';
 import { createSelection, SelectionError } from './selection.js';
 import { createSelectionView, prepareSelectionPresentation } from './selection_view.js';
 import { settingsDataOf, globalRecordsOf, ownerOrderOf, controlValuesOf, globalControlValuesOf,
@@ -10728,7 +10728,7 @@ function createMarkedProjectSaveFacet() {
       const { binding, blob, name } = submission;
       const owner = requireCurrent(binding);
       if (owner.phase !== 'bound' || !Object.isFrozen(submission) || !(blob instanceof Blob) ||
-          name !== PROJECT_FILENAME || typeof activate !== 'function') {
+          name !== binding.capture.name || typeof activate !== 'function') {
         throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'checked-live-save-handoff' });
       }
       owner.submission = submission;
@@ -10911,6 +10911,7 @@ function applyCatalogTextUpdate() {
 }
 
 function initProject() {
+  const projectNameInput = document.getElementById('project-name-input');
   // A committed change of a project control (the saved settings controls, the language, the
   // Lo-Fi/Hi-Fi switch, the destination) is a new revision of the whole document; typing in the
   // deck box, a search field or the editor is not (the deck and its edits have their own revision)
@@ -10973,6 +10974,7 @@ function initProject() {
         console.warn('[Project] Current text check unavailable:', error));
     },
     t: (key, params) => t(state.lang, key, params),
+    projectName: () => projectNameInput?.value,
     live: () => ({ instance: deckDoc.instance, revision: projectLiveRevision() }),
     // Initial project readiness still allows C01 to validate existing drafts. After that
     // preflight, the controller can ask for the strict input fence at later operation gates.

@@ -97,6 +97,19 @@ export const PROJECT_EXTENSION = '.pfproject';
 export const DECLARATION_PATH = 'assets/runtime-resources.json';
 const PROJECT_MIME = 'application/octet-stream';
 
+function projectFilename(value) {
+  const ending = /(?:\.pfproject[.\s]*)+$|[.\s]+$/iu;
+  const enteredStem = (value ?? '')
+    .replace(/[<>:"/\\|?*\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, '-')
+    .replace(ending, '')
+    .replace(/^[.\s]+/u, '');
+  const stem = [...enteredStem].slice(0, 60).join('').replace(ending, '');
+  if (!stem) return PROJECT_FILENAME;
+  // Windows treats device names as reserved even when they have an extension.
+  const reserved = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\s*\.|$)/iu;
+  return `${reserved.test(stem) ? `_${stem}` : stem}${PROJECT_EXTENSION}`;
+}
+
 // Only this controller can authorize the final checked candidate for host preparation.
 // A standalone attachment stage, even one using the real decoder, cannot establish this handoff.
 const checkedOpenCandidates = new WeakMap();
@@ -615,7 +628,7 @@ export function createProjectController(host, {
   }
 
   function submitCheckedSave(op, binding, blob) {
-    const submission = Object.freeze({ binding, blob, name: PROJECT_FILENAME });
+    const submission = Object.freeze({ binding, blob, name: binding.capture.name });
     let open = true;
     let claimed = false;
     let activation = 'unattempted';
@@ -675,7 +688,9 @@ export function createProjectController(host, {
     let snap = null;
     let refs = [];
     const parentBase = parent?.base ?? null;
+    let filename = PROJECT_FILENAME;
     try {
+      filename = projectFilename(host.projectName?.());
       if (op.preparation) {
         clearSaveProgress = busy(op, 'projectBusySaving');
         await op.preparation.settle(op.abort.signal);
@@ -721,6 +736,7 @@ export function createProjectController(host, {
           snapshot: snap,
           instance: snap.instance,
           revision: snap.revision,
+          name: filename,
           rows: snap.convertedCatalogSources?.rows,
           parent: parent ? Object.freeze({ signal: parent.abort.signal, base: parentBase }) : null,
         });
@@ -823,7 +839,7 @@ export function createProjectController(host, {
         requireCheckedSaveCurrent(op, checkedSaveBinding);
         checkedSubmission = submitCheckedSave(op, checkedSaveBinding, blob);
       } else {
-        const requested = host.download(blob, PROJECT_FILENAME, () => {
+        const requested = host.download(blob, filename, () => {
           requireReady(op);
           requireSameLive(op, snap);
         });
@@ -911,9 +927,9 @@ export function createProjectController(host, {
         effect('checked Save started notice', () => {
           if (noticeIsCurrent()) checkedSaveAdapter.notifyStarted(checkedSubmission);
         });
-        showStatus(noticeIsCurrent, 'projectSaveStarted', { name: PROJECT_FILENAME });
+        showStatus(noticeIsCurrent, 'projectSaveStarted', { name: filename });
       } else if (downloaded) {
-        showStatus(() => hasCurrentBinding(op, snap), 'projectSaveStarted', { name: PROJECT_FILENAME });
+        showStatus(() => hasCurrentBinding(op, snap), 'projectSaveStarted', { name: filename });
       }
       // The view clears only this busy message if a later status has not replaced it.
       if ((downloadUnconfirmed || checkedSubmission) && owned(op) && typeof clearSaveProgress === 'function') {

@@ -622,6 +622,7 @@ export const UI_STRINGS = {
     selectionReasonRestrictionDisputed: "Le fonti non concordano sulla restrizione, quindi il limite è incerto",
     selectionReasonRestrictionAnachronistic: "Questa lista storica indica una carta pubblicata per la prima volta nella regione dopo la sostituzione della lista. La sua restrizione è sconosciuta",
     // P13 Save/Open Project (C03; P13 shell handoff r2, it/fr/de/pt need native review)
+    projectNameLabel: 'Nome del progetto',
     projectSaveBtn: 'Salva progetto',
     projectOpenBtn: 'Apri progetto',
     projectCancelBtn: 'Annulla',
@@ -1312,6 +1313,7 @@ export const UI_STRINGS = {
     selectionReasonRestrictionDisputed: "The sources disagree about the restriction, so the limit is uncertain",
     selectionReasonRestrictionAnachronistic: "This historical list names a card first released in the region after the list was replaced. Its restriction is unknown",
     // P13 Save/Open Project (C03; P13 shell handoff r2, it/fr/de/pt need native review)
+    projectNameLabel: 'Project name',
     projectSaveBtn: 'Save Project',
     projectOpenBtn: 'Open Project',
     projectCancelBtn: 'Cancel',
@@ -2003,6 +2005,7 @@ export const UI_STRINGS = {
     selectionReasonRestrictionDisputed: "Les sources divergent sur la restriction, la limite reste donc incertaine",
     selectionReasonRestrictionAnachronistic: "Cette liste historique mentionne une carte parue pour la première fois dans la région après le remplacement de la liste. Sa restriction est inconnue",
     // P13 Save/Open Project (C03; P13 shell handoff r2, it/fr/de/pt need native review)
+    projectNameLabel: 'Nom du projet',
     projectSaveBtn: 'Enregistrer le projet',
     projectOpenBtn: 'Ouvrir un projet',
     projectCancelBtn: 'Annuler',
@@ -2693,6 +2696,7 @@ export const UI_STRINGS = {
     selectionReasonRestrictionDisputed: "Die Quellen widersprechen sich bei der Einschränkung. Das Limit bleibt unklar",
     selectionReasonRestrictionAnachronistic: "Diese historische Liste nennt eine Karte, die in der Region erstmals nach Ablösung der Liste veröffentlicht wurde. Ihre Einschränkung ist unbekannt",
     // P13 Save/Open Project (C03; P13 shell handoff r2, it/fr/de/pt need native review)
+    projectNameLabel: 'Projektname',
     projectSaveBtn: 'Projekt speichern',
     projectOpenBtn: 'Projekt öffnen',
     projectCancelBtn: 'Abbrechen',
@@ -3384,6 +3388,7 @@ export const UI_STRINGS = {
     selectionReasonRestrictionDisputed: "As fontes divergem quanto à restrição, portanto o limite é incerto",
     selectionReasonRestrictionAnachronistic: "Esta lista histórica inclui uma carta lançada pela primeira vez na região após a substituição da lista. A sua restrição é desconhecida",
     // P13 Save/Open Project (C03; P13 shell handoff r2, it/fr/de/pt need native review)
+    projectNameLabel: 'Nome do projeto',
     projectSaveBtn: 'Salvar projeto',
     projectOpenBtn: 'Abrir projeto',
     projectCancelBtn: 'Cancelar',
