@@ -989,6 +989,45 @@ function checkedMaterialIdentity(declaration, authority, requirement, copyIds, v
 // Only the private restored-live issuer can authorize absence-based selection.
 const RESTORED_LIVE_MATERIAL = Symbol();
 
+// Private raster only: preserve checks at both synchronous boundaries while
+// nested glyph guards still observe release and cancellation. Byte readers
+// and other custody checks call the underlying full guard directly.
+export function scopeLiveMaterialRaster(material, signal, ownerClosed = () => false) {
+  let released = false;
+  let inRaster = false;
+  const requireOpen = () => {
+    if (signal.aborted) throw new ProjectError('cancelled');
+    if (released || ownerClosed()) throw new ProjectError('changed');
+  };
+  const assertCurrent = () => {
+    requireOpen();
+    material.assertCurrent();
+  };
+  return Object.freeze({ ...material,
+    assertCurrent() {
+      if (inRaster) requireOpen();
+      else assertCurrent();
+    },
+    withCheckedRaster(paint) {
+      if (inRaster) throw new ProjectError('changed');
+      assertCurrent();
+      inRaster = true;
+      try {
+        const result = paint();
+        if (typeof result?.then === 'function') throw new TypeError('Checked raster must be synchronous');
+        assertCurrent();
+        return result;
+      } finally {
+        inRaster = false;
+      }
+    },
+    release() {
+      released = true;
+      return material.release();
+    },
+  });
+}
+
 /** Retained material for one immutable checked front snapshot. A PDF click
  * owns its accepted inputs independently of later edits. A live composition
  * supplies the additional currentness predicate of its actual grid owner.
@@ -1973,7 +2012,7 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
     const bindings = new Map();
     let reader;
     let selectedMaterial;
-    selectedMaterial = Object.freeze({
+    selectedMaterial = scopeLiveMaterialRaster({
       jobId: raw.jobId, attempt: raw.attempt, policy, snapshotId: raw.snapshotId,
       fronts: raw.fronts, runs: raw.runs, requirements: raw.requirements, entries: raw.entries,
       art: raw.art, nameRecipeMaterial: raw.nameRecipeMaterial,
@@ -1987,7 +2026,7 @@ async function prepareLiveCheckedAttempt(admission, issuer) {
         return bytes;
       },
       release: close,
-    });
+    }, signal, () => closed);
     guardedPreparedImageMaterials.add(selectedMaterial);
     const selectedResult = Object.freeze({
       material: selectedMaterial, assetMode, policy, approved, missingMasters,

@@ -7928,7 +7928,7 @@ function updateLiveCheckedFronts(publication) {
   const catalogExpectations = marked || catalogContext ? historyExpectations : null;
   // A checked paint key can reuse the exact immutable model captured
   // for its owner, even after the original image publication retires.
-  const watermarkKey = marked ? JSON.stringify(view.watermark) : null;
+  const watermarkKey = JSON.stringify(view.watermark);
   const attempt = { publication, owners, controller, assetMode, view, values, back, catalogContext, catalogExpectations, isCurrent: null };
   attempt.isCurrent = () => {
     const inputsAreCurrent = liveFrontPreparation === attempt && !controller.signal.aborted &&
@@ -7937,7 +7937,7 @@ function updateLiveCheckedFronts(publication) {
       (catalogContext === null || (currentHistoryContext() === catalogContext && historyExpectations === catalogExpectations)) &&
       sameBindings(back, state.back);
     if (!inputsAreCurrent) return false;
-    const sameWatermark = watermarkKey !== null && JSON.stringify(state.watermark) === watermarkKey;
+    const sameWatermark = JSON.stringify(state.watermark) === watermarkKey;
     return owners.every(({ tile, item, entry, model, canvas, key, preliminaryKey,
         offline, live, unresolved, converted }) =>
         tilesById.get(tile.tileId) === item && compositionRows.get(item) === entry &&
@@ -8392,6 +8392,7 @@ async function prepareLiveCheckedFronts(attempt) {
       } else {
         material = await checkedInput.prepareMaterial();
       }
+      material = projectHostInputs.scopeLiveMaterialRaster(material, signal);
     }
     requireCurrent();
     const generations = material.requirements.map(({ requirement }) => [requirement.id, sourceGeneration(requirement.id)]);
