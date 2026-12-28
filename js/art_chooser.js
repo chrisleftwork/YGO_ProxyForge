@@ -10,7 +10,7 @@ import { buildPicker } from './card_edit.js';
 // Twice the thumbnail's CSS width, so it stays sharp on high-density screens
 const THUMB_WIDTH = 600;
 
-const dom = {};
+let dialog;
 let shownItems = [];
 let onClosed = null;
 
@@ -50,41 +50,48 @@ function buildRow(item, i) {
  * @returns {Promise<void>} settles when the dialog closes
  */
 export function openArtChooser(items) {
+  // Loading can reach the chooser independently of the other dialog setup.
+  const { list, modal } = dialog ??= bindArtChooser();
   shownItems = items;
-  dom.list.replaceChildren(...items.map(buildRow));
-  dom.modal.showModal();
+  list.replaceChildren(...items.map(buildRow));
+  modal.showModal();
   return new Promise((resolve) => {
     onClosed = resolve;
   });
 }
 
-function applyChoices() {
+function applyChoices(list) {
   shownItems.forEach((item, i) => {
-    item.artIndex = Number(dom.list.querySelector(`input[name="art-chooser-${i}"]:checked`).value);
+    item.artIndex = Number(list.querySelector(`input[name="art-chooser-${i}"]:checked`).value);
   });
 }
 
 /**
- * Wires the dialog up once at startup.
+ * Wires the dialog once, on first use.
  */
-export function initArtChooser() {
-  dom.modal = document.getElementById('art-chooser-modal');
-  dom.list = document.getElementById('art-chooser-list');
-  const close = () => dom.modal.close();
+function bindArtChooser() {
+  const modal = document.getElementById('art-chooser-modal');
+  const list = document.getElementById('art-chooser-list');
+  const closeButton = document.getElementById('art-chooser-close-btn');
+  const form = document.getElementById('art-chooser-form');
+  if (!modal || !list || !closeButton || !form) throw new Error('Artwork chooser is unavailable');
+  const close = () => modal.close();
 
-  document.getElementById('art-chooser-close-btn').addEventListener('click', close);
-  dom.modal.addEventListener('click', (e) => {
-    if (e.target === dom.modal) close();
+  closeButton.addEventListener('click', close);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) close();
   });
-  document.getElementById('art-chooser-form').addEventListener('submit', (e) => {
+  form.addEventListener('submit', (e) => {
     e.preventDefault();
-    applyChoices();
+    applyChoices(list);
     close();
   });
-  dom.modal.addEventListener('close', () => {
-    dom.list.replaceChildren();
-    shownItems = [];
-    onClosed();
+  modal.addEventListener('close', () => {
+    const resolve = onClosed;
     onClosed = null;
+    list.replaceChildren();
+    shownItems = [];
+    resolve?.();
   });
+  return { list, modal };
 }

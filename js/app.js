@@ -113,7 +113,7 @@ import {
   editKeyOf,
   captureCompositionRow,
 } from './card_edit.js';
-import { initArtChooser, openArtChooser } from './art_chooser.js';
+import { openArtChooser } from './art_chooser.js';
 import { prepareLiveDocumentArt, prepareCheckedDocumentArt, prepareProspectiveArtSource, transferredRestoredOriginal } from './art_editor.js';
 import {
   ART_ACCEPT, ArtSourceError, ATTEMPT_TIMEOUT_MS, artFailureKey, captureGenerated, captureUploadBlob,
@@ -13314,7 +13314,6 @@ function bindEvents() {
   });
   // Photos let go of while the dialog was open, which can show one (see releasePhoto)
   dom.cardEditModal.addEventListener('close', releaseUnusedPhotos);
-  initArtChooser();
   initDuplicateDialog();
 
   // Replace confirmation after an import the card service partly failed (confirmPartialReplace)
