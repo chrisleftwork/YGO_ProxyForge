@@ -356,6 +356,82 @@ test('Save clears its artwork pending notice and a fresh click downloads after s
   assert.equal(status.text, 'projectPending: busyChangingLanguage');
 });
 
+test('Save waits for checked artwork, then downloads once under the name from the initial click', async () => {
+  const attempt = {};
+  let finishChecking;
+  let checking = true;
+  let projectName = 'First Deck';
+  const phases = [];
+  const downloads = [];
+  const f = fixture({
+    host: {
+      projectName: () => projectName,
+      savePreparation: () => checking ? {
+        attempt,
+        settle: () => new Promise((resolve) => {
+          finishChecking = () => { checking = false; resolve(); };
+        }),
+      } : null,
+      pending: (options) => checking && options?.settlingArtwork !== attempt ? ['cardArtworkLabel'] : [],
+      env: { validators: {}, assetRequirements: () => [] },
+      capture: () => {
+        assert.equal(checking, false);
+        return {
+          instance: f.live.instance,
+          revision: f.live.revision,
+          deck: { version: 1, copies: [], editGroups: {} },
+          generatorOf: () => null,
+          sourceIdOf: () => null,
+          records: emptyRecords(),
+          originals: new Map(),
+        };
+      },
+      download: (_archive, name) => downloads.push(name),
+    },
+    ui: { busy: (phase) => phases.push(phase) },
+  });
+
+  const saved = f.controller.save();
+  assert.deepEqual(phases, ['projectCheckingArtwork']);
+  assert.deepEqual(downloads, []);
+  projectName = 'Later Draft';
+  assert.equal(await f.controller.save(), false);
+  assert.equal(f.calls.status.length, 0, 'duplicate Save keeps the checking status');
+  // Preparation may legitimately publish a new readiness revision.
+  f.live.revision++;
+  finishChecking();
+  assert.equal(await saved, true);
+  assert.deepEqual(phases, ['projectCheckingArtwork', 'projectBusySaving']);
+  assert.deepEqual(downloads, ['First Deck.pfproject']);
+});
+
+test('Cancel or an invalidated artwork preparation never proceeds to project capture', async () => {
+  for (const result of ['cancelled', 'changed']) {
+    const attempt = {};
+    let rejectPreparation;
+    const f = fixture({
+      host: {
+        savePreparation: () => ({
+          attempt,
+          settle: (signal) => new Promise((_, reject) => {
+            rejectPreparation = () => reject(new ProjectError(result));
+            signal.addEventListener('abort', rejectPreparation, { once: true });
+          }),
+        }),
+        pending: (options) => options?.settlingArtwork === attempt ? [] : ['cardArtworkLabel'],
+      },
+    });
+    const saving = f.controller.save();
+    if (result === 'cancelled') f.controller.cancel();
+    else rejectPreparation();
+    assert.equal(await saving, false);
+    assert.equal(f.calls.capture, 0);
+    assert.equal(f.calls.download, 0);
+    assert.equal(f.controller.busy(), false);
+    assert.equal(f.calls.status.at(-1).text, result === 'cancelled' ? 'projectSaveCancelled' : 'projectChanged');
+  }
+});
+
 test('Save refuses an invalid quantity draft before capture or download and focuses its guarded target', async () => {
   let focused = 0;
   const f = fixture({ host: {

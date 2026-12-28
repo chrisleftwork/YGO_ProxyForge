@@ -4176,7 +4176,7 @@ function pdfFitEditTarget(snapshot, pending, answer) {
 }
 
 async function settleBrowserPdfFit(snapshot, bases, signal) {
-  const measure = (choices) => waitForPdfPreparation(signal, async () =>
+  const measure = (choices) => waitForPreparation(signal, async () =>
     measureBrowserPdfModels(await buildPdfModels(snapshot, bases, choices), snapshot.view, signal));
   let { cards, pending } = await measure();
   if (!pending.length) return { cards, deferredChoices: null };
@@ -11040,42 +11040,54 @@ function initProject() {
     live: () => ({ instance: deckDoc.instance, revision: projectLiveRevision() }),
     // Initial project readiness still allows C01 to validate existing drafts. After that
     // preflight, the controller can ask for the strict input fence at later operation gates.
-    restoredSavePreparation() {
-      const attempt = liveFrontPreparation;
-      const publication = imagePublication;
-      // The already checked Open may still be qualifying these exact restored
-      // owners for Save. Wait only on that publication's outstanding work.
-      if (!publication?.restored || attempt?.publication !== publication || !attempt.done ||
-          !attempt.owners.some(({ converted }) => converted) || !attempt.isCurrent()) return null;
+    savePreparation() {
+      const front = liveFrontPreparation;
+      const attempt = front ?? imagePreparation;
+      const publication = front?.publication;
+      const frame = publication?.frame ?? attempt?.frame;
+      const layoutTick = projectLayoutTick;
+      if (!attempt?.done || !frame || !imageFrameIsCurrent(frame) ||
+          state.deck.some((item) => item.drawn || item.qualityRefreshing) ||
+          (front && (imagePublication !== publication || !front.isCurrent()))) return null;
       return {
         attempt,
         async settle(signal) {
           const requireCurrent = () => {
             if (signal.aborted) throw new ProjectError('cancelled');
-            if (imagePublication !== publication || !imageFrameIsCurrent(publication.frame) ||
+            if (projectLayoutTick !== layoutTick || !imageFrameIsCurrent(frame) ||
                 attempt.controller.signal.aborted) throw new ProjectError('changed');
           };
           requireCurrent();
-          let cancel;
-          try {
-            await new Promise((resolve, reject) => {
-              cancel = () => reject(new ProjectError('cancelled'));
-              signal.addEventListener('abort', cancel, { once: true });
-              attempt.done.then(resolve, reject);
-            });
-          } finally {
-            signal.removeEventListener('abort', cancel);
-          }
+          await waitForPreparation(signal, () => attempt.done);
           requireCurrent();
+          if (front) {
+            if (imagePublication !== publication) throw new ProjectError('changed');
+            return;
+          }
+
+          // Image preparation can publish one checked front attempt for this same frame.
+          // Never wait for a replacement caused by a later deck or settings change.
+          const ready = imagePublication;
+          if (ready?.frame !== frame || ready.operation !== attempt.operation) {
+            if (imagePublicationFailure?.frame === frame && imageFailureIsCurrent(imagePublicationFailure)) return;
+            throw new ProjectError('changed');
+          }
+          const following = liveFrontPreparation;
+          if (!following) return;
+          if (following.publication !== ready || !following.isCurrent()) throw new ProjectError('changed');
+          await waitForPreparation(signal, () => following.done);
+          requireCurrent();
+          if (following.controller.signal.aborted || imagePublication !== ready) throw new ProjectError('changed');
         },
       };
     },
-    artworkPending(settlingFront = null) {
+    artworkPending(settlingArtwork = null) {
       return photoUploadIsPending() || state.deck.some((item) => photoOriginals.get(item.customArtUrl)?.pending) ||
-        Boolean(imagePreparation || (liveFrontPreparation && liveFrontPreparation !== settlingFront) ||
+        Boolean((imagePreparation && imagePreparation !== settlingArtwork) ||
+          (liveFrontPreparation && liveFrontPreparation !== settlingArtwork) ||
           (deckDoc.copies.length === 0 && imagePublication) || imageCleanup.size);
     },
-    pending({ includeQuantityDrafts = false, settlingFront = null } = {}) {
+    pending({ includeQuantityDrafts = false, settlingArtwork = null } = {}) {
       // Only the next top-level attempt may retry cleanup before P13 claims
       // and stamps its live revision. Child Save and later operation gates
       // retain their original binding.
@@ -11093,7 +11105,7 @@ function initProject() {
         pending.push(t(lang, 'editModalTitle'));
       }
       if (backPicking) pending.push(t(lang, 'backCustom'));
-      if (host.artworkPending(settlingFront)) pending.push(t(lang, 'cardArtworkLabel'));
+      if (host.artworkPending(settlingArtwork)) pending.push(t(lang, 'cardArtworkLabel'));
       if (quantityTransaction || quantityViewIncomplete || (includeQuantityDrafts && state.deck.some(hasQuantityDraft))) {
         pending.push(quantityPendingLabel());
       }
@@ -13149,7 +13161,7 @@ function restorePdfFocus(focusBefore) {
   target?.focus();
 }
 
-async function waitForPdfPreparation(signal, work) {
+async function waitForPreparation(signal, work) {
   signal.throwIfAborted();
   let abort;
   const cancelled = new Promise((_, reject) => {
@@ -13854,7 +13866,7 @@ function bindEvents() {
     const owner = takeStatus();
     const preparation = new AbortController();
     const { signal } = preparation;
-    const prepare = (work) => waitForPdfPreparation(signal, work);
+    const prepare = (work) => waitForPreparation(signal, work);
     let unlock;
     let tokenStats = null;
     let checkedClick = null;

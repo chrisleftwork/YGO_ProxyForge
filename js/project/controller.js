@@ -24,6 +24,8 @@
  *                                  quantity view. Allows existing drafts to reach C01 validation.
  *   pending({includeQuantityDrafts:true})
  *                                  strict later fence adds actual unresolved quantity drafts.
+ *   savePreparation()              optional current checked artwork preparation to await on top-level Save.
+ *                                  { attempt, settle(signal) }, or null while actual artwork is loading.
  *   artworkPending()               optional passive read of the pending artwork fence for Save.
  *   commitDrafts()                 atomic C01 validation on the still-current old owner;
  *                                  {ok:true} or {ok:false,focus}. The optional focus capability
@@ -147,6 +149,7 @@ export const MESSAGE_KEYS = Object.freeze([
   'projectSaveBtn',
   'projectOpenBtn',
   'projectCancelBtn',
+  'projectCheckingArtwork',
   'projectBusySaving',
   'projectBusyOpening',
   'projectBusyOther',
@@ -353,19 +356,21 @@ export function createProjectController(host, {
    * Only a newer Open may take over another Open that is still staging. Pending and busy
    * refusals precede claiming an operation and committing quantity drafts.
    */
-  function begin(kind, parent = null, waitForRestoredArt = false) {
+  function begin(kind, parent = null) {
     const previous = current;
     const previousSeq = seq;
     const eligible = () => current === previous && seq === previousSeq && (!parent || isCurrent(parent));
     if (!eligible()) return null;
     if (!parent && previous && !(kind === 'open' && previous.kind === 'open' && previous.staging)) {
-      showStatus(eligible, 'projectBusyOther', undefined, { error: true });
+      if (kind !== 'save' || previous.kind !== 'save') {
+        showStatus(eligible, 'projectBusyOther', undefined, { error: true });
+      }
       return null;
     }
     try {
-      const preparation = !parent && waitForRestoredArt ? host.restoredSavePreparation?.() : null;
+      const preparation = kind === 'save' && !parent ? host.savePreparation?.() : null;
       const pend = parent || preparation
-        ? host.pending({ includeQuantityDrafts: true, settlingFront: preparation?.attempt })
+        ? host.pending({ includeQuantityDrafts: true, settlingArtwork: preparation?.attempt })
         : host.pending();
       if (!eligible()) return null;
       if (pend.length > 0) {
@@ -671,8 +676,8 @@ export function createProjectController(host, {
    * child action pinned to that parent's live revision and never approves the replacement.
    * Resolves with true when a download was started.
    */
-  async function save({ invoker = null, parent = null, waitForRestoredArt = false } = {}) {
-    const op = begin('save', parent, waitForRestoredArt);
+  async function save({ invoker = null, parent = null } = {}) {
+    const op = begin('save', parent);
     if (!op) return false;
     let repairTarget = null;
     let repairBinding = null;
@@ -692,7 +697,7 @@ export function createProjectController(host, {
     try {
       filename = projectFilename(host.projectName?.());
       if (op.preparation) {
-        clearSaveProgress = busy(op, 'projectBusySaving');
+        clearSaveProgress = busy(op, 'projectCheckingArtwork');
         await op.preparation.settle(op.abort.signal);
       }
       requireReady(op, { includeQuantityDrafts: parent !== null || Boolean(op.preparation) });
@@ -713,7 +718,7 @@ export function createProjectController(host, {
       }
       requireReady(op);
       requireSameLive(op, focusBinding);
-      if (!op.preparation) clearSaveProgress = busy(op, 'projectBusySaving');
+      clearSaveProgress = busy(op, 'projectBusySaving');
       requireReady(op);
       // Capture failures (including producer refusal before a snapshot returns) can still name
       // repair owners. Pin the current binding before calling the synchronous capture.
@@ -1183,7 +1188,7 @@ export function createProjectController(host, {
    */
   function attach({ saveButton, openButton, fileInput, statusEl }) {
     view.mount(statusEl);
-    saveButton.addEventListener('click', () => save({ invoker: saveButton, waitForRestoredArt: true }));
+    saveButton.addEventListener('click', () => save({ invoker: saveButton }));
     openButton.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', () => {
       const file = fileInput.files && fileInput.files[0];
@@ -1232,14 +1237,14 @@ function createDialogUI(host) {
     const clearProgress = temporaryStatus(text);
     if (!statusEl) return;
     statusEl.setAttribute('aria-busy', 'true');
-    // One Cancel button at a time: a newer operation replaces the superseded one's
-    if (cancelBtn) cancelBtn.remove();
-    cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'btn-mini';
+    if (!cancelBtn) {
+      cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn-mini';
+      statusEl.after(cancelBtn);
+    }
     cancelBtn.textContent = cancelLabel;
-    cancelBtn.addEventListener('click', onCancel);
-    statusEl.after(cancelBtn);
+    cancelBtn.onclick = onCancel;
     return clearProgress;
   }
   function idle() {
