@@ -696,10 +696,9 @@ export const UI_STRINGS = {
     largeDeckWarning:
       'Hai caricato {count} carte: la generazione del PDF nel browser potrebbe richiedere diversi minuti. Per un numero elevato di carte ti consigliamo di scaricare la versione locale con backend in Python.',
     largeDeckWarningLink: 'Versione locale Python (GitHub)',
-    githubRepoBtn: 'GitHub',
     downloadLocalBtn: 'Scarica Locale (Python)',
     reportBugBtn: 'Segnala un Bug / Issue',
-    footerRepoLink: 'Repository GitHub (GregorioCavulla/YGO_ProxyForge)',
+    footerRepoLink: 'Repository GitHub (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Disclaimer: strumento fan-made gratuito per solo playtest amichevole. Non affiliato a Konami, Studio Dice o Shueisha. Le proxy generate non devono mai essere vendute né utilizzate in tornei ufficiali sanzionati.',
   },
@@ -1387,10 +1386,9 @@ export const UI_STRINGS = {
     largeDeckWarning:
       'You loaded {count} cards: browser PDF generation may take several minutes. For a large number of cards, we recommend downloading the local version with the Python backend.',
     largeDeckWarningLink: 'Local Python version (GitHub)',
-    githubRepoBtn: 'GitHub',
     downloadLocalBtn: 'Download Local (Python)',
     reportBugBtn: 'Report a Bug / Issue',
-    footerRepoLink: 'GitHub Repository (GregorioCavulla/YGO_ProxyForge)',
+    footerRepoLink: 'GitHub Repository (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Disclaimer: Free fan-made utility for casual playtesting only. Not affiliated with Konami, Studio Dice, or Shueisha. Generated proxies must never be sold or used in sanctioned official tournaments.',
   },
@@ -2081,10 +2079,9 @@ export const UI_STRINGS = {
     largeDeckWarning:
       'Vous avez chargé {count} cartes : la génération du PDF dans le navigateur peut prendre plusieurs minutes. Pour un grand nombre de cartes, nous vous conseillons de télécharger la version locale avec backend Python.',
     largeDeckWarningLink: 'Version locale Python (GitHub)',
-    githubRepoBtn: 'GitHub',
     downloadLocalBtn: 'Télécharger Locale (Python)',
     reportBugBtn: 'Signaler un Bug / Issue',
-    footerRepoLink: 'Dépôt GitHub (GregorioCavulla/YGO_ProxyForge)',
+    footerRepoLink: 'Dépôt GitHub (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Avertissement : outil fan-made gratuit destiné uniquement au playtest amical. Non affilié à Konami, Studio Dice ou Shueisha. Les proxies générés ne doivent jamais être vendus ni utilisés en tournoi officiel.',
   },
@@ -2772,10 +2769,9 @@ export const UI_STRINGS = {
     largeDeckWarning:
       'Du hast {count} Karten geladen: Die PDF-Erstellung im Browser kann mehrere Minuten dauern. Für eine große Anzahl an Karten empfehlen wir, die lokale Version mit Python-Backend herunterzuladen.',
     largeDeckWarningLink: 'Lokale Python-Version (GitHub)',
-    githubRepoBtn: 'GitHub',
     downloadLocalBtn: 'Lokal laden (Python)',
     reportBugBtn: 'Bug / Issue melden',
-    footerRepoLink: 'GitHub-Repository (GregorioCavulla/YGO_ProxyForge)',
+    footerRepoLink: 'GitHub-Repository (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Hinweis: Kostenloses Fan-Tool ausschließlich für privates Playtesting. Nicht mit Konami, Studio Dice oder Shueisha verbunden. Erstellte Proxies dürfen niemals verkauft oder auf offiziellen Turnieren verwendet werden.',
   },
@@ -3466,10 +3462,9 @@ export const UI_STRINGS = {
     largeDeckWarning:
       'Você carregou {count} cartas: a geração do PDF no navegador pode levar vários minutos. Para um número elevado de cartas, recomendamos baixar a versão local com backend em Python.',
     largeDeckWarningLink: 'Versão local Python (GitHub)',
-    githubRepoBtn: 'GitHub',
     downloadLocalBtn: 'Baixar Local (Python)',
     reportBugBtn: 'Reportar Bug / Issue',
-    footerRepoLink: 'Repositório GitHub (GregorioCavulla/YGO_ProxyForge)',
+    footerRepoLink: 'Repositório GitHub (chrisleftwork/YGO_ProxyForge)',
     footerDisclaimer:
       'Aviso: ferramenta gratuita feita por fãs apenas para playtest casual. Sem afiliação com Konami, Studio Dice ou Shueisha. As proxies geradas nunca devem ser vendidas ou usadas em torneios oficiais.',
   },

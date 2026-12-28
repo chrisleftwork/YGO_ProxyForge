@@ -803,11 +803,6 @@ select:focus {
   display: none;
 }
 
-.toolbar-link-bug:hover {
-  border-color: var(--warn);
-  background: rgba(245, 158, 11, 0.1);
-}
-
 .badge {
   background: var(--bg-panel);
   border: 1px solid var(--border);
