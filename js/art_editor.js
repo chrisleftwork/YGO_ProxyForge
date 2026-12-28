@@ -17,6 +17,7 @@
 import {
   ArtStateError,
   CONVERTED_CATALOG_PROVENANCE,
+  FRAME_REGIONS,
   LAYERS,
   MODES,
   ORIGINS,
@@ -1228,6 +1229,7 @@ const copyModeValues = (values) => ({
   foreground: { ...values.foreground },
   background: { ...values.background },
   frameOpacity: values.frameOpacity,
+  ...(values.frameRegionOpacity ? { frameRegionOpacity: Object.freeze({ ...values.frameRegionOpacity }) } : {}),
 });
 
 /**
@@ -1235,7 +1237,7 @@ const copyModeValues = (values) => ({
  * { mode, identity, values, foreground, background }. foreground and background are
  * { url, w, h, attachmentId } or null; a null foreground means the tile's base is not captured,
  * so the model's own artwork address stays. values are the active mode's
- * { foreground, background, frameOpacity }; identity says the legacy cover draw applies.
+ * { foreground, background, frameOpacity, frameRegionOpacity? }; identity says the legacy cover draw applies.
  */
 export function artForModel(docArt, tileId, editGroupId) {
   const drawn = docArt.drawn(tileId, editGroupId);
@@ -1318,6 +1320,8 @@ function checkedArtLease(store, holder, plan, ids) {
 // The Artwork section of the card dialog
 
 const PCT = 100;
+const FRAME_REGION_LABELS = { outline: 'artOutlineOpacity', title: 'artTitleBoxOpacity', effect: 'artEffectBoxOpacity' };
+const uniformFrameRegions = (opacity) => Object.fromEntries(FRAME_REGIONS.map((region) => [region, opacity]));
 const ZOOM_LOG_MIN = Math.log10(ZOOM_MIN * PCT); // 1e-10 %
 const ZOOM_LOG_MAX = Math.log10(ZOOM_MAX * PCT); // 3200 %
 const RANGE_KEYS = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 };
@@ -1414,10 +1418,18 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       radio('mode', 'normal', 'artModeNormal'),
       radio('mode', 'overframe', 'artModeOverframe'),
     ]);
-    dom.frameHint = make('p', { class: 'art-ed-hint', text: 'artFrameOpacityHint' });
+    dom.frameScope = make('fieldset', { class: 'art-ed-mode' }, [
+      make('legend', { text: 'artFrameOpacity' }),
+      radio('frame-scope', 'whole', 'artFrameWhole'),
+      radio('frame-scope', 'parts', 'artFrameParts'),
+    ]);
+    dom.wholeFrame = slider('frame', 'artWholeFrameOpacity');
+    dom.frameParts = make('div', { class: 'art-ed-frame-parts', hidden: '' },
+      FRAME_REGIONS.map((name) => slider(name, FRAME_REGION_LABELS[name])));
     dom.placement = make('div', { class: 'art-ed-placement' }, [
-      slider('frame', 'artFrameOpacity'),
-      dom.frameHint,
+      dom.frameScope,
+      dom.wholeFrame,
+      dom.frameParts,
       make('div', { class: 'art-ed-actions' }, [button('artResetFrameOpacity', 'reset-frame')]),
       slider('zoom', 'artZoom'),
       make('div', { class: 'art-ed-actions' }, [button('artFit', 'fit'), button('artHalve', 'halve'), button('artDouble', 'double')]),
@@ -1444,6 +1456,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   const role = () => session.role;
   const mode = () => session.group.mode;
+  const modeValues = () => session.group[mode()];
   const editable = () => session && !session.closing &&
     (session.artSource === undefined || session.isCurrent());
   const canEditSources = () => editable() && session.artSource?.kind !== 'converted-placement';
@@ -1608,7 +1621,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     'use-card': useCardArt,
     'remove-background': removeBackground,
     'reset-frame': () => {
-      session.group[mode()].frameOpacity = 1;
+      const values = modeValues();
+      values.frameOpacity = 1;
+      if (values.frameRegionOpacity) values.frameRegionOpacity = uniformFrameRegions(1);
+      session.inactiveFrameRegions.delete(mode());
       changed();
     },
     fit: () => {
@@ -1620,19 +1636,41 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     'reset-placement': () => setLayer(adjustLayer(layerValues(), { zoom: 1, dx: 0, dy: 0 }), 'Zoom'),
   };
 
+  function changeFrameScope(parts) {
+    const values = modeValues();
+    if (Boolean(values.frameRegionOpacity) === parts) return;
+    if (parts) {
+      values.frameRegionOpacity = session.inactiveFrameRegions.get(mode()) ?? uniformFrameRegions(values.frameOpacity);
+      session.inactiveFrameRegions.delete(mode());
+    } else {
+      session.inactiveFrameRegions.set(mode(), values.frameRegionOpacity);
+      delete values.frameRegionOpacity;
+    }
+    changed();
+  }
+
   // ----- Value controls
 
   /** Applies a control's value in percent (zoom: percent too, the range holds its logarithm) */
   function applyValue(name, pct) {
     if (!Number.isFinite(pct)) return render();
     const v = pct / PCT;
-    if (name === 'frame') {
+    const frameRegion = FRAME_REGIONS.includes(name);
+    if (name === 'frame' || frameRegion) {
+      const values = modeValues();
+      if (frameRegion !== Boolean(values.frameRegionOpacity)) return;
       if (!isOpacity(v)) {
+        dom[`${name}Number`].value = fmt(currentPct(name));
         announceLimit('Opacity');
         return render();
       }
       dom.limit.textContent = '';
-      session.group[mode()].frameOpacity = v;
+      if (frameRegion) {
+        values.frameRegionOpacity[name] = v;
+      } else {
+        if (values.frameOpacity !== v) session.inactiveFrameRegions.delete(mode());
+        values.frameOpacity = v;
+      }
       return changed();
     }
     const field = { zoom: 'zoom', panX: 'dx', panY: 'dy', opacity: 'opacity' }[name];
@@ -1643,7 +1681,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   /** The percentage a control shows now */
   function currentPct(name) {
-    if (name === 'frame') return session.group[mode()].frameOpacity * PCT;
+    if (name === 'frame') return modeValues().frameOpacity * PCT;
+    if (FRAME_REGIONS.includes(name)) {
+      return (modeValues().frameRegionOpacity?.[name] ?? modeValues().frameOpacity) * PCT;
+    }
     const field = { zoom: 'zoom', panX: 'dx', panY: 'dy', opacity: 'opacity' }[name];
     return layerValues()[field] * PCT;
   }
@@ -1660,7 +1701,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   function rangeEnds(name) {
     if (name === 'zoom') return [ZOOM_MIN * PCT, ZOOM_MAX * PCT];
-    if (name === 'frame' || name === 'opacity') return [0, PCT];
+    if (name === 'frame' || name === 'opacity' || FRAME_REGIONS.includes(name)) return [0, PCT];
     return [Number(dom[`${name}Range`].min), Number(dom[`${name}Range`].max)];
   }
 
@@ -1902,6 +1943,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         if (session.group.mode !== input.value) session.gesture = null;
         session.group.mode = input.value;
         changed();
+      } else if (input.type === 'radio' && input.name === `${uid}-frame-scope`) {
+        if (input.checked) changeFrameScope(input.value === 'parts');
       } else {
         onValueChange(event);
       }
@@ -2022,7 +2065,15 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const values = layerValues();
     const size = sizeOf(which);
     const limits = size ? panLimits(dest(), size.w, size.h, values) : { dx: [Math.min(-1, values.dx), Math.max(1, values.dx)], dy: [Math.min(-1, values.dy), Math.max(1, values.dy)] };
-    setValueControl('frame', s.group[mode()].frameOpacity * PCT, [0, PCT]);
+    const hasRegions = Boolean(modeValues().frameRegionOpacity);
+    for (const input of dom.frameScope.querySelectorAll('input')) {
+      input.checked = input.value === (hasRegions ? 'parts' : 'whole');
+    }
+    dom.wholeFrame.hidden = hasRegions;
+    dom.frameParts.hidden = !hasRegions;
+    for (const name of ['frame', ...FRAME_REGIONS]) {
+      setValueControl(name, currentPct(name), [0, PCT]);
+    }
     setValueControl('zoom', values.zoom * PCT, [ZOOM_MIN * PCT, ZOOM_MAX * PCT]);
     setValueControl('panX', values.dx * PCT, limits.dx.map((n) => Math.max(-OFFSET_MAX, n) * PCT));
     setValueControl('panY', values.dy * PCT, limits.dy.map((n) => Math.max(-OFFSET_MAX, n) * PCT));
@@ -2140,6 +2191,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         isOpeningCurrent: context.isCurrent,
         keepPlacementWhileWaiting: Boolean(source && token.kind !== 'prospective' && context.keepPlacementWhileWaiting),
         group: initial,
+        inactiveFrameRegions: new Map(),
         base: base ?? null,
         legacyUrl: context.legacyUrl ?? null,
         legacySize: null,

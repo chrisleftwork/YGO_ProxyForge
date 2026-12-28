@@ -1374,8 +1374,8 @@ async function drawPreview() {
         const lang = host.getLang();
         const model = draftModel(dialogBase(), lang);
         const watermark = host.getWatermark();
-        const frameOpacity = model.art == null ? 1 : model.art.values?.frameOpacity;
-        const sources = compositionAndTitleSources(model, watermark, frameOpacity);
+        const { frameOpacity = 1, frameRegionOpacity } = model.art?.values ?? {};
+        const sources = compositionAndTitleSources(model, watermark, frameOpacity, frameRegionOpacity);
         const key = previewStateKey(model, watermark, assetMode, lang);
         generations = [...sources.imageEntries, ...sources.titleSharedEntries]
           .map(({ assetId }) => [assetId, sourceGeneration(assetId)]);

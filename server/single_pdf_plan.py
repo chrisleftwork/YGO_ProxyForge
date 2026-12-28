@@ -16,7 +16,8 @@ from types import MappingProxyType
 from PIL import Image
 
 from . import assets, config, renderer
-from .art_placement import IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS, is_image_source, is_layer_values, is_opacity
+from .art_placement import (IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
+                            frame_is_opaque, is_image_source, is_mode_values)
 from .pdf_builder import Job, PdfRequestError, _checked_freeze, _checked_plain, _copy_id_list, _unique_json_object, parse_job
 
 
@@ -102,9 +103,7 @@ def parse_plan(metadata):
                     or type(art) is not dict or set(art) != {"tileId", "editGroupId", "base", "foreground", "background", "mode", "identity", "values"}
                     or art["tileId"] != value["tileId"] or art["editGroupId"] != value["editGroupId"]
                     or art["mode"] not in ("normal", "overframe") or type(art["identity"]) is not bool
-                    or type(art["values"]) is not dict or set(art["values"]) != {"foreground", "background", "frameOpacity"}
-                    or not is_layer_values(art["values"]["foreground"]) or not is_layer_values(art["values"]["background"])
-                    or not is_opacity(art["values"]["frameOpacity"])):
+                    or not is_mode_values(art["values"])):
                 raise PdfRequestError("The PDF front is not valid.")
             base = art["base"]
             if base is not None and (not _ref(base) or set(base) != {"artworkId", "attachmentId"}
@@ -115,7 +114,7 @@ def parse_plan(metadata):
                     or (art["background"] is not None and not is_image_source(art["background"]))):
                 raise PdfRequestError("The PDF artwork is not valid.")
             values = art["values"]
-            identity = (art["mode"] == "normal" and art["background"] is None and values["frameOpacity"] == 1
+            identity = (art["mode"] == "normal" and art["background"] is None and frame_is_opaque(values)
                         and values["foreground"] == {"zoom":1,"dx":0,"dy":0,"opacity":1})
             if art["identity"] != identity:
                 raise PdfRequestError("The PDF artwork is not valid.")
@@ -127,7 +126,8 @@ def parse_plan(metadata):
             try:
                 renderer.validate_composition_model(value["model"])
                 expected = renderer.plan_checked_ordinary_front(value["model"], options["watermark"], value["editionPlan"],
-                    assets.ordinary_face_policy, title_plan=renderer.selected_title_plan(value["model"]), frame_opacity=values["frameOpacity"])
+                    assets.ordinary_face_policy, title_plan=renderer.selected_title_plan(value["model"]),
+                    frame_opacity=values["frameOpacity"], frame_region_opacity=values.get("frameRegionOpacity"))
             except renderer.OrdinaryTextUnavailable as error:
                 refusal = title_refusal(error, value)
                 if refusal is not None:
@@ -324,7 +324,8 @@ def prepare_pack(plan, check_cancelled):
     for front in plan["fronts"]:
         art = plan["art"][front["tileId"]]
         images = list(renderer.composition_sources(_checked_plain(front["model"]),
-            _checked_plain(front["watermark"]), art["values"]["frameOpacity"]))
+            _checked_plain(front["watermark"]), art["values"]["frameOpacity"],
+            art["values"].get("frameRegionOpacity")))
         title = front["titlePlan"]
         if title is not None and title["patternId"] is not None:
             images.append(title["patternId"])
@@ -448,7 +449,8 @@ def prepare_pack(plan, check_cancelled):
         for front in plan["fronts"]:
             art = plan["art"][front["tileId"]]
             source_ids = renderer.composition_sources(_checked_plain(front["model"]), _checked_plain(front["watermark"]),
-                                                       art["values"]["frameOpacity"])
+                                                       art["values"]["frameOpacity"],
+                                                       art["values"].get("frameRegionOpacity"))
             variants[front["tileId"]] = {source:selected_variant(source) for source in source_ids}
         return images, fonts, variants
     except BaseException:

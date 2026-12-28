@@ -6,6 +6,8 @@ import {
   documentArtFromRecord,
   prepareCheckedDocumentArt,
 } from '../../js/art_editor.js';
+import { cloneGroupImages, defaultGroupImages, framePlanningOpacity, isIdentity, sameGroupImages,
+  validateImagesRecord } from '../../js/art_placement.js';
 import { ArtStoreError, createArtIntake, createArtStore } from '../../js/art_sources.js';
 import { attachmentIdOf } from '../../js/project/attachments.js';
 
@@ -208,6 +210,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
       foreground: layer(1.5, 0.2, 0.3, 0),
       background: layer(1.1, -0.1, 0.25, 0.6),
       frameOpacity: 0.7,
+      frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
     },
   };
   const physicalCopies = [
@@ -254,6 +257,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
         foreground: layer(1.5, 0.2, 0.3, 0),
         background: layer(1.1, -0.1, 0.25, 0.6),
         frameOpacity: 0.7,
+        frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
       },
     },
     {
@@ -266,6 +270,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
         foreground: layer(1.5, 0.2, 0.3, 0),
         background: layer(1.1, -0.1, 0.25, 0.6),
         frameOpacity: 0.7,
+        frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
       },
     },
   ]);
@@ -274,7 +279,30 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
   assert.deepEqual(art.drawn('tile-b', 'group-a').base,
     { artworkId: '102', attachmentId: baseTwo.id });
   assert.equal(art.drawn('tile-a', 'group-a').values.overframe.foreground.opacity, 0);
+  assert.equal(Object.isFrozen(plan.tiles[0].values.frameRegionOpacity), true);
+  const committed = art.captureCheckedProject(fixture.frame.rows);
+  assert.deepEqual(committed.record.byEdit[0], group);
+  assert.equal(Object.hasOwn(committed.record.byEdit[0].normal, 'frameRegionOpacity'), false);
   prepared.discard(fixture.operation);
+});
+
+test('split opacity is absolute and exact state survives a visually opaque frame', () => {
+  const group = defaultGroupImages();
+  group.normal.frameOpacity = 0.3;
+  group.normal.frameRegionOpacity = { outline: 1, title: 1, effect: 1 };
+  assert.equal(isIdentity(group), true);
+  assert.equal(framePlanningOpacity(group.normal), 1);
+  assert.equal(sameGroupImages(group, defaultGroupImages()), false);
+  const cloned = cloneGroupImages(group);
+  assert.equal(sameGroupImages(cloned, group), true);
+  cloned.normal.frameRegionOpacity.title = 0.6;
+  assert.equal(framePlanningOpacity(cloned.normal), 0.6);
+  assert.equal(isIdentity(cloned), false);
+  assert.equal(sameGroupImages(cloned, group), false);
+  cloned.normal.frameRegionOpacity.title = 1.1;
+  assert.deepEqual(validateImagesRecord({ byEdit: [{ editGroupId: 'group', ...cloned }] }), [
+    { path: 'data.byEdit[0].normal.frameRegionOpacity', reason: 'value', editGroupId: 'group' },
+  ]);
 });
 
 test('accepted blank, unaccepted blank, generated named base, and uncaptured base stay distinct', async () => {

@@ -120,7 +120,7 @@ import {
 } from './art_sources.js';
 import { cloneGroupImages, defaultGroupImages, sameGroupImages, validateImagesRecord, checkedArtPlan, drawingImageBase,
   checkedUploadWithoutBase, hasUploadedForeground, pdfFrontArtLayers, pdfPictureOwners,
-  CONVERTED_CATALOG_PROVENANCE, ArtStateError } from './art_placement.js';
+  CONVERTED_CATALOG_PROVENANCE, ArtStateError, sameFrameOpacity } from './art_placement.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, createBrowserPdfAdapter, checkedJobRequirements,
   prepareCheckedRestoreRecovery } from './pdf.js';
@@ -3633,7 +3633,8 @@ function usesRetrySource(item, ids) {
   if (!ids.size) return false;
   if ((item.quality?.sources ?? []).some(({ assetId }) => ids.has(assetId))) return true;
   const group = committedArtGroups.get(item.editKey)?.group;
-  return item.model && compositionSources(item.model, state.watermark, group?.[group.mode]?.frameOpacity)
+  const values = group?.[group.mode];
+  return item.model && compositionSources(item.model, state.watermark, values?.frameOpacity, values?.frameRegionOpacity)
     .some((id) => ids.has(id));
 }
 
@@ -9754,7 +9755,7 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
               !sameSourceValue(artTile.base, drawingImageBase(row.imageRow.base))) ||
           artTile.mode !== row.group.imageRow.mode ||
           !sameSourceValue(artTile.values, row.group.imageRow[row.group.imageRow.mode]) ||
-          !Object.is(artTile.values.frameOpacity, row.group.imageRow[row.group.imageRow.mode].frameOpacity)) {
+          !sameFrameOpacity(artTile.values, row.group.imageRow[row.group.imageRow.mode])) {
         throw new ProjectError('binding-unavailable', { ...where, slot: 'images', reason: 'restore-source-art' });
       }
       const artGroup = artGroups.get(tile.editGroupId) ?? null;
@@ -10898,13 +10899,13 @@ function checkedCatalogTextUpdate(owner, response, view) {
       (text.name === source.base.name && text.desc === source.base.desc && text.pendDesc === source.base.pendDesc)) return null;
   const edits = state.textOverrides.get(item.editKey);
   const edition = resolveAppEdition(edits, view);
-  const opacity = committedArtGroups.get(item.editKey)?.group;
-  const frameOpacity = opacity?.[opacity.mode].frameOpacity ?? 1;
+  const group = committedArtGroups.get(item.editKey)?.group;
+  const { frameOpacity = 1, frameRegionOpacity } = group?.[group.mode] ?? {};
   // Prepare both visible text and the generated text the editor can reveal on Reset.
   try {
-    planCheckedOrdinaryFront({ ...item.model, ...text }, view.watermark, edition, ordinaryFacePolicy, frameOpacity);
+    planCheckedOrdinaryFront({ ...item.model, ...text }, view.watermark, edition, ordinaryFacePolicy, frameOpacity, frameRegionOpacity);
     const display = Object.fromEntries(Object.keys(text).map((field) => [field, edits?.[field] ?? text[field]]));
-    planCheckedOrdinaryFront({ ...item.model, ...display }, view.watermark, edition, ordinaryFacePolicy, frameOpacity);
+    planCheckedOrdinaryFront({ ...item.model, ...display }, view.watermark, edition, ordinaryFacePolicy, frameOpacity, frameRegionOpacity);
   } catch (error) {
     if (error instanceof OrdinaryTextUnavailable || error instanceof CompositionError) return null;
     throw error;

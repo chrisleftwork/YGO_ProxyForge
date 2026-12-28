@@ -22,7 +22,7 @@ from reportlab.pdfgen import canvas as rl_canvas
 
 from . import assets
 from .art_placement import (IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS, OriginalDecoderOwner,
-                            is_image_source, is_layer_values, is_opacity, open_original)
+                            frame_is_opaque, is_image_source, is_mode_values, open_original)
 from .config import (
     BACK_FILES,
     BASE_CARD_H_MM,
@@ -285,11 +285,7 @@ class NativeFrontMaterialLease:
                 or art_value["tileId"] != snapshot.get("tileId")
                 or art_value["editGroupId"] != snapshot.get("editGroupId")
                 or art_value["mode"] not in ("normal", "overframe") or type(art_value["identity"]) is not bool
-                or type(art_value["values"]) is not dict
-                or set(art_value["values"]) != {"foreground", "background", "frameOpacity"}
-                or not is_layer_values(art_value["values"]["foreground"])
-                or not is_layer_values(art_value["values"]["background"])
-                or not is_opacity(art_value["values"]["frameOpacity"])):
+                or not is_mode_values(art_value["values"])):
             raise PdfRequestError("The checked artwork owner is not valid.")
         base = art_value["base"]
         if base is not None:
@@ -306,7 +302,7 @@ class NativeFrontMaterialLease:
             raise PdfRequestError("The checked artwork owner is not valid.")
         values = art_value["values"]
         identity = (art_value["mode"] == "normal" and art_value["background"] is None
-                    and values["frameOpacity"] == 1
+                    and frame_is_opaque(values)
                     and values["foreground"] == {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1})
         if art_value["identity"] != identity:
             raise PdfRequestError("The checked artwork owner is not valid.")
@@ -366,7 +362,8 @@ class NativeFrontMaterialLease:
                     or type(declaration["version"]) is not int or declaration["version"] != 1
                     or type(declaration["resources"]) is not list):
                 raise PdfRequestError("The checked resource declaration is not valid.")
-            source_ids = composition_sources(snapshot["model"], snapshot["watermark"], values["frameOpacity"])
+            source_ids = composition_sources(snapshot["model"], snapshot["watermark"], values["frameOpacity"],
+                                             values.get("frameRegionOpacity"))
             optional = {}
             if asset_mode == "lossless" and any(assets.is_paired(asset_id) for asset_id in source_ids):
                 if hashlib.sha256(raw).hexdigest() != NATIVE_OPTIONAL_DECLARATION_SHA256:
@@ -686,8 +683,7 @@ def _native_verified_source_facts(front, material, source_results):
         raise PdfRequestError("The checked native artwork owner is not valid.")
     art = _checked_plain(material["art"])
     if (type(art) is not dict or art.get("tileId") != snapshot.get("tileId")
-            or art.get("editGroupId") != snapshot.get("editGroupId") or type(art.get("values")) is not dict
-            or not is_opacity(art["values"].get("frameOpacity"))):
+            or art.get("editGroupId") != snapshot.get("editGroupId") or not is_mode_values(art.get("values"))):
         raise PdfRequestError("The checked native artwork owner is not valid.")
     images = {entry["assetId"]: entry for entry in material["imageEntries"]}
     facts = {}
@@ -710,7 +706,8 @@ def _native_verified_source_facts(front, material, source_results):
             facts[asset_id] = fact
 
     for asset_id, role in composition_source_entries(snapshot["model"], snapshot["watermark"],
-                                                      art["values"]["frameOpacity"]):
+                                                      art["values"]["frameOpacity"],
+                                                      art["values"].get("frameRegionOpacity")):
         entry = images.get(asset_id)
         if entry is None:
             raise PdfRequestError("A checked native image identity is unavailable.")

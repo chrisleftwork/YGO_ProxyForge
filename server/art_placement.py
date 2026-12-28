@@ -21,6 +21,7 @@ C07_VERSION = 1
 ORIGINS = ("upload", "deviantart-page", "deviantart-direct", "imgur-page", "imgur-direct")
 MODES = ("normal", "overframe")
 LAYERS = ("foreground", "background")
+FRAME_REGIONS = ("outline", "title", "effect")
 
 ZOOM_MIN = 1e-12
 ZOOM_MAX = 32.0
@@ -37,6 +38,7 @@ MAX_SOURCE_PIXELS = 40_000_000
 
 _LAYER_KEYS = ("zoom", "dx", "dy", "opacity")
 _MODE_KEYS = ("foreground", "background", "frameOpacity")
+_REGION_MODE_KEYS = (*_MODE_KEYS, "frameRegionOpacity")
 _GROUP_KEYS = ("foreground", "background", "mode", "normal", "overframe")
 _SOURCE_KEYS = ("origin", "attachmentId")
 
@@ -96,6 +98,34 @@ def is_layer_values(value: Any) -> bool:
     )
 
 
+def _has_mode_keys(value: Any) -> bool:
+    return type(value) is dict and (_exact(value, _MODE_KEYS) or _exact(value, _REGION_MODE_KEYS))
+
+
+def is_frame_region_opacity(value: Any) -> bool:
+    return _exact(value, FRAME_REGIONS) and all(is_opacity(value[region]) for region in FRAME_REGIONS)
+
+
+def is_mode_values(value: Any) -> bool:
+    return (
+        _has_mode_keys(value)
+        and is_layer_values(value["foreground"])
+        and is_layer_values(value["background"])
+        and is_opacity(value["frameOpacity"])
+        and ("frameRegionOpacity" not in value or is_frame_region_opacity(value["frameRegionOpacity"]))
+    )
+
+
+def frame_planning_opacity(values) -> float:
+    """The least opaque visible frame region selects the protected composition sources."""
+    regions = values.get("frameRegionOpacity")
+    return values["frameOpacity"] if regions is None else min(regions[region] for region in FRAME_REGIONS)
+
+
+def frame_is_opaque(values) -> bool:
+    return frame_planning_opacity(values) == 1
+
+
 def is_image_source(value: Any) -> bool:
     if not _exact(value, _SOURCE_KEYS) or value["origin"] not in ORIGINS:
         return False
@@ -133,7 +163,7 @@ def is_identity(group: dict[str, Any] | None) -> bool:
     return (
         group["background"] is None
         and group["mode"] == "normal"
-        and normal["frameOpacity"] == 1
+        and frame_is_opaque(normal)
         and fg["zoom"] == 1
         and fg["dx"] == 0
         and fg["dy"] == 0
@@ -150,12 +180,14 @@ def validate_group(group: Any) -> list[str]:
         problems.append("mode")
     for mode in MODES:
         values = group[mode]
-        if not _exact(values, _MODE_KEYS):
+        if not _has_mode_keys(values):
             problems.append(mode)
             continue
         problems += [f"{mode}.{layer}" for layer in LAYERS if not is_layer_values(values[layer])]
         if not is_opacity(values["frameOpacity"]):
             problems.append(f"{mode}.frameOpacity")
+        if "frameRegionOpacity" in values and not is_frame_region_opacity(values["frameRegionOpacity"]):
+            problems.append(f"{mode}.frameRegionOpacity")
     return problems
 
 

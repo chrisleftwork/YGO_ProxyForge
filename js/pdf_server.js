@@ -10,7 +10,7 @@ import { checkedQualityIssues } from './pdf_job.js';
 import { planCheckedOrdinaryFront } from './model.js';
 import { ordinaryFacePolicy, parseEffectText } from './typography.js';
 import { ATTACHMENT_ID, attachmentIdOf, IMAGE_MIMES } from './project/attachments.js';
-import { isLayerValues, isOpacity, pdfFrontArtLayers, pdfPictureOwners } from './art_placement.js';
+import { isModeValues, pdfFrontArtLayers, pdfPictureOwners } from './art_placement.js';
 import { LIMITS, parseStrictJson } from './project/archive.js';
 
 /**
@@ -589,15 +589,15 @@ async function prepareNativeRequest(job, items, options, input, transport, asser
     const values = art?.values;
     requireNative(art && Object.isFrozen(art) && art.tileId === front.tileId && art.editGroupId === front.editGroupId &&
       ['normal', 'overframe'].includes(art.mode) && typeof art.identity === 'boolean' && values && Object.isFrozen(values) &&
-      Object.isFrozen(values.foreground) && isLayerValues(values.foreground) &&
-      Object.isFrozen(values.background) && isLayerValues(values.background) && isOpacity(values.frameOpacity) &&
+      isModeValues(values) && Object.isFrozen(values.foreground) && Object.isFrozen(values.background) &&
+      Object.isFrozen(values.frameRegionOpacity) &&
       [art.base, art.foreground, art.background].every((ref) => ref === null ||
         (ref && typeof ref === 'object' && !Array.isArray(ref) && Object.isFrozen(ref) &&
           typeof ref.attachmentId === 'string' && ATTACHMENT_ID.test(ref.attachmentId))),
     'Checked native artwork owner differs');
     artByTile.set(front.tileId, art);
     const expected = planCheckedOrdinaryFront(front.model, options.watermark, front.editionPlan, ordinaryFacePolicy,
-      values.frameOpacity);
+      values.frameOpacity, values.frameRegionOpacity);
     requireNative(sameWireValue(expected.front, front.front) && sameWireValue(expected.ordinary, front.ordinary),
       'Checked native front or watermark differs from its accepted plan');
     const effectRoles = expected.ordinary.roles.filter((row) => row.geometry.kind === 'effect');

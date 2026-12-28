@@ -20,8 +20,9 @@ import {
 } from './assets.js';
 import * as assetSources from './assets.js';
 import { artRect, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
-import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isLayerValues, isOpacity,
-  checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError } from './art_placement.js';
+import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isModeValues,
+  checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError, frameIsOpaque,
+  framePlanningOpacity, sameFrameOpacity } from './art_placement.js';
 import {
   defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy,
   smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE,
@@ -882,8 +883,19 @@ function renderFrameLayer(ctx, frameImg, frameClip = null) {
  * Layer 3a: the outer border finish (foil or platinum; the normal border is the frame's own), a
  * full-card overlay whose alpha is confined to the rim.
  */
-function renderBorderLayer(ctx, borderImg) {
-  if (borderImg) ctx.drawImage(borderImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+function renderBorderLayer(ctx, borderImg, opacity) {
+  if (!borderImg || opacity === 0) return;
+  if (opacity === 1) {
+    ctx.drawImage(borderImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+  } else {
+    ctx.save();
+    try {
+      ctx.globalAlpha = opacity;
+      ctx.drawImage(borderImg, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+    } finally {
+      ctx.restore();
+    }
+  }
 }
 
 const INK_CONTRAST_RADIUS = 2;
@@ -1001,23 +1013,87 @@ function splitFrameStatInk(frameImg, { inkBands }, makeCanvas) {
   return { body, bands };
 }
 
-function renderFrameAndBorder(ctx, plan, image, opacity, makeCanvas = inkCanvas) {
+// Native panel apertures on the admitted flattened frames. The name rectangle
+// follows background-name. The main effect aperture follows the frame's
+// stepped corners. The Pendulum inset follows its approved size/style surface.
+function frameRegionPasses(model, regions, frameClip) {
+  const [left, top, width, height] = frameClip ?? OVERFRAME_RECT;
+  const right = left + width;
+  const titleRects = [[44, 47, 726, 91]];
+  const styledPendulum = model.isPendulum && (model.frameStyle ?? 'auto') !== 'auto';
+  const effectRects = styledPendulum
+    ? [[56, 888, 701, 8], [48, 896, 717, 212], [56, 1108, 701, 8]]
+    : [[63, 885, 688, 7], [62, 892, 690, 1], [54, 893, 705, 215], [62, 1108, 689, 1], [63, 1109, 687, 7]];
+  if (model.isPendulum) {
+    const position = { large: styledPendulum ? 751 : 745, medium: 775, small: 799 }[model.pendulumSize ?? 'large'];
+    effectRects.unshift(styledPendulum
+      ? [115, position, 582, 880 - position]
+      : [122, position, 569, 877 - position]);
+  }
+
+  // Tile the remainder around the two panel masks. Each native pixel belongs
+  // to one pass, so equal opacities cannot stack or leave a gap.
+  const outlineRects = [];
+  let y = top;
+  for (const [x, start, w, h] of [...titleRects, ...effectRects]) {
+    if (start > y) outlineRects.push([left, y, width, start - y]);
+    outlineRects.push([left, start, x - left, h], [x + w, start, right - x - w, h]);
+    y = start + h;
+  }
+  outlineRects.push([left, y, width, top + height - y]);
+  return [[regions.outline, outlineRects], [regions.title, titleRects], [regions.effect, effectRects]];
+}
+
+function paintFrameRegions(ctx, frame, model, regions, frameClip) {
+  for (const [opacity, rects] of frameRegionPasses(model, regions, frameClip)) {
+    if (opacity === 0) continue;
+    ctx.save();
+    try {
+      ctx.globalAlpha = opacity;
+      ctx.beginPath();
+      for (const rect of rects) ctx.rect(...rect);
+      ctx.clip();
+      renderFrameLayer(ctx, frame);
+    } finally {
+      ctx.restore();
+    }
+  }
+}
+
+function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = inkCanvas) {
   const frame = image(plan.frame);
   const protection = plan.frameProtection;
   const stats = protection?.inkBands.length ? splitFrameStatInk(frame, protection, makeCanvas) : null;
-  ctx.save();
-  try {
-    ctx.globalAlpha = opacity;
-    renderFrameLayer(ctx, stats?.body ?? frame, (protection ?? plan.linkProtection)?.frameClip);
-  } finally {
-    ctx.restore();
+  const frameClip = (protection ?? plan.linkProtection)?.frameClip;
+  const body = stats?.body ?? frame;
+  const regions = plan.frameRegions;
+  if (regions && Object.values(regions).some((value) => value !== opacity)) {
+    paintFrameRegions(ctx, body, model, regions, frameClip);
+  } else {
+    ctx.save();
+    try {
+      ctx.globalAlpha = opacity;
+      renderFrameLayer(ctx, body, frameClip);
+    } finally {
+      ctx.restore();
+    }
   }
-  renderBorderLayer(ctx, plan.border ? image(plan.border) : null);
+  renderBorderLayer(ctx, plan.border ? image(plan.border) : null, regions?.outline ?? 1);
   for (const { layer, left, top } of stats?.bands ?? []) ctx.drawImage(layer, left, top);
 }
 
 function needsProtectedInk(plan) {
   return Boolean(plan?.linkProtection || plan?.frameProtection);
+}
+
+function needsProtectedTitleInk(plan) {
+  return needsProtectedInk(plan) && plan.frameRegions?.title !== 1;
+}
+
+function titleBackdropOpacity(plan, opacity) {
+  // Some glyphs can extend into the neighboring outline. Mattes only fill
+  // transparent pixels in the sampled backdrop and leave opaque paper intact.
+  return plan.frameRegions ? Math.min(plan.frameRegions.title, plan.frameRegions.outline) : opacity;
 }
 
 function inkCanvas(width, height) {
@@ -1823,7 +1899,8 @@ function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLaye
   }
 }
 
-function renderTextLayer(ctx, model, selectedTitle = null, namePatternImage = null, protectedInk = false, frameOpacity = 1) {
+function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, frameOpacity) {
+  const protectedInk = needsProtectedInk(plan);
   const style = getModelFrameStyle(model);
   const compositionTitle = model.cardCategory === 'monster'
     ? COMPOSITION_TITLE_COLORS[model.frameStyle] : undefined;
@@ -1831,7 +1908,8 @@ function renderTextLayer(ctx, model, selectedTitle = null, namePatternImage = nu
 
   // 1. Card Title (selected C08 title or original native Small Caps).
   if (selectedTitle) {
-    paintSelectedTitle(ctx, model, selectedTitle, namePatternImage, titleColor, titleLayer, protectedInk, frameOpacity);
+    paintSelectedTitle(ctx, model, selectedTitle, namePatternImage, titleColor, titleLayer,
+      needsProtectedTitleInk(plan), titleBackdropOpacity(plan, frameOpacity));
   }
   const target = ctx;
   if (protectedInk) {
@@ -2100,14 +2178,13 @@ async function prepareCardPaint(
   }
   const mode = normalizeAssetMode(assetMode);
   const art = model.art ?? null;
-  const frameOpacity = art === null ? 1 : art.values?.frameOpacity;
   if (art !== null && (!['normal', 'overframe'].includes(art.mode) ||
-      !isLayerValues(art.values?.foreground) || !isLayerValues(art.values?.background) ||
-      !isOpacity(frameOpacity) || typeof art.identity !== 'boolean')) {
+      !isModeValues(art.values) || typeof art.identity !== 'boolean')) {
     throw new ArtworkUnavailableError('placement');
   }
-  const plan = compositionDrawPlan(model, watermark, frameOpacity);
-  const entries = compositionSourceEntries(model, watermark, frameOpacity);
+  const frameOpacity = art === null ? 1 : framePlanningOpacity(art.values);
+  const plan = compositionDrawPlan(model, watermark);
+  const entries = compositionSourceEntries(model, watermark);
   const styledStats = model.cardCategory === 'monster' && (model.frameStyle ?? 'auto') !== 'auto' &&
     model.frameType !== 'link';
   if (frameOpacity !== 1 && (needsProtectedInk(plan)
@@ -2309,7 +2386,7 @@ async function prepareCardPaint(
       }
     }
     if (!isCurrent()) throw new Error('Artwork source changed during artwork layer');
-    renderFrameAndBorder(ctx, plan, (id) => images.get(id), frameOpacity);
+    renderFrameAndBorder(ctx, model, plan, (id) => images.get(id), frameOpacity);
     renderLinkLayer(ctx, plan, images);
     renderIconsLayer(ctx, model, plan, images, textView);
     renderEffectBoxLogoLayer(ctx, plan.logo ? images.get(plan.logo) : null, watermark);
@@ -2320,13 +2397,13 @@ async function prepareCardPaint(
       }
       if (selectedTitle) {
         paintSelectedTitle(ctx, model, selectedTitle, images.get(selectedTitle.plan.patternId),
-          getModelFrameStyle(model).title, titleLayer, needsProtectedInk(plan), frameOpacity);
+          getModelFrameStyle(model).title, titleLayer, needsProtectedTitleInk(plan), titleBackdropOpacity(plan, frameOpacity));
       }
       textView.paintTo(ctx);
     } else {
       if (!needsProtectedInk(plan)) renderPendulumLayer(ctx, model);
       const bottomRowFreeX = renderTextLayer(ctx, model, selectedTitle,
-        selectedTitle ? images.get(selectedTitle.plan.patternId) : null, needsProtectedInk(plan), frameOpacity);
+        selectedTitle ? images.get(selectedTitle.plan.patternId) : null, plan, frameOpacity);
       renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX, needsProtectedInk(plan));
     }
     if (!isCurrent()) throw new Error('Artwork source changed during paint');
@@ -2818,7 +2895,7 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
   let planned;
   try {
     planned = planCheckedOrdinaryFront(effective, watermark, editionPlan, ordinaryFacePolicy,
-      effective.art?.values.frameOpacity ?? 1);
+      effective.art?.values.frameOpacity ?? 1, effective.art?.values.frameRegionOpacity);
   } catch (error) {
     // A planning refusal has no supported checked paint to match. Keep the
     // existing view-only draft route so that the user can edit it.
@@ -3306,7 +3383,7 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, fr
   material.assertCurrent();
   const plan = front.front.titlePlan;
   const drawPlan = front.front.drawPlan;
-  const protectedInk = needsProtectedInk(drawPlan);
+  const protectedInk = needsProtectedTitleInk(drawPlan);
   if (JSON.stringify(plan) !== JSON.stringify(selectedTitlePlan(front.model)) ||
       JSON.stringify(front.front.providerRequirement) !== JSON.stringify(selectedTitleProviderRequirement(plan))) {
     throw new OrdinaryTextUnavailable('name', 'invalid-owner-material');
@@ -3537,7 +3614,7 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, fr
             ctx.shadowColor = 'transparent';
             ctx.filter = 'none';
             paintSelectedTitle(ctx, front.model, title, pattern, getModelFrameStyle(front.model).title,
-              makeLayer, protectedInk, frameOpacity);
+              makeLayer, protectedInk, titleBackdropOpacity(drawPlan, frameOpacity));
             assertCurrent();
           } finally {
             ctx.restore();
@@ -3961,7 +4038,7 @@ function assertOrdinaryCheckedArtRecord(record, artPlan, art, rows, pdfPicturesO
   const base = drawingImageBase(tile.base);
   if (art.mode !== group.mode || !sameFields(art.base, base) ||
       !sameFields(art.foreground, group.foreground ?? base) || !sameFields(art.background, group.background) ||
-      art.values.frameOpacity !== values.frameOpacity ||
+      !sameFrameOpacity(art.values, values) ||
       !sameFields(art.values.foreground, values.foreground) || !sameFields(art.values.background, values.background)) {
     throw invalid();
   }
@@ -4080,7 +4157,8 @@ async function composeOwnedCheckedFront(front, material, {
       artCopies.some((copy, i) => copy.editGroupId !== front.editGroupId || copy.copyId !== front.copyIds[i]) ||
       !['normal', 'overframe'].includes(art.mode) || !Object.isFrozen(art.values) ||
       !Object.isFrozen(art.values.foreground) || !Object.isFrozen(art.values.background) ||
-      !isLayerValues(art.values.foreground) || !isLayerValues(art.values.background) || !isOpacity(art.values.frameOpacity) ||
+      !isModeValues(art.values) ||
+      (art.values.frameRegionOpacity !== undefined && !Object.isFrozen(art.values.frameRegionOpacity)) ||
       [art.base, art.foreground, art.background].some((ref) => ref !== null &&
         (!ordinaryRecord(ref) || !Object.isFrozen(ref) || typeof ref.attachmentId !== 'string' ||
           !/^sha256:[0-9a-f]{64}$/.test(ref.attachmentId))) ||
@@ -4102,8 +4180,9 @@ async function composeOwnedCheckedFront(front, material, {
     }
   }
   const expected = planCheckedOrdinaryFront(model, { mode, effectLogo: sourcePlan.drawPlan.logo !== null },
-    front.editionPlan, ordinaryFacePolicy, art.values.frameOpacity);
-  if (model.frameType === 'link' && art.values.frameOpacity !== 1 &&
+    front.editionPlan, ordinaryFacePolicy, art.values.frameOpacity, art.values.frameRegionOpacity);
+  const frameOpacity = framePlanningOpacity(art.values);
+  if (model.frameType === 'link' && frameOpacity !== 1 &&
       (!sourcePlan.drawPlan.linkProtection ||
         expected.front.imageEntries.some(({ assetId }) => !assetSources.isKnownSource(assetId)))) {
     throw new OrdinaryTextUnavailable('art', 'protected-frame-unavailable');
@@ -4220,7 +4299,7 @@ async function composeOwnedCheckedFront(front, material, {
   // must have been sealed by the same owner and verified above.
   const styledStats = model.cardCategory === 'monster' && model.frameStyle !== 'auto' &&
     model.frameType !== 'link';
-  if (art.values.frameOpacity !== 1 && !needsProtectedInk(plan) && !(plan.border &&
+  if (frameOpacity !== 1 && !needsProtectedInk(plan) && !(plan.border &&
       (styledStats || ['spell', 'trap'].includes(model.cardCategory)))) {
     throw new OrdinaryTextUnavailable('art', 'protected-frame-unavailable');
   }
@@ -4469,7 +4548,7 @@ async function composeOwnedCheckedFront(front, material, {
       }
     }
     const ordinary = await acquire(() => prepareCheckedOrdinaryText(front, material));
-    const title = await acquire(() => prepareCheckedSelectedTitle(front, material, requested, art.values.frameOpacity));
+    const title = await acquire(() => prepareCheckedSelectedTitle(front, material, requested, frameOpacity));
     if (ordinary?.front !== front || ordinary.material !== material ||
         Boolean(title) !== Boolean(sourcePlan.titlePlan) || (title && (title.front !== front || title.material !== material))) {
       throw new OrdinaryTextUnavailable('front', 'invalid-owner-material');
@@ -4497,7 +4576,7 @@ async function composeOwnedCheckedFront(front, material, {
       }
       return use.group.handle.image;
     };
-    const identityArt = art.mode === 'normal' && art.background === null && art.values.frameOpacity === 1 &&
+    const identityArt = art.mode === 'normal' && art.background === null && frameIsOpaque(art.values) &&
       art.values.foreground.zoom === 1 && art.values.foreground.dx === 0 &&
       art.values.foreground.dy === 0 && art.values.foreground.opacity === 1;
     if (art.identity !== identityArt) throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
@@ -4524,7 +4603,7 @@ async function composeOwnedCheckedFront(front, material, {
       }
     };
     const image = (id) => images.get(id)?.image;
-    renderFrameAndBorder(ctx, plan, image, art.values.frameOpacity, makeCanvas);
+    renderFrameAndBorder(ctx, model, plan, image, frameOpacity, makeCanvas);
     completeImage(plan.frame);
     completeImage(plan.border);
     assertCurrent();

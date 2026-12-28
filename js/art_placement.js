@@ -5,8 +5,8 @@
  * Each tile keeps its own base (the selected catalog artwork, a generated blank or nothing), and
  * each edit group keeps an optional foreground that replaces those bases, an optional background
  * under it, a mode (normal art window or overframe) and, per mode, a {zoom, dx, dy, opacity} for
- * both layers plus the frame opacity. Images are named by the SHA-256 of their original bytes; the
- * bytes themselves live elsewhere (js/art_sources.js, js/project/attachments.js).
+ * both layers plus whole-frame or region opacity values. Images use the SHA-256 of their original
+ * bytes as their names. The bytes live in js/art_sources.js and js/project/attachments.js.
  *
  * Coordinates are C05 logical card pixels (813 x 1185, origin top left). A destination is
  * [X, Y, W, H]; a source is its upright decoded size w x h in pixels. Zoom multiplies cover:
@@ -35,6 +35,7 @@ export class ArtStateError extends Error {
 export const ORIGINS = Object.freeze(['upload', 'deviantart-page', 'deviantart-direct', 'imgur-page', 'imgur-direct']);
 export const MODES = Object.freeze(['normal', 'overframe']);
 export const LAYERS = Object.freeze(['foreground', 'background']);
+export const FRAME_REGIONS = Object.freeze(['outline', 'title', 'effect']);
 
 export const ZOOM_MIN = 1e-12;
 export const ZOOM_MAX = 32;
@@ -49,6 +50,7 @@ export const OVERFRAME_RECT = Object.freeze([0, 0, CARD_WIDTH, CARD_HEIGHT]);
 const ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/;
 const LAYER_KEYS = ['zoom', 'dx', 'dy', 'opacity'];
 const MODE_KEYS = ['foreground', 'background', 'frameOpacity'];
+const REGION_MODE_KEYS = [...MODE_KEYS, 'frameRegionOpacity'];
 const GROUP_KEYS = ['foreground', 'background', 'mode', 'normal', 'overframe'];
 const SOURCE_KEYS = ['origin', 'attachmentId'];
 const BASE_KEYS = ['artworkId', 'attachmentId'];
@@ -110,6 +112,35 @@ export function isLayerValues(value) {
   );
 }
 
+const hasModeKeys = (value) => hasExactly(value, MODE_KEYS) || hasExactly(value, REGION_MODE_KEYS);
+
+export function isFrameRegionOpacity(value) {
+  return hasExactly(value, FRAME_REGIONS) && FRAME_REGIONS.every((region) => isOpacity(value[region]));
+}
+
+export function isModeValues(value) {
+  return hasModeKeys(value) && isLayerValues(value.foreground) && isLayerValues(value.background) &&
+    isOpacity(value.frameOpacity) &&
+    (!Object.hasOwn(value, 'frameRegionOpacity') || isFrameRegionOpacity(value.frameRegionOpacity));
+}
+
+/** The least opaque visible frame region selects the protected composition sources. */
+export function framePlanningOpacity(values) {
+  const regions = values?.frameRegionOpacity;
+  return regions === undefined ? values?.frameOpacity : Math.min(regions.outline, regions.title, regions.effect);
+}
+
+export const frameIsOpaque = (values) => framePlanningOpacity(values) === 1;
+
+/** Include the retained whole-frame value and the current choice of opacity controls. */
+export function sameFrameOpacity(a, b) {
+  if (!Object.is(a.frameOpacity, b.frameOpacity)) return false;
+  const aRegions = a.frameRegionOpacity;
+  const bRegions = b.frameRegionOpacity;
+  return aRegions === undefined || bRegions === undefined ? aRegions === bRegions :
+    FRAME_REGIONS.every((region) => Object.is(aRegions[region], bRegions[region]));
+}
+
 export function isImageSource(value) {
   return (
     hasExactly(value, SOURCE_KEYS) &&
@@ -137,6 +168,7 @@ const copyMode = (mode) => ({
   foreground: copyLayer(mode.foreground),
   background: copyLayer(mode.background),
   frameOpacity: mode.frameOpacity,
+  ...(Object.hasOwn(mode, 'frameRegionOpacity') ? { frameRegionOpacity: { ...mode.frameRegionOpacity } } : {}),
 });
 
 /** An independent copy of a group's values (a split copy, a draft, a frozen job) */
@@ -155,7 +187,7 @@ export function sameGroupImages(a, b) {
   const sameSource = (x, y) => (x === null || y === null ? x === y : x.origin === y.origin && x.attachmentId === y.attachmentId);
   const sameLayer = (x, y) => LAYER_KEYS.every((key) => Object.is(x[key], y[key]));
   const sameMode = (x, y) =>
-    sameLayer(x.foreground, y.foreground) && sameLayer(x.background, y.background) && Object.is(x.frameOpacity, y.frameOpacity);
+    sameLayer(x.foreground, y.foreground) && sameLayer(x.background, y.background) && sameFrameOpacity(x, y);
   return (
     sameSource(a.foreground, b.foreground) &&
     sameSource(a.background, b.background) &&
@@ -176,7 +208,7 @@ export function isIdentity(group) {
   return (
     group.background === null &&
     group.mode === 'normal' &&
-    normal.frameOpacity === 1 &&
+    frameIsOpaque(normal) &&
     normal.foreground.zoom === 1 &&
     normal.foreground.dx === 0 &&
     normal.foreground.dy === 0 &&
@@ -405,7 +437,7 @@ export function validateImagesRecord(data, { projectVersion, settingsRevision } 
     if (!MODES.includes(row.mode)) bad(`${path}.mode`, editGroupId);
     for (const mode of MODES) {
       const values = row[mode];
-      if (!hasExactly(values, MODE_KEYS)) {
+      if (!hasModeKeys(values)) {
         bad(`${path}.${mode}`, editGroupId, 'shape');
         continue;
       }
@@ -413,6 +445,9 @@ export function validateImagesRecord(data, { projectVersion, settingsRevision } 
         if (!isLayerValues(values[layer])) bad(`${path}.${mode}.${layer}`, editGroupId);
       }
       if (!isOpacity(values.frameOpacity)) bad(`${path}.${mode}.frameOpacity`, editGroupId);
+      if (Object.hasOwn(values, 'frameRegionOpacity') && !isFrameRegionOpacity(values.frameRegionOpacity)) {
+        bad(`${path}.${mode}.frameRegionOpacity`, editGroupId);
+      }
     }
   });
   return problems;
@@ -468,11 +503,13 @@ export function checkedImageReferences(data, { allowConverted = false } = {}) {
 }
 
 const frozenSource = (source) => source === null ? null : Object.freeze(copySource(source));
-const frozenMode = ({ foreground, background, frameOpacity }) => Object.freeze({
-  foreground: Object.freeze(copyLayer(foreground)),
-  background: Object.freeze(copyLayer(background)),
-  frameOpacity,
-});
+function frozenMode(values) {
+  const copy = copyMode(values);
+  Object.freeze(copy.foreground);
+  Object.freeze(copy.background);
+  if (copy.frameRegionOpacity) Object.freeze(copy.frameRegionOpacity);
+  return Object.freeze(copy);
+}
 
 function frozenImagesRecord(data) {
   return Object.freeze({

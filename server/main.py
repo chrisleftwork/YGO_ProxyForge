@@ -27,7 +27,7 @@ from .config import (CLIENT_DIR, NATIVE_OPTIONAL_DECLARATION_SHA256, NATIVE_OPTI
 from .pdf_builder import (Job, NativeServerOperations, PAPER_SIZES_MM, PdfRequestError, _checked_freeze, _checked_plain,
                           _unique_json_object, build_deck_pdf, parse_job)
 from .art_placement import (IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
-                            is_image_source, is_layer_values, is_opacity)
+                            frame_is_opaque, is_image_source, is_mode_values)
 from .renderer import (
     CompositionModelError,
     EXTRA_ATTRIBUTE_KEYS,
@@ -2265,11 +2265,7 @@ def _native_wire_owners(request_body):
             if (set(art) != {"tileId", "editGroupId", "base", "foreground", "background", "mode", "identity", "values"}
                     or art["tileId"] != supplied["tileId"] or art["editGroupId"] != supplied["editGroupId"]
                     or art["mode"] not in ("normal", "overframe") or type(art["identity"]) is not bool
-                    or type(art["values"]) is not dict
-                    or set(art["values"]) != {"foreground", "background", "frameOpacity"}
-                    or not is_layer_values(art["values"]["foreground"])
-                    or not is_layer_values(art["values"]["background"])
-                    or not is_opacity(art["values"]["frameOpacity"])):
+                    or not is_mode_values(art["values"])):
                 raise PdfRequestError("The checked native artwork owner is not valid.")
             base = art["base"]
             if base is not None:
@@ -2285,7 +2281,7 @@ def _native_wire_owners(request_body):
                     or (art["background"] is not None and not is_image_source(art["background"]))):
                 raise PdfRequestError("The checked native artwork owner is not valid.")
             values = art["values"]
-            identity = (art["mode"] == "normal" and art["background"] is None and values["frameOpacity"] == 1
+            identity = (art["mode"] == "normal" and art["background"] is None and frame_is_opaque(values)
                         and values["foreground"] == {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1})
             if art["identity"] != identity:
                 raise PdfRequestError("The checked native artwork owner is not valid.")
@@ -2297,7 +2293,8 @@ def _native_wire_owners(request_body):
             by_edit[supplied["editGroupId"]] = group
             expected = plan_checked_ordinary_front(model, watermark, edition, assets.ordinary_face_policy,
                                                    title_plan=selected_title_plan(model),
-                                                   frame_opacity=values["frameOpacity"])
+                                                   frame_opacity=values["frameOpacity"],
+                                                   frame_region_opacity=values.get("frameRegionOpacity"))
             # Each run and its front must share this exact frozen model object.
             front = MappingProxyType({"tileId": supplied["tileId"], "editGroupId": supplied["editGroupId"],
                 "copyIds": _checked_freeze(supplied["copyIds"]), "model": _checked_freeze(model),

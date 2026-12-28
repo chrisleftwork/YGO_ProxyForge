@@ -20,8 +20,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageColor, ImageFilter
 
 from . import assets
 from .art_placement import (
-    IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS, OVERFRAME_RECT,
-    anchor_for, draw_layer, is_image_source, is_layer_values, is_opacity,
+    FRAME_REGIONS, IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS, OVERFRAME_RECT,
+    anchor_for, draw_layer, frame_is_opaque, frame_planning_opacity,
+    is_frame_region_opacity, is_image_source, is_layer_values, is_mode_values, is_opacity,
 )
 from .typography import (
     OrdinaryTextUnavailable, SMALL_CAPS_ACCENT_STYLE, layout_planned_effect_box, ordinary_face_policy,
@@ -342,7 +343,7 @@ _BAKED_STAT_FRAMES = {
 _STATLESS_AUTO_FRAMES = {"skill", "token-no-stats", "legendary"}
 
 
-def _frame_opacity_protection(model, frame_opacity):
+def _frame_opacity_protection(model, frame_opacity, region_mode):
     frame = model.get("frameType")
     if frame_opacity >= 1 or frame == "link":
         return None
@@ -351,8 +352,8 @@ def _frame_opacity_protection(model, frame_opacity):
     stock_statless = not styled and frame in _STATLESS_AUTO_FRAMES
     category = model.get("cardCategory")
     has_independent_ink = (styled and category == "monster") or category in ("spell", "trap")
-    needs_default_rim = has_independent_ink and (model.get("border") or "normal") == "normal"
-    if not baked_stats and not stock_statless and not needs_default_rim:
+    needs_rim_pass = region_mode or (has_independent_ink and (model.get("border") or "normal") == "normal")
+    if not baked_stats and not stock_statless and not needs_rim_pass:
         return None
     return {
         "frameClip": (28, 28, 757, 1129),
@@ -360,20 +361,23 @@ def _frame_opacity_protection(model, frame_opacity):
     }
 
 
-def _protected_frame_ink(model, frame_opacity):
-    return (frame_opacity < 1 and model.get("frameType") == "link"
-            or _frame_opacity_protection(model, frame_opacity) is not None)
+def _protected_frame_ink(plan):
+    return bool(plan.get("linkProtection") or plan.get("frameProtection"))
 
 
 def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | None = None,
-                          frame_opacity: float = 1) -> dict[str, Any]:
+                          frame_opacity: float = 1, frame_region_opacity: dict | None = None) -> dict[str, Any]:
     """The draw plan of a model (compositionDrawPlan in js/model.js): the source of every pass and
     where it goes. Hidden markers, zero stars, no attribute and the normal border draw nothing."""
     validate_composition_model(model)
     if not is_opacity(frame_opacity):
         raise CompositionModelError("frameOpacity", "range")
-    protected_link = model.get("frameType") == "link" and frame_opacity < 1
-    frame_protection = _frame_opacity_protection(model, frame_opacity)
+    if frame_region_opacity is not None and not is_frame_region_opacity(frame_region_opacity):
+        raise CompositionModelError("frameRegionOpacity", "range")
+    planning_opacity = frame_planning_opacity({"frameOpacity": frame_opacity, "frameRegionOpacity": frame_region_opacity})
+    region_mode = frame_region_opacity is not None and planning_opacity < 1
+    protected_link = model.get("frameType") == "link" and planning_opacity < 1
+    frame_protection = _frame_opacity_protection(model, planning_opacity, region_mode)
     style = model.get("frameStyle") or "auto"
     link = "layered" if protected_link else link_draw_mode(model)
     lit = [c for c in LINK_MARKER_ORDER if c in (model.get("linkArrows") or ())]
@@ -418,6 +422,8 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
     }
     if frame_protection is not None:
         plan["frameProtection"] = frame_protection
+    if region_mode:
+        plan["frameRegions"] = {region: frame_region_opacity[region] for region in FRAME_REGIONS}
     if protected_link:
         # The frame surface alone fades; these independent ink sources are
         # requested by the same owner plan as its visible markers and rim.
@@ -436,11 +442,12 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
 
 
 def composition_source_entries(model: dict[str, Any], watermark: dict[str, Any] | None = None,
-                               frame_opacity: float = 1) -> list[tuple[str, str]]:
+                               frame_opacity: float = 1,
+                               frame_region_opacity: dict | None = None) -> list[tuple[str, str]]:
     """The C04 sources a front needs with the part each one is, (asset ID, role), in requirement
     order, each once (compositionSourceEntries in js/model.js). Roles: frame, donor, marker, digit,
     border, attribute, stars, icon (Spell/Trap) and logo."""
-    plan = composition_draw_plan(model, watermark, frame_opacity)
+    plan = composition_draw_plan(model, watermark, frame_opacity, frame_region_opacity)
     entries = [
         (plan["frame"], "frame"),
         (plan["donor"] and plan["donor"]["assetId"], "donor"),
@@ -461,10 +468,10 @@ def composition_source_entries(model: dict[str, Any], watermark: dict[str, Any] 
 
 
 def composition_sources(model: dict[str, Any], watermark: dict[str, Any] | None = None,
-                        frame_opacity: float = 1) -> list[str]:
+                        frame_opacity: float = 1, frame_region_opacity: dict | None = None) -> list[str]:
     """The C04 source IDs a front needs, in requirement order, each once (compositionSources in
     js/model.js)."""
-    return [asset_id for asset_id, _ in composition_source_entries(model, watermark, frame_opacity)]
+    return [asset_id for asset_id, _ in composition_source_entries(model, watermark, frame_opacity, frame_region_opacity)]
 
 
 _LOCK = threading.Lock()
@@ -640,6 +647,35 @@ def _ink_contrast_halo(image, own, close_image):
                       light_ink, dark_ink, light_mask, dark_mask, luminance, alpha):
         close_image(temporary)
     return halo
+
+
+def _frame_region_passes(model, regions, frame_clip):
+    # Mirror frameRegionPasses. Use the native name aperture, stepped effect
+    # corners, and the inset on each approved Pendulum size/style surface.
+    left, top, width, height = frame_clip or OVERFRAME_RECT
+    right = left + width
+    title_rects = [(44, 47, 726, 91)]
+    styled_pendulum = model["isPendulum"] and model["frameStyle"] != "auto"
+    if styled_pendulum:
+        effect_rects = [(56, 888, 701, 8), (48, 896, 717, 212), (56, 1108, 701, 8)]
+    else:
+        effect_rects = [(63, 885, 688, 7), (62, 892, 690, 1), (54, 893, 705, 215), (62, 1108, 689, 1),
+                        (63, 1109, 687, 7)]
+    if model["isPendulum"]:
+        position = {"large": 751 if styled_pendulum else 745, "medium": 775, "small": 799}[model["pendulumSize"]]
+        pendulum = ((115, position, 582, 880 - position) if styled_pendulum else
+                    (122, position, 569, 877 - position))
+        effect_rects.insert(0, pendulum)
+
+    outline_rects = []
+    y = top
+    for x, start, w, h in (*title_rects, *effect_rects):
+        if start > y:
+            outline_rects.append((left, y, width, start - y))
+        outline_rects.extend(((left, start, x - left, h), (x + w, start, right - x - w, h)))
+        y = start + h
+    outline_rects.append((left, y, width, top + height - y))
+    return ((regions["outline"], outline_rects), (regions["title"], title_rects), (regions["effect"], effect_rects))
 
 
 def _split_frame_stat_ink(image, plan, own, close_image):
@@ -1267,7 +1303,8 @@ def render_card_image(
                 or not {"foreground", "background"}.issubset(art)
                 or art["foreground"] is not None or art["background"] is not None
                 or not is_opacity(values.get("frameOpacity"))
-                or values["frameOpacity"] != 1 or not is_layer_values(values.get("foreground"))
+                or ("frameRegionOpacity" in values and not is_frame_region_opacity(values["frameRegionOpacity"]))
+                or not frame_is_opaque(values) or not is_layer_values(values.get("foreground"))
                 or values["foreground"] != {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1}):
             raise CompositionModelError("art", "checked-material-unavailable",
                                         "C07 artwork requires the checked front owner")
@@ -1762,7 +1799,8 @@ def _ordinary_paint_stroke_radius(cluster, role, policy):
 
 
 def plan_checked_ordinary_front(model: dict, watermark: dict, edition_plan: dict,
-                                policy, *, title_plan: dict | None, frame_opacity: float = 1) -> dict:
+                                policy, *, title_plan: dict | None, frame_opacity: float = 1,
+                                frame_region_opacity: dict | None = None) -> dict:
     """Plan the ordinary text contribution of one owner-checked effective model.
 
     The caller provides its verified same-model edition and title plans, including
@@ -1770,7 +1808,7 @@ def plan_checked_ordinary_front(model: dict, watermark: dict, edition_plan: dict
     from this model's native draw plan. Actual font loading, metric measurement
     and painting require the checked source and engine context after this step.
     """
-    draw_plan = composition_draw_plan(model, watermark, frame_opacity)
+    draw_plan = composition_draw_plan(model, watermark, frame_opacity, frame_region_opacity)
     has_selected_title = any(key in model for key in ("namePreset", "namePattern", "nameFont"))
     if has_selected_title != (title_plan is not None):
         raise CompositionModelError("name", "unavailable", "Checked title plan does not match model selection")
@@ -1903,7 +1941,8 @@ def _place_checked_native_roles(measured_roles):
     return placements, header_icon, bottom_row_x
 
 
-def prepare_checked_ordinary_text(job, front, *, operation, generation, is_current, frame_opacity=1):
+def prepare_checked_ordinary_text(job, front, *, operation, generation, is_current,
+                                  frame_opacity=1, frame_region_opacity=None):
     """Prepare one native ordinary layer for an actual checked request attempt.
 
     The P04/P02 owner must bind this exact recursively immutable front and its
@@ -1913,11 +1952,13 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
     decoded face. An image-only Job cannot establish the owner association.
     """
     return _prepare_checked_ordinary_text(
-        job, front, operation=operation, generation=generation, is_current=is_current, frame_opacity=frame_opacity,
+        job, front, operation=operation, generation=generation, is_current=is_current,
+        frame_opacity=frame_opacity, frame_region_opacity=frame_region_opacity,
     )
 
 
-def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_current, frame_opacity, pdf=None):
+def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_current,
+                                  frame_opacity, frame_region_opacity=None, pdf=None):
     # pdf_builder imports this renderer. Resolve its actual producer only at
     # the checked entry point, after both modules have been initialized.
     from .pdf_builder import Job, prepare_job_face
@@ -2025,7 +2066,7 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
         # projector and installed reviewed P06 policy, using this same snapshot.
         expected = plan_checked_ordinary_front(
             model, snapshot["watermark"], snapshot["editionPlan"], ordinary_face_policy,
-            title_plan=snapshot["titlePlan"], frame_opacity=frame_opacity,
+            title_plan=snapshot["titlePlan"], frame_opacity=frame_opacity, frame_region_opacity=frame_region_opacity,
         )
         supplied = {key: snapshot[key] for key in ("drawPlan", "titlePlan", "ordinary")}
         if json.dumps(expected, sort_keys=True, allow_nan=False) != json.dumps(supplied, sort_keys=True, allow_nan=False):
@@ -2051,16 +2092,17 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             if lease.identity != identity or lease.style_id != "intrinsic" or lease.copy_ids != accepted_copy_ids:
                 raise source_failure(font_id, "invalid")
             assert_current()
-        return model, projection
+        return model, projection, expected["drawPlan"]
 
     try:
         assert_current()
         if pdf is None:
-            model, projection = checked_projection()
+            model, projection, draw_plan = checked_projection()
         else:
             snapshot = pdf.snapshot
             model = snapshot["model"]
             projection = snapshot["ordinary"]
+            draw_plan = snapshot["drawPlan"]
 
         def face_for(font_id, size):
             if pdf is not None:
@@ -2354,7 +2396,7 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
                             layer.alpha_composite(actual, (ink_rect[0], ink_rect[1]))
             assert_current()
 
-        protected_ink = _protected_frame_ink(model, frame_opacity)
+        protected_ink = _protected_frame_ink(draw_plan)
         if protected_ink and any(row["input"]["role"] == "statLabel" for row in projection["roles"]):
             ImageDraw.Draw(layer).rectangle((65, 1075, 748, 1076), fill="#111111")
         ink_protected = False
@@ -3139,7 +3181,7 @@ def _emboss_title_pixels(pixels: bytes, width: int, height: int) -> bytes:
 
 
 def prepare_checked_selected_title(job, front, *, operation, generation, is_current, pattern_identity=None,
-                                   frame_opacity=1, art_mode=None):
+                                   frame_opacity=1, art_mode=None, frame_region_opacity=None):
     """The native selected-title contribution for a genuine checked front.
 
     The owner supplies the registered pattern identity for an active pattern,
@@ -3149,12 +3191,12 @@ def prepare_checked_selected_title(job, front, *, operation, generation, is_curr
     """
     return _prepare_checked_selected_title(
         job, front, operation=operation, generation=generation, is_current=is_current,
-        pattern_identity=pattern_identity, frame_opacity=frame_opacity,
+        pattern_identity=pattern_identity, frame_opacity=frame_opacity, frame_region_opacity=frame_region_opacity,
     )
 
 
 def _prepare_checked_selected_title(job, front, *, operation, generation, is_current, pattern_identity,
-                                    frame_opacity, pdf=None):
+                                    frame_opacity, frame_region_opacity=None, pdf=None):
     from .pdf_builder import Job, prepare_job_face, prepare_job_title_material
 
     if pdf is None and (type(job) is not Job or operation is None or type(generation) is not int or generation < 0
@@ -3310,7 +3352,7 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
         plan = selected_title_plan(model)
         expected = plan_checked_ordinary_front(
             model, snapshot["watermark"], snapshot["editionPlan"], ordinary_face_policy, title_plan=plan,
-            frame_opacity=frame_opacity,
+            frame_opacity=frame_opacity, frame_region_opacity=frame_region_opacity,
         )
         supplied = {key: snapshot[key] for key in ("drawPlan", "titlePlan", "ordinary")}
         if json.dumps(expected, sort_keys=True, allow_nan=False) != json.dumps(supplied, sort_keys=True, allow_nan=False):
@@ -3403,6 +3445,11 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                     raise source_failure(plan["patternId"], "missing")
 
         model = snapshot["model"]
+        draw_plan = snapshot["drawPlan"]
+        title_regions = draw_plan.get("frameRegions")
+        backdrop_opacity = (min(title_regions["title"], title_regions["outline"]) if title_regions else
+                            frame_planning_opacity({"frameOpacity": frame_opacity, "frameRegionOpacity": frame_region_opacity}))
+        protected_title = _protected_frame_ink(draw_plan) and (not title_regions or title_regions["title"] != 1)
         recipe = plan["recipe"]
         tracking = 0.93 if plan["primary"] == "font:arial_bold" else 0.985 if plan["primary"] == "font:ocg" else 1
         baseline = 114 - (3 if plan["primary"] == "font:arial_bold" and model["cardCategory"] == "skill" else 0)
@@ -3541,7 +3588,7 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                             if pattern_lease is not None and pattern_lease.pattern_image() is not pattern:
                                 raise source_failure(plan["patternId"], "invalid")
                             fill = own(canvas.crop((60, 0, 60 + _TITLE_LAYER_WIDTH, _TITLE_LAYER_HEIGHT)))
-                            if frame_opacity < 1:
+                            if backdrop_opacity < 1:
                                 # Match the browser matte on the temporary title layer before blending.
                                 matte = own(Image.new("RGBA", fill.size, "#121212"))
                                 matte.alpha_composite(fill)
@@ -3589,7 +3636,7 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                         painted.alpha_composite(fill)
                         close_image(fill)
                         halo = (_ink_contrast_halo(painted, own, close_image)
-                                if _protected_frame_ink(model, frame_opacity) else None)
+                                if protected_title else None)
                         if recipe.get("hasShadow"):
                             shadow = own(Image.new("RGBA", painted.size, recipe["shadowColor"]))
                             painted_alpha = own(painted.getchannel("A"))
@@ -3883,7 +3930,7 @@ def _checked_protected_frame(model, plan, opacity):
     # An approved split or an independently selected border and ink must
     # cover the frame opacity pass; other combinations still refuse.
     styled_stats = model["cardCategory"] == "monster" and model["frameStyle"] != "auto" and model["frameType"] != "link"
-    if opacity != 1 and not _protected_frame_ink(model, opacity) and not (plan["border"] and
+    if opacity != 1 and not _protected_frame_ink(plan) and not (plan["border"] and
             (styled_stats or model["cardCategory"] in ("spell", "trap"))):
         raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
     return styled_stats
@@ -4093,23 +4140,24 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                 or (art["base"] is not None and not base_ref(art["base"]))
                 or (art["foreground"] != art["base"] and not is_image_source(art["foreground"]))
                 or (art["background"] is not None and not is_image_source(art["background"]))
-                or type(art["values"]) is not dict or set(art["values"]) != {"foreground", "background", "frameOpacity"}
-                or not is_layer_values(art["values"]["foreground"]) or not is_layer_values(art["values"]["background"])
-                or not is_opacity(art["values"]["frameOpacity"])):
+                or not is_mode_values(art["values"])):
             raise OrdinaryTextUnavailable("art", "invalid-owner-material")
         values = art["values"]
-        identity_art = (art["mode"] == "normal" and art["background"] is None and values["frameOpacity"] == 1
+        planning_opacity = frame_planning_opacity(values)
+        identity_art = (art["mode"] == "normal" and art["background"] is None and frame_is_opaque(values)
                         and values["foreground"] == {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1})
         if art["identity"] != identity_art:
             raise OrdinaryTextUnavailable("art", "invalid-owner-material")
         title_plan = selected_title_plan(model)
         expected = plan_checked_ordinary_front(model, snapshot["watermark"], snapshot["editionPlan"],
                                                ordinary_face_policy, title_plan=title_plan,
-                                               frame_opacity=values["frameOpacity"])
-        if model["frameType"] == "link" and values["frameOpacity"] != 1 and (
+                                               frame_opacity=values["frameOpacity"],
+                                               frame_region_opacity=values.get("frameRegionOpacity"))
+        source_ids = composition_sources(model, snapshot["watermark"], values["frameOpacity"],
+                                         values.get("frameRegionOpacity"))
+        if model["frameType"] == "link" and planning_opacity != 1 and (
                 not snapshot["drawPlan"].get("linkProtection") or any(
-                    assets.source_rel(asset_id) is None for asset_id in
-                    composition_sources(model, snapshot["watermark"], values["frameOpacity"]))):
+                    assets.source_rel(asset_id) is None for asset_id in source_ids)):
             raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
         # Native tuple geometry and immutable JSON arrays have the same
         # projected representation.
@@ -4118,7 +4166,7 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             raise OrdinaryTextUnavailable("front", "invalid-owner-material")
         requested = normalize_asset_mode(material["assetMode"])
         image_variants = {}
-        for asset_id in composition_sources(model, snapshot["watermark"], values["frameOpacity"]):
+        for asset_id in source_ids:
             image_variants[asset_id] = requested if assets.is_paired(asset_id) else "shared"
         entries = metadata["imageEntries"]
         if (type(entries) is not list or len(entries) != len(image_variants)
@@ -4135,7 +4183,7 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                     or type(entry["version"]) is not str or not entry["version"] or not digest(entry["sha256"])):
                 raise source_failure(asset_id, image_variants[asset_id], "invalid")
 
-        styled_stats = _checked_protected_frame(model, expected["drawPlan"], values["frameOpacity"])
+        styled_stats = _checked_protected_frame(model, expected["drawPlan"], planning_opacity)
         original_ids = {ref["attachmentId"] for ref in (art["base"], art["foreground"], art["background"]) if ref is not None}
         rows = metadata["originalEntries"]
         if (type(rows) is not list or len(rows) != len(original_ids)
@@ -4199,7 +4247,7 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             snapshot, expected, art, image_variants, styled_stats = checked_inputs()
         else:
             snapshot, expected, art, image_variants = pdf_inputs()
-            opacity = art["values"]["frameOpacity"]
+            opacity = frame_planning_opacity(art["values"])
             if (snapshot["model"]["frameType"] == "link" and opacity != 1
                     and not expected["drawPlan"].get("linkProtection")):
                 raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
@@ -4210,11 +4258,11 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         assert_current()
         ordinary = acquire(lambda: _prepare_checked_ordinary_text(
             job, front, operation=operation, generation=generation, is_current=child_current,
-            frame_opacity=values["frameOpacity"], pdf=pdf))
+            frame_opacity=values["frameOpacity"], frame_region_opacity=values.get("frameRegionOpacity"), pdf=pdf))
         title = acquire(lambda: _prepare_checked_selected_title(
             job, front, operation=operation, generation=generation, is_current=child_current,
             pattern_identity=material["patternIdentity"] if pdf is None else None,
-            frame_opacity=values["frameOpacity"], pdf=pdf))
+            frame_opacity=values["frameOpacity"], frame_region_opacity=values.get("frameRegionOpacity"), pdf=pdf))
         if ordinary is None or (title is None) != (title_plan is None):
             raise OrdinaryTextUnavailable("front", "invalid-owner-material")
         fits = ordinary["fits"]
@@ -4287,23 +4335,35 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
 
         protection = plan.get("linkProtection")
         frame_protection = plan.get("frameProtection")
+        frame_regions = plan.get("frameRegions")
+        frame_clip = (frame_protection or protection or {}).get("frameClip")
+        frame_opacity = frame_planning_opacity(values)
         stat_ink = ()
-        if not protection and not frame_protection:
-            draw_source(plan["frame"], OVERFRAME_RECT, values["frameOpacity"])
+        if frame_clip is None and frame_regions is None:
+            draw_source(plan["frame"], OVERFRAME_RECT, frame_opacity)
         else:
             full_frame = source(plan["frame"])
+            owns_frame = False
             if frame_protection and frame_protection["inkBands"]:
                 full_frame, stat_ink = _split_frame_stat_ink(full_frame, frame_protection, own, close_image)
-            frame_clip = (frame_protection or protection)["frameClip"]
-            x, y, w, h = frame_clip
-            body = own(full_frame.crop((x, y, x + w, y + h)))
-            draw_image(body, frame_clip, values["frameOpacity"])
-            close_image(body)
-            if stat_ink:
+                owns_frame = True
+            if frame_regions is not None and any(value != frame_opacity for value in frame_regions.values()):
+                passes = _frame_region_passes(model, frame_regions, frame_clip)
+            else:
+                passes = ((frame_opacity, (frame_clip,)),)
+            for opacity, rects in passes:
+                if opacity == 0:
+                    continue
+                for rect in rects:
+                    x, y, w, h = rect
+                    body = own(full_frame.crop((x, y, x + w, y + h)))
+                    draw_image(body, rect, opacity)
+                    close_image(body)
+            if owns_frame:
                 close_image(full_frame)
             complete(plan["frame"])
         if plan["border"]:
-            draw_source(plan["border"], OVERFRAME_RECT)
+            draw_source(plan["border"], OVERFRAME_RECT, frame_regions["outline"] if frame_regions else 1)
         for ink_layer, position in stat_ink:
             stage.alpha_composite(ink_layer, position)
             close_image(ink_layer)
