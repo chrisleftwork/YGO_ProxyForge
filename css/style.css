@@ -2281,6 +2281,19 @@ select:focus {
 }
 
 
+/* The Export button stays inert through preparation and Pause. Dim the ordinary surfaces
+   individually so the job, the working Export button and the preview cover stay legible. */
+.app-shell:has(#export-pdf-btn[inert]) :is(
+  .sidebar > [inert],
+  .sidebar > .panel > [inert]:not(#export-pdf-btn),
+  .preview-area[inert] > :not(.preview-toolbar, .preview-content),
+  .preview-area[inert] .preview-toolbar > :not(.toolbar-actions),
+  .preview-area[inert] .toolbar-actions > *,
+  .preview-area[inert] .preview-content > :not(.preview-busy)
+) {
+  opacity: 0.55;
+}
+
 /* PDF job panel beside Export PDF (js/pdf_job.js createPdfJobPanel; P04 B04b, merged by P02) */
 .pdf-job { margin: 8px 0; }
 .pdf-job-heading { font-size: 0.9rem; margin: 0 0 4px; }
