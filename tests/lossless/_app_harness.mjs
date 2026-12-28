@@ -475,7 +475,7 @@ export async function startApp({ start = startStatic, launch = launchChrome } = 
 const PAGE_HELPERS = String.raw`
 (() => {
   const H = (window.__h = {});
-  H.tiles = () => [...document.querySelectorAll('#preview-grid .proxy-card-item canvas')];
+  H.tiles = () => [...document.querySelectorAll('#preview-grid .proxy-card-item canvas:not(.proxy-wording-paint)')];
   H.sheets = () => [...document.querySelectorAll('#print-preview canvas')];
   H.pixels = (canvas) => {
     const c = document.createElement('canvas');

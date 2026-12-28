@@ -1060,6 +1060,13 @@ select:focus {
   display: block;
 }
 
+/* The last checked pixels stay in Cards while wording is being repainted. */
+.proxy-wording-paint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 /* Keep translucent card surfaces readable while showing the transparent areas. */
 .proxy-canvas-wrap > .proxy-canvas,
 .card-edit-preview .proxy-canvas {

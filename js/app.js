@@ -2776,6 +2776,7 @@ async function drawDeckItem(item, qualityOnly, projection = historyPublished, ar
     // A superseded draw must wait for the winning draw's outcome. A tile
     // removed from the deck has no remaining picture to publish.
     if (isLatest() && tilesById.get(item.tileId) === item) {
+      clearWordingRedrawPaint(item);
       retireCompositionRow(item);
       drawn.failure = { error };
       // A non-asset draw failure must not leave a prior picture beside a
@@ -2822,6 +2823,7 @@ function settler() {
 
 /** A tile that has left the deck (removed, cleared or replaced): its draws wait for nothing more */
 function leaveDeck(item) {
+  clearWordingRedrawPaint(item);
   retireConvertedArtworkAction(item);
   recoveredCatalogSelections.delete(item);
   const state = selectedArtworkOwners.get(item);
@@ -3260,6 +3262,75 @@ async function rerenderItemsWithId(key) {
   await Promise.all(targets.map((d) => renderDeckItem(d)));
 }
 
+// A wording change can require another checked paint of an Overframe tile.
+// Its previous pixels are display-only while the next front is qualified.
+const wordingRedrawPaints = new Map();
+
+function clearWordingRedrawPaint(item) {
+  const held = wordingRedrawPaints.get(item);
+  if (!held) return;
+  held.display.remove();
+  wordingRedrawPaints.delete(item);
+}
+
+function wordingRedrawBinding(item) {
+  const { draw, historyEpoch, useMagicWording, showNormal, ...binding } = compositionBinding(item);
+  return binding;
+}
+
+function wordingRedrawView() {
+  return JSON.stringify([state.cardText, state.watermark, state.assetMode, historyModeIntent]);
+}
+
+function pruneWordingRedrawPaints() {
+  if (!wordingRedrawPaints.size) return;
+  const view = wordingRedrawView();
+  for (const [item, held] of wordingRedrawPaints) {
+    if (deckDoc !== held.doc || tilesById.get(item.tileId) !== item || item.canvas !== held.canvas ||
+        !item.canvas.isConnected || !sameBindings(held.binding, wordingRedrawBinding(item)) ||
+        view !== held.view || historyProjectionFailed || item.drawFailure || item.historyDrawFailed ||
+        held.generations.some(([id, generation]) => sourceGeneration(id) !== generation)) {
+      clearWordingRedrawPaint(item);
+    }
+  }
+}
+
+function preserveOverframeWordingPaints() {
+  pruneWordingRedrawPaints();
+  if (dom.previewGrid.hidden) return;
+  const view = wordingRedrawView();
+  for (const item of state.deck) {
+    const { canvas } = item;
+    const entry = compositionRows.get(item);
+    if (wordingRedrawPaints.has(item) || entry?.binding.artGroup?.group.mode !== 'overframe' ||
+        !canvas?.isConnected || canvas.style.visibility === 'hidden' || item.drawn ||
+        item.drawFailure || item.historyDrawFailed || item.quality?.unavailable ||
+        !compositionBindingIsCurrent(item, entry.binding)) continue;
+    const receipt = entry.checkedFrontReceipt;
+    const recovery = ordinaryDisplayPaints.get(entry);
+    const generations = receipt?.canvas === canvas && receipt.model === item.model &&
+      receipt.key === item.painted && receipt.isTargetCurrent()
+      ? receipt.results.map(({ assetId }) => [assetId, sourceGeneration(assetId)])
+      : recovery && ordinaryDisplayPaintIsCurrent(item) ? recovery.generations : null;
+    if (!generations) continue;
+
+    // Match the grid's displayed size instead of retaining a second
+    // full-resolution backing store for every edited card in the deck.
+    const display = document.createElement('canvas');
+    const scale = Math.min(window.devicePixelRatio || 1, 2);
+    display.width = Math.round(Math.min(canvas.width, 360, (canvas.clientWidth || 240) * scale));
+    display.height = Math.round(canvas.height * display.width / canvas.width);
+    display.className = 'proxy-canvas proxy-wording-paint';
+    display.setAttribute('aria-hidden', 'true');
+    const ctx = display.getContext('2d');
+    if (!ctx) continue;
+    ctx.drawImage(canvas, 0, 0, display.width, display.height);
+    canvas.after(display);
+    wordingRedrawPaints.set(item, { display, doc: deckDoc, canvas, view,
+      binding: wordingRedrawBinding(item), generations });
+  }
+}
+
 // Redraws asked for in one task are drawn once, after it: a settings reset changes several
 // controls at once, and draws started between them would overlap on each card's canvas
 let pendingRerender = null;
@@ -3269,7 +3340,7 @@ function rerenderAllCards() {
     const failure = currentOrdinaryDisplayFailure();
     const targets = failure ? state.deck.filter((item) =>
       failure.byTile.has(item.tileId) || !ordinaryDisplayPaintIsCurrent(item)) : state.deck;
-    return renderDeckItems(targets);
+    return renderDeckItems(targets).finally(scheduleImagePublication);
   });
   return pendingRerender;
 }
@@ -3490,6 +3561,7 @@ function checkedArtFailure(item) {
 function showCheckedFrontFailure() {
   for (const item of state.deck) {
     if (!checkedArtFailure(item)) continue;
+    clearWordingRedrawPaint(item);
     const styledProxy = usesEffectSyntax(item.model) &&
       item.painted === `${paintKey(item.model, state.watermark, state.assetMode)}#view-only`;
     if (item.canvas && !styledProxy && !currentSelectedArtworkMissing(item)) item.canvas.style.visibility = 'hidden';
@@ -3569,6 +3641,7 @@ function syncTileQuality(item, sources, unavailable, missingArtwork = null) {
  * plain placeholder, never an earlier picture, and is not ready for the print preview or a PDF.
  */
 function showTileUnavailable(item, results) {
+  clearWordingRedrawPaint(item);
   const canvas = item.canvas;
   canvas.width = CARD_WIDTH;
   canvas.height = CARD_HEIGHT;
@@ -3957,7 +4030,7 @@ function pdfFrontBlock(tiles) {
   if (published && (!retainedArt || !missingCheckedReceipt(tiles, deckDoc, projectSourceRevision()))) return null;
   if (imageFailureIsCurrent(imagePublicationFailure)) return { error: imagePublicationFailure.error };
   if (liveFrontFailureIsCurrent(liveFrontFailure)) return { error: liveFrontFailure.error };
-  if (imagePublicationQueued || imagePreparation || liveFrontPreparation ||
+  if (pendingRerender || imagePublicationQueued || imagePreparation || liveFrontPreparation ||
       state.deck.some((item) => item.drawn || item.qualityRefreshing)) {
     const waitForBack = !published && !retainedArt && !captureRequired && canWaitForPdfBackPublication(state.back);
     return { error: null, waitForBack };
@@ -6767,6 +6840,7 @@ function scheduleImagePublication() {
     } catch (error) {
       console.warn('[Images] Publication unavailable:', error);
     } finally {
+      pruneWordingRedrawPaints();
       refreshProjectArtworkPending?.();
       syncPdfExportControl();
     }
@@ -7031,9 +7105,9 @@ function updateImagePublication() {
     imagePublicationFailure = null;
     return;
   }
-  if (imageCleanup.size || historyProjection || state.deck.some((item) => item.drawn || item.qualityRefreshing)) {
-    // The last draw and the history projection both wake publication on
-    // settlement. An incomplete deck cannot supply a checked front yet.
+  if (imageCleanup.size || pendingRerender || historyProjection || state.deck.some((item) => item.drawn || item.qualityRefreshing)) {
+    // Settings can queue publication before their redraw has started. The
+    // redraw and history projection wake publication again when they settle.
     retireUnreachableImagePublication();
     return;
   }
@@ -7827,7 +7901,7 @@ function convertedPdfFrontBlock(doc, tiles) {
       const tile = missingCheckedReceipt(tiles, doc, projectSourceRevision());
       return tile ? { error: unavailableFrontOwner({ tile, sourceReady: true }) } : null;
     }
-    if (markedLiveInputsPending() || backPicking || imagePublicationQueued || imagePreparation ||
+    if (pendingRerender || markedLiveInputsPending() || backPicking || imagePublicationQueued || imagePreparation ||
         liveFrontPreparation || state.deck.some(({ drawn }) => drawn)) return { error: null };
     if (liveFrontFailureIsCurrent(liveFrontFailure)) return { error: liveFrontFailure.error };
     if (imageFailureIsCurrent(imagePublicationFailure)) return { error: imagePublicationFailure.error };
@@ -8553,7 +8627,10 @@ async function prepareLiveCheckedFronts(attempt) {
       }
       for (const { entry, item, receipt } of targets) {
         if (markedLiveFrontCohort !== cohort || invalidMarkedLiveFrontCohorts.has(cohort)) break;
-        if (needsCheckedTilePaint(item, receipt.model)) receipt.canvas.style.visibility = '';
+        if (needsCheckedTilePaint(item, receipt.model)) {
+          receipt.canvas.style.visibility = '';
+          clearWordingRedrawPaint(item);
+        }
         syncTileQuality(item, markedQuality.get(entry), false);
       }
       return;
@@ -8576,6 +8653,7 @@ async function prepareLiveCheckedFronts(attempt) {
       item.painted = receipt.key;
       if (needsCheckedTilePaint(item, receipt.model)) {
         receipt.canvas.style.visibility = '';
+        clearWordingRedrawPaint(item);
         const used = new Set(receipt.results.map(({ assetId }) => assetId));
         ordinaryDisplayPaints.set(entry, { canvas: receipt.canvas, model: receipt.model, key: receipt.key,
           copyIds: receipt.front.copyIds, generations: generations.filter(([id]) => used.has(id)) });
@@ -13219,6 +13297,7 @@ function bindEvents() {
       setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
       return;
     }
+    if (e.target.checked !== state.useMagicWording) preserveOverframeWordingPaints();
     state.useMagicWording = e.target.checked;
     if (state.deck.length > 0) {
       await rerenderAllCards();
@@ -13231,6 +13310,7 @@ function bindEvents() {
       setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
       return;
     }
+    if (e.target.checked !== state.showNormal) preserveOverframeWordingPaints();
     state.showNormal = e.target.checked;
     if (state.deck.length > 0) {
       await rerenderAllCards();
