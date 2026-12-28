@@ -1427,6 +1427,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   const editable = () => session && !session.closing &&
     (session.artSource === undefined || session.isCurrent());
   const canEditSources = () => editable() && session.artSource?.kind !== 'converted-placement';
+  // Placement changes stay in this opening's draft. Intake, preview and Save
+  // still need their checked source. Cancel only retires the opening's own read.
+  const canAdjustPlacement = () => editable() || Boolean(session?.keepPlacementWhileWaiting &&
+    !session.closing && session.isOpeningCurrent() === true);
   const blocked = (opening) => opening.pending > 0 ? 'pending'
     : opening.failure ? 'failed' : opening.intake.blocked();
   const dest = (m = mode()) => (m === 'overframe' ? [...OVERFRAME_RECT] : [...session.normalRect]);
@@ -1668,6 +1672,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (!name) return;
     if (input.type === 'number') {
       session.restoredNumbers.delete(name);
+      if (session.keepPlacementWhileWaiting) session.pendingNumbers.add(input);
       return;
     }
     if (input.type !== 'range') return;
@@ -1688,8 +1693,15 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const input = event.target;
     const name = input.dataset.artValue;
     if (!name || input.type !== 'number') return;
+    const typed = session.pendingNumbers.delete(input);
     if (restoreEmptyNumber(input) || session.restoredNumbers.has(name)) return;
+    if (session.keepPlacementWhileWaiting && !typed && input.value === fmt(currentPct(name))) return;
     applyValue(name, input.valueAsNumber);
+  }
+
+  function onValueBlur(event) {
+    if (session.pendingNumbers.has(event.target)) onValueChange(event);
+    else restoreEmptyNumber(event.target);
   }
 
   // ----- Gestures (pointer and touch; the value controls are their keyboard equivalents)
@@ -1739,7 +1751,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   };
 
   function startGesture(kind, event, extra = {}) {
-    if (!editable() || event.button > 0) return;
+    if (!canAdjustPlacement() || event.button > 0) return;
     const size = sizeOf();
     if (!size) return;
     event.preventDefault();
@@ -1755,7 +1767,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   // on. Each successful movement advances its expected placement reference.
   // A replacement, independent value edit or target switch ends the stream.
   function gestureIsCurrent(gesture) {
-    return editable() && session?.gesture === gesture && mode() === gesture.mode &&
+    return canAdjustPlacement() && session?.gesture === gesture && mode() === gesture.mode &&
       role() === gesture.role && layerValues() === gesture.placement;
   }
 
@@ -1834,8 +1846,16 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   function wire() {
     container.addEventListener('click', (event) => {
-      const action = event.target.closest('[data-art-action]')?.dataset.artAction;
-      if (action && editable()) actions[action]();
+      const button = event.target.closest('[data-art-action]');
+      if (!button) return;
+      const action = button.dataset.artAction;
+      if (dom.source.contains(button)) {
+        if (editable() || (action === 'dismiss' && canAdjustPlacement() && session.intake.pending(role()))) {
+          actions[action]();
+        }
+      } else if (canAdjustPlacement()) {
+        actions[action]();
+      }
     });
     dom.fileInput.addEventListener('change', (event) => {
       const file = event.target.files?.[0];
@@ -1848,11 +1868,11 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       event.preventDefault();
       if (editable()) loadLink();
     });
-    container.addEventListener('keydown', (event) => editable() && onValueKey(event));
-    container.addEventListener('input', (event) => editable() && onValueInput(event));
-    container.addEventListener('focusout', (event) => editable() && restoreEmptyNumber(event.target));
+    container.addEventListener('keydown', (event) => canAdjustPlacement() && onValueKey(event));
+    container.addEventListener('input', (event) => canAdjustPlacement() && onValueInput(event));
+    container.addEventListener('focusout', (event) => canAdjustPlacement() && onValueBlur(event));
     container.addEventListener('change', (event) => {
-      if (!editable()) return;
+      if (!canAdjustPlacement()) return;
       const input = event.target;
       if (input.type === 'radio' && input.name === `${uid}-layer`) {
         if (session.role !== input.value) session.gesture = null;
@@ -1866,13 +1886,13 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         onValueChange(event);
       }
     });
-    dom.view.addEventListener('pointerdown', (event) => editable() && onViewDown(event));
+    dom.view.addEventListener('pointerdown', (event) => canAdjustPlacement() && onViewDown(event));
     for (const target of [dom.view, previewSurface].filter(Boolean)) {
-      target.addEventListener('pointermove', (event) => editable() && moveGesture(event));
+      target.addEventListener('pointermove', (event) => canAdjustPlacement() && moveGesture(event));
       target.addEventListener('pointerup', endGesture);
       target.addEventListener('pointercancel', endGesture);
     }
-    previewSurface?.addEventListener('pointerdown', (event) => editable() && startGesture('pan', event));
+    previewSurface?.addEventListener('pointerdown', (event) => canAdjustPlacement() && startGesture('pan', event));
     document.addEventListener('keydown', onEscape, true);
   }
 
@@ -1947,7 +1967,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       range.value = String(pct);
     }
     range.setAttribute('aria-valuetext', `${fmt(pct)} %`);
-    if (document.activeElement !== number) number.value = fmt(pct);
+    if (document.activeElement !== number && !session.pendingNumbers.has(number)) number.value = fmt(pct);
   }
 
   function render() {
@@ -2078,7 +2098,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         if (opening?.closing) return false;
         if (!source) return context.isCurrent ? context.isCurrent() : true;
         try {
-          return source.isCurrent() && context.isCurrent() === true && source.isCurrent();
+          const owner = editorSources.get(opening?.artSource ?? token);
+          return owner?.isCurrent() === true && context.isCurrent() === true && owner.isCurrent();
         } catch {
           return false;
         }
@@ -2096,6 +2117,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         artSource: token,
         store: activeStore,
         isCurrent,
+        isOpeningCurrent: context.isCurrent,
+        keepPlacementWhileWaiting: Boolean(source && token.kind !== 'prospective' && context.keepPlacementWhileWaiting),
         group: initial,
         base: base ?? null,
         legacyUrl: context.legacyUrl ?? null,
@@ -2109,6 +2132,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         view: activeStore.holder(`editor:${intake.opening.generation}`),
         gesture: null,
         restoredNumbers: new Set(),
+        pendingNumbers: new Set(),
         revision: 0,
         pending: 0,
         failure: null,
@@ -2142,6 +2166,30 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         }
         throw error;
       }
+    },
+    // The draft has independent holders. Renew its proof only against a checked
+    // source with the same committed artwork and the same document and copies.
+    rebindSource(token) {
+      const current = session;
+      const previous = current?.artSource;
+      const original = editorSources.get(previous);
+      const next = editorSources.get(token);
+      if (!original || !next || current.closing || previous.kind === 'prospective' ||
+          previous.kind !== token.kind || previous.doc !== token.doc || previous.tileId !== token.tileId ||
+          previous.editGroupId !== token.editGroupId || previous.copyIds.length !== token.copyIds.length ||
+          previous.copyIds.some((id, i) => id !== token.copyIds[i]) ||
+          !sameBase(original.base, next.base) || !sameGroupImages(original.group, next.group) ||
+          !next.isCurrent()) return 'stale';
+      // Old asynchronous intake must settle against its own proof.
+      if (current.pending) return 'pending';
+      current.artSource = token;
+      if (!current.isCurrent()) {
+        current.artSource = previous;
+        return 'stale';
+      }
+      current.revision++;
+      current.gesture = null;
+      return 'current';
     },
     /** The dialog's card type or Pendulum size changed: reproject, never rewrite the values */
     setGeometry({ normalRect, isPendulum }) {

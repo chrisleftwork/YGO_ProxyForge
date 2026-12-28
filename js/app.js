@@ -106,6 +106,7 @@ import {
   refreshCardEditDialog,
   refreshCardEditHistory,
   refreshCardEditAssets,
+  refreshCardEditArtSource,
   applyCardEdits,
   applyCardText,
   editKeyOf,
@@ -1174,20 +1175,13 @@ function syncPdfExportControl() {
   if (!button) return;
   const busy = isBusy() || historyProjectionFailed || !historyViewIsCurrent() ||
     pdfExports > 0 || state.deck.length === 0;
-  let frontBlock = null;
-  let message = '';
-  if (!busy && committedArtGroups.size) {
-    const doc = deckDoc;
-    const tiles = tilesOf(doc);
-    if (tiles.some(({ editGroupId }) => committedArtGroups.has(editGroupId)) && tiles.some(expectsConvertedSaveBase)) {
-      frontBlock = convertedPdfFrontBlock(doc, tiles);
-      if (frontBlock?.error) message = pdfFrontFailureText(frontBlock.error, tiles);
-    }
-  }
+  const tiles = busy ? [] : tilesOf(deckDoc);
+  const frontBlock = busy ? null : pdfFrontBlock(tiles);
+  const message = frontBlock?.error ? pdfFrontFailureText(frontBlock.error, tiles) : '';
   const preparing = frontBlock !== null && !frontBlock.error;
   const exporting = pdfExports > 0 && !pdfPaused;
   const label = t(state.lang, exporting ? 'busyMakingPdf' : preparing ? 'pdfJobPreparing' : 'exportPdfBtn');
-  button.disabled = busy || frontBlock !== null;
+  button.disabled = busy || (frontBlock !== null && !frontBlock.waitForBack);
   if (button.textContent !== label) button.textContent = label;
   button.classList.toggle('is-working', exporting || preparing);
   button.setAttribute('aria-busy', String(exporting || preparing));
@@ -1945,7 +1939,7 @@ function generatedArtworkSource(item, binding, currentBase, model, draw, paintCu
     const installed = currentOfflineSource(binding.restoredSource, card, binding.artIndex);
     if (installed?.convertedRow) {
       if (typeof paintCurrent !== 'function') return undefined;
-      const paint = { isCurrent: paintCurrent };
+      const paint = { canvas: item.canvas, model, isCurrent: paintCurrent };
       const isCurrent = () => paint.isCurrent() && compositionBindingIsCurrent(item, binding) &&
         currentOfflineSource(binding.restoredSource, card, binding.artIndex) === installed;
       const tile = tileOf(deckDoc, binding.tileId);
@@ -3703,6 +3697,14 @@ function tokenStatsForExport(owner) {
   return { done, end };
 }
 
+function pdfArtCaptureNeeds(tiles) {
+  const convertedTiles = tiles.filter(expectsConvertedSaveBase);
+  const coveredUploads = tiles.some(({ tileId }) =>
+    compositionRows.get(tilesById.get(tileId))?.imageSource?.base?.kind === 'uploaded');
+  const retainedArt = tiles.some(({ editGroupId }) => committedArtGroups.has(editGroupId));
+  return { convertedTiles, retainedArt, captureRequired: convertedTiles.length > 0 || coveredUploads };
+}
+
 /**
  * Everything Export PDF prints and the settings it saves, as they are when it is clicked: the
  * settings, the sidebar's card settings, the print options, the back, and each tile with its
@@ -3722,12 +3724,7 @@ function takeExportSnapshot(clickDeck = null) {
     throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'missing-picture',
       tileId: missing.tileId, editGroupId: missing.editGroupId });
   }
-  const convertedTiles = tiles.filter(expectsConvertedSaveBase);
-  const coveredUploads = tiles.some((tile) => {
-    const entry = compositionRows.get(tilesById.get(tile.tileId));
-    return entry?.imageSource?.base?.kind === 'uploaded';
-  });
-  const retainedArt = tiles.some((tile) => committedArtGroups.has(tile.editGroupId));
+  const { convertedTiles, retainedArt, captureRequired } = pdfArtCaptureNeeds(tiles);
   const requiresCohort = retainedArt && convertedTiles.length > 0;
   if (requiresCohort) {
     const block = convertedPdfFrontBlock(doc, tiles);
@@ -3769,7 +3766,7 @@ function takeExportSnapshot(clickDeck = null) {
           attachmentId: base.converted.attachment.id } : {}) });
     }
   } catch (error) {
-    if (convertedTiles.length || coveredUploads) throw error;
+    if (captureRequired) throw error;
     artCapture = null;
     artFailure = error;
   }
@@ -3795,13 +3792,15 @@ function takeExportSnapshot(clickDeck = null) {
   };
 }
 
-// A bundled-back selection can start C07 publication again after the fronts
-// have finished drawing. Wait only for a normal publication of this click's
-// inputs, before starting either PDF engine.
+// A bundled-back selection keeps its bounded wait after the fronts have settled.
+function canWaitForPdfBackPublication(back) {
+  return Boolean(backSource(back.mode) && (imagePublicationQueued || imagePreparation) &&
+    !imageFailureIsCurrent(imagePublicationFailure) && !imageCleanup.size && !backPicking &&
+    !state.deck.some((item) => item.drawn || item.qualityRefreshing));
+}
+
 function pendingPdfImagePublication(snapshot) {
-  if (!isPdfImagePublicationFailure(snapshot.artFailure) || !backSource(snapshot.back.mode) ||
-      (!imagePublicationQueued && !imagePreparation) || imageFailureIsCurrent(imagePublicationFailure) ||
-      imageCleanup.size || backPicking || state.deck.some((item) => item.drawn || item.qualityRefreshing)) return null;
+  if (!isPdfImagePublicationFailure(snapshot.artFailure) || !canWaitForPdfBackPublication(snapshot.back)) return null;
   const doc = deckDoc;
   const sourceRevision = projectSourceRevision();
   const layout = projectLayoutTick;
@@ -3879,7 +3878,10 @@ function pdfFrontFailureText(error, tiles) {
   const missing = tiles.map(({ tileId }) => tilesById.get(tileId)).find((item) => item && currentPdfMissingPicture(item));
   if (missing) return t(lang, 'pdfJobMissingPicture', { name: missing.model?.name ?? missing.cardJson.name });
   const scoped = ordinaryFailuresByTile(error, tiles);
-  if (!scoped) return t(lang, 'pdfJobContentFailed');
+  if (!scoped) {
+    const artKey = error instanceof ArtSourceError ? artFailureKey(error) : null;
+    return artKey ? t(lang, artKey, error.details) : t(lang, 'pdfJobContentFailed');
+  }
   return [...scoped].map(([tileId, failure]) => {
     const item = tilesById.get(tileId);
     const name = item?.model?.name ?? item?.cardJson.name ?? tileId;
@@ -3890,6 +3892,24 @@ function pdfFrontFailureText(error, tiles) {
         : t(lang, 'artRequiredRenderSourceUnavailable');
     return `${name} · ${detail}`;
   }).join(' ');
+}
+
+function pdfFrontBlock(tiles) {
+  const { convertedTiles, retainedArt, captureRequired } = pdfArtCaptureNeeds(tiles);
+  if (retainedArt && convertedTiles.length) return convertedPdfFrontBlock(deckDoc, tiles);
+  if (backPicking || photoUploadIsPending()) return { error: null };
+  if (imageCleanup.size) return { error: new ProjectError('binding-unavailable', { slot: 'images', reason: 'cleanup' }) };
+
+  const published = imagePublication && imageFrameIsCurrent(imagePublication.frame);
+  if (published && (!retainedArt || !missingCheckedReceipt(tiles, deckDoc, projectSourceRevision()))) return null;
+  if (imageFailureIsCurrent(imagePublicationFailure)) return { error: imagePublicationFailure.error };
+  if (liveFrontFailureIsCurrent(liveFrontFailure)) return { error: liveFrontFailure.error };
+  if (imagePublicationQueued || imagePreparation || liveFrontPreparation ||
+      state.deck.some((item) => item.drawn || item.qualityRefreshing)) {
+    const waitForBack = !published && !retainedArt && !captureRequired && canWaitForPdfBackPublication(state.back);
+    return { error: null, waitForBack };
+  }
+  return { error: new ProjectError('binding-unavailable', { slot: 'images', reason: 'source-publication' }) };
 }
 
 /**
@@ -5224,6 +5244,26 @@ function typedQuantityProblem(text) {
   return n > MAX_DECK_COPIES ? 'qtyTooLarge' : null;
 }
 
+// A C01 quantity change retains the tile and its selected pixels. Reissue only
+// their restored base proof for the new ordered copies; Save still needs a
+// fresh publication and checked front cohort.
+function rebindRestoredQuantityPicture(item, priorCopyIds) {
+  const entry = compositionRows.get(item);
+  const retained = acceptedConvertedBaseOf(entry?.imageSource?.base);
+  const paint = restoredConvertedPaints.get(retained);
+  const restored = currentOfflineSource(item.restoredSource, item.cardJson, item.artIndex);
+  if (!paint || paint.canvas !== item.canvas || paint.model !== item.model ||
+      retained.attachment !== restored?.convertedRow || !sameSourceValue(retained.copyIds, priorCopyIds)) return;
+  const common = Math.min(priorCopyIds.length, item.copyIds.length);
+  if (!common || priorCopyIds.length === item.copyIds.length ||
+      priorCopyIds.slice(0, common).some((id, i) => id !== item.copyIds[i])) return;
+
+  const base = generatedArtworkSource(item, entry.binding, restored.base, item.model, null, paint.isCurrent);
+  if (base?.converted?.attachment === retained.attachment) {
+    entry.imageSource = Object.freeze({ ...entry.imageSource, base });
+  }
+}
+
 /** A focus capability for the exact refused draft, including a later project-dialog focus. */
 function quantityFocus(doc, epoch, draft) {
   const { item, input, raw } = draft;
@@ -5330,6 +5370,7 @@ function commitQuantityDrafts(items) {
     // A later legitimate current-deck action may have taken over during final UI callbacks.
     if (deckDoc === next) quantityViewIncomplete = false;
     if (deckDoc !== next || quantityDraftEpoch !== acceptedEpoch) return { ok: false, focus: null };
+    for (const { item } of affected) rebindRestoredQuantityPicture(item, tileOf(base, item.tileId).copyIds);
     if (affected.length === 1) {
       announceQuantity(affected[0].item);
     } else if (affected.length > 1) {
@@ -5358,11 +5399,13 @@ function commitQuantity(item, { focusOnError = true } = {}) {
 
 /** Sets a tile's committed quantity and says so. */
 function applyQuantity(item, n) {
+  const priorCopyIds = item.copyIds;
   const done = commitChange((doc) => setQuantity(doc, item.tileId, n, deckIds));
   if (!done) {
     item.qtyInput.value = String(item.qty);
     return false;
   }
+  if (deckDoc === done.doc) rebindRestoredQuantityPicture(item, priorCopyIds);
   item.qtyInput.value = String(item.qty);
   announceQuantity(item);
   return true;
@@ -6052,7 +6095,7 @@ async function saveProjectFromExchange() {
 let backPicking = false;
 // Any committed change outside the deck document (settings controls, language, quality, selectors)
 let projectTick = 0;
-// Sheet layout changes still invalidate a project capture without retiring card artwork.
+// Sheet layout and codec changes can invalidate a capture without retiring card artwork.
 let projectLayoutTick = 0;
 const liveRevision = () => `${deckDoc.revision}.${projectTick}.${quantityDraftEpoch}`;
 
@@ -6605,6 +6648,14 @@ function editorArtSource(item) {
   }
 }
 
+// Return null while the same owner awaits publication, or undefined when it is stale.
+function renewEditorArtSource(item, previous) {
+  const issued = issuedArtSources.get(previous);
+  if (!issued || issued.split || issued.item !== item || issued.request !== editorRequest ||
+      previous.doc !== deckDoc || tilesById.get(previous.tileId) !== item || projectRollbackFailure) return;
+  return editorArtSource(item);
+}
+
 // Import and language settlement wake the same coalesced publication check.
 function resumeMarkedLiveQualification() {
   if (importing || refreshingRevision) return;
@@ -6630,6 +6681,7 @@ function scheduleImagePublication() {
       retireStaleCatalogTextUpdate();
       revokeStaleConvertedArtworkActions();
       updateImagePublication();
+      refreshCardEditArtSource();
     } catch (error) {
       console.warn('[Images] Publication unavailable:', error);
     } finally {
@@ -10839,9 +10891,30 @@ function initProject() {
   // Lo-Fi/Hi-Fi switch, the destination) is a new revision of the whole document; typing in the
   // deck box, a search field or the editor is not (the deck and its edits have their own revision)
   const projectControls = new Set(Object.keys(readSettings()));
+  const pdfFields = {
+    'pdf-format': 'format', [PDF_IMAGE_FORMAT_CONTROL]: 'imageFormat', 'pdf-scale': 'scale',
+    'pdf-gap': 'gap', 'pdf-cut-border': 'cutBorder', 'pdf-crop-marks': 'cropMarks',
+    'pdf-bleed': 'bleed', 'pdf-safety-margin': 'safetyMargin', 'pdf-registration-marks': 'registrationMarks',
+  };
   const projectControlChanged = (e) => {
     const el = e.target;
-    if (!projectControls.has(el?.id) && !projectControls.has(el?.name)) return;
+    const key = projectControls.has(el?.id) ? el.id : el?.name;
+    if (!projectControls.has(key)) return;
+    if (Object.hasOwn(pdfFields, key)) {
+      const value = el.type === 'checkbox' ? el.checked : el.type === 'range' ? Number(el.value) : el.value;
+      if (value === state.pdf[pdfFields[key]]) return;
+    }
+    if (key === 'back-mode' && el.value === state.back.mode) return;
+    if (key === 'asset-mode-switch' && el.checked === (state.assetMode === ASSET_MODE_LOSSLESS)) return;
+
+    if (key === PDF_IMAGE_FORMAT_CONTROL) {
+      // Encoding changes the settings fence without retiring C07 originals.
+      projectLayoutTick++;
+      invalidateMarkedLiveFrontCohort();
+      liveFrontPreparation?.controller.abort();
+      syncPdfExportControl();
+      return;
+    }
     const sheetLayoutOnly = el.id === 'pdf-gap' || el.id === 'pdf-scale';
     // An active qualification already captured the full settings. Keep its
     // existing invalidation path if a layout change interrupts that work.
@@ -13020,6 +13093,7 @@ function bindEvents() {
     getShowNormal: () => state.showNormal,
     getAssetMode: () => state.assetMode,
     getArtSource: editorArtSource,
+    renewArtSource: renewEditorArtSource,
     historyNote(item, edits) {
       const split = pendingSplit?.item === item ? pendingSplit : null;
       if (split && !split.transaction.isCurrent()) return '';
@@ -13301,6 +13375,7 @@ function bindEvents() {
 
   // Card back controls
   dom.backModePicker.addEventListener('change', (e) => {
+    if (state.back.mode === e.target.value) return;
     invalidateMarkedLiveFrontCohort();
     state.back.mode = e.target.value;
     dom.backUploadGroup.hidden = state.back.mode !== 'custom';
@@ -13387,6 +13462,7 @@ function bindEvents() {
     state.pdf.cropMarks = e.target.checked;
   });
   dom.pdfBleed.addEventListener('change', (e) => {
+    if (state.pdf.bleed === e.target.checked) return;
     state.pdf.bleed = e.target.checked;
     const nextGap = state.pdf.bleed ? 1 : 0;
     state.pdf.gap = nextGap;
@@ -13456,8 +13532,13 @@ function bindEvents() {
       setStatus(t(state.lang, 'exportPdfEmpty'), 'warn');
       return;
     }
-    // The PDF prints the deck as it is now and saves the settings as they are now, once its
-    // download has started, unless a Save, a cut file or a reset started after it
+    const doc = deckDoc;
+    const frontBlock = pdfFrontBlock(tilesOf(doc));
+    if (frontBlock && !frontBlock.waitForBack) {
+      syncPdfExportControl();
+      return;
+    }
+    // The accepted job keeps its deck and settings. Live changes configure the next click.
     let snapshot;
     try {
       snapshot = takeExportSnapshot();
@@ -13480,6 +13561,10 @@ function bindEvents() {
       return;
     }
     const publicationIsCurrent = pendingPdfImagePublication(snapshot);
+    const projectIsCurrent = () => doc.instance === deckDoc.instance;
+    const assertProjectCurrent = () => {
+      if (!projectIsCurrent()) throw new ProjectError('changed');
+    };
     const order = nextSettingsOrder();
     const viaServer = state.hasPythonBackend;
     // Tiles still waiting for the typing to pause are drawn now, with what the PDF prints
@@ -13540,9 +13625,11 @@ function bindEvents() {
       let policy = 'requested';
 
       while (true) {
+        assertProjectCurrent();
         const fitted = viaServer
           ? { cards: await buildPdfModels(snapshot, bases, stagedShrink), deferredChoices: stagedShrink }
           : await settleBrowserPdfFit(snapshot, bases);
+        assertProjectCurrent();
         if (!fitted) {
           writeStatus(owner, t(state.lang, 'fitExportCancelled'), 'info');
           break;
@@ -13566,6 +13653,7 @@ function bindEvents() {
           tileInputs: cards.map((card) => pdfClickFrontInput(card, snapshot, viaServer)),
           watermark: view.watermark, assetMode: snapshot.assetMode, backMode: back.mode,
           artCapture: snapshot.artCapture, artFailure: snapshot.artFailure, backOriginal: snapshot.backOriginal,
+          isCurrent: projectIsCurrent,
           enableQualityAssessment: ENABLE_CHECKED_QUALITY_RECOVERY && !viaServer,
           pdfPicturesOnly: true, nativeProjectionOnly: viaServer });
         const projection = checkedClick.projection();
@@ -13664,7 +13752,10 @@ function bindEvents() {
         writeStatus(owner, t(state.lang, 'pdfJobPreparing'), 'info');
         const outcome = await pdfJobs.start(job, {
           run(attempt) {
-            const result = runAttempt(attempt);
+            const result = runAttempt(attempt).catch((error) => {
+              if (projectIsCurrent() || typeof error?.retryCleanup === 'function') throw error;
+              throw new TypeError('PDF project changed', { cause: error });
+            });
             // Native Cancel still waits for retirement, without retaining a PDF result.
             if (viaServer) pendingSettlement = result.then(() => undefined, () => undefined);
             return result;
@@ -13674,9 +13765,11 @@ function bindEvents() {
           await pendingSettlement;
           pendingSettlement = null;
         }
+        if (outcome.status !== 'cancelled' && outcome.status !== 'downloaded') assertProjectCurrent();
 
         if (outcome.status === 'fit') {
           const answer = await askTextFit(outcome.rows, stagedShrink.size > 0, true);
+          assertProjectCurrent();
           const choices = answer === 'shrink' ? pdfShrinkChoices(outcome.rows) : null;
           if (choices?.size && !stagedShrink.size) {
             // This stream ended with fit data and no PDF. Stage the choice on
@@ -13714,7 +13807,7 @@ function bindEvents() {
         reportExportFailure(owner, 'pdfJobMissingPicture', { name: missingName });
         return;
       }
-      if (publicationIsCurrent && err instanceof ProjectError && err.code === 'changed') {
+      if (err instanceof ProjectError && err.code === 'changed') {
         reportExportFailure(owner, 'projectChanged');
         return;
       }

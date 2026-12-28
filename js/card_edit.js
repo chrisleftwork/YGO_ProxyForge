@@ -1154,6 +1154,38 @@ function retryPicker(container) {
   drawPreview();
 }
 
+// Wait with the current form intact while a same-owner redraw qualifies new
+// artwork. Save and preview still require the current checked source.
+function ensureCurrentArtOpening() {
+  const bound = artOpening;
+  if (!bound?.ready) return true;
+  if (artEditor.blocked() !== 'stale') {
+    bound.waiting = false;
+    return true;
+  }
+  if (saving) return false;
+  const next = !transaction ? host.renewArtSource?.(editingItem, bound.source) : undefined;
+  const result = next === null ? 'pending' : artEditor.rebindSource(next);
+  if (result === 'stale') {
+    closeDialog('dismiss');
+    return false;
+  }
+  titlePreview = null;
+  bound.waiting = result === 'pending';
+  if (bound.waiting) {
+    syncSaveButton();
+    return false;
+  }
+  bound.source = next;
+  draftRevision++;
+  return true;
+}
+
+export function refreshCardEditArtSource() {
+  if (saving || transaction || !artOpening?.ready || artOpening.source?.kind === 'prospective') return;
+  if (artOpening.waiting || artEditor.blocked() === 'stale') refreshEditState();
+}
+
 /**
  * The card images were switched (Lo-Fi or Hi-Fi): an open dialog shows the pickers' images and
  * draws the preview in the new ones. Its fields, what they hold, the picked options and the focus
@@ -1169,10 +1201,6 @@ export function refreshCardEditAssets() {
     closeDialog('dismiss');
     return;
   }
-  if (artOpening?.ready && artEditor.blocked() === 'stale') {
-    if (!saving) closeDialog('dismiss');
-    return;
-  }
   const mode = host.getAssetMode?.();
   if (composition.assetMode !== mode) {
     composition.assetMode = mode;
@@ -1183,6 +1211,7 @@ export function refreshCardEditAssets() {
       if (state.mode !== mode) watchPickerImages(container, mode);
     }
   }
+  if (!ensureCurrentArtOpening()) return;
   loadVisiblePickerImages();
   drawPreview();
 }
@@ -1206,10 +1235,7 @@ function refreshEditState() {
     syncProspectiveControls();
     return;
   }
-  if (artOpening?.ready && artEditor.blocked() === 'stale') {
-    if (!saving) closeDialog('dismiss');
-    return;
-  }
+  if (!ensureCurrentArtOpening()) return;
   draftRevision++;
   setArtNotice(dom.saveNotice, null);
   if (dom.previewRetry) dom.previewRetry.disabled = true;
@@ -1318,7 +1344,7 @@ async function drawPreview() {
     do {
       previewQueued = false;
       const item = editingItem;
-      if (!item || !composition) break;
+      if (!item || !composition || !ensureCurrentArtOpening()) break;
       if (custom?.prospective && (custom.prospective.pending || !artOpening?.ready)) break;
       const opening = openings;
       const revision = draftRevision;
@@ -1358,7 +1384,7 @@ async function drawPreview() {
         // (the drawing that follows shows it)
         if (!currentDraft()) continue;
         if (bound && artEditor.blocked() === 'stale') {
-          if (!saving) closeDialog('dismiss');
+          if (ensureCurrentArtOpening()) previewQueued = true;
           continue;
         }
         // Switched to other images meanwhile: the preview keeps its picture until those are drawn
@@ -1385,7 +1411,7 @@ async function drawPreview() {
           : null;
       } catch (err) {
         if (bound?.ready && currentDraft() && artEditor.blocked() === 'stale') {
-          if (!saving) closeDialog('dismiss');
+          if (ensureCurrentArtOpening()) previewQueued = true;
           continue;
         }
         if (err instanceof CompositionError &&
@@ -2105,6 +2131,7 @@ function startArtOpening(source, item, base, descriptor = null) {
   const bound = {
     source,
     ready: false,
+    waiting: false,
     geometryKey: null,
     current: () => artOpening === bound && editingItem === item &&
       stillOpen(opening) && transaction === tx && tx?.isCurrent?.() !== false &&
@@ -2132,6 +2159,7 @@ function startArtOpening(source, item, base, descriptor = null) {
       binding: { doc: source.doc, operation: source.operation, tileId: source.tileId,
         editGroupId: source.editGroupId, copyIds: source.copyIds },
       isCurrent: bound.current,
+      keepPlacementWhileWaiting: !tx && !descriptor,
       ...geometry,
       copies: scope?.copies ?? source.copyIds.length,
       shared: Boolean(scope && (scope.copies > 1 || scope.tiles > 1)),
@@ -2531,7 +2559,11 @@ async function commitBoundArt(edits, artDraft) {
   // that exact opening on success without querying that old root again.
   if (result?.ok === true) {
     closeDialog('save');
-  } else if (result?.reason === 'stale' || !bound.current() || artEditor.blocked() === 'stale') {
+  } else if (!bound.current()) {
+    closeDialog('dismiss');
+  } else if (artEditor.blocked() === 'stale') {
+    refreshEditState();
+  } else if (result?.reason === 'stale') {
     closeDialog('dismiss');
   } else {
     refreshEditState();
@@ -2730,13 +2762,7 @@ async function saveEdits() {
     return;
   }
   if (artOpening) {
-    if (!artOpening.ready) return;
-    const blocked = artEditor.blocked();
-    if (blocked === 'stale' || !artOpening.current()) {
-      closeDialog('dismiss');
-      return;
-    }
-    if (blocked) return;
+    if (!artOpening.ready || !ensureCurrentArtOpening() || artEditor.blocked()) return;
   } else if (!custom?.context && host.requiresArtSource?.(item) === true) {
     closeDialog('dismiss');
     return;
@@ -2769,7 +2795,8 @@ async function saveEdits() {
         return;
       }
     } catch (error) {
-      if (!artOpening.current() || artEditor.blocked() === 'stale') closeDialog('dismiss');
+      if (artEditor.blocked() === 'stale') refreshEditState();
+      else if (!artOpening.current()) closeDialog('dismiss');
       else {
         setArtNotice(dom.artCommitNotice, 'artCommitRefused');
         console.warn('[CardEdit] Artwork draft capture refused:', error);
@@ -2799,9 +2826,12 @@ async function resetAllEdits() {
     closeDialog('dismiss');
     return;
   }
-  if (artOpening && (!artOpening.ready || !artOpening.current() || artEditor.blocked() === 'stale')) {
-    closeDialog('dismiss');
-    return;
+  if (artOpening) {
+    if (!artOpening.ready || !artOpening.current()) {
+      closeDialog('dismiss');
+      return;
+    }
+    if (!ensureCurrentArtOpening()) return;
   }
   if (!artOpening && !custom?.context && host.requiresArtSource?.(item) === true) {
     closeDialog('dismiss');
@@ -2847,6 +2877,7 @@ async function resetAllEdits() {
  *   onChange: (cardId: string) => Promise<void>,
  *   onClosed?: () => void,
  *   getArtSource?: (item: object) => object|null,
+ *   renewArtSource?: (item: object, source: object) => object|null|undefined,
  *   requiresArtSource?: (item: object) => boolean,
  *   commitArtEdits?: (submission: object) => Promise<{ok: boolean, reason?: string}>,
  *   prepareEditSave?: (submission: object) => Promise<{ok: boolean, isCurrent?: () => boolean, reason?: string}>,
@@ -2993,6 +3024,9 @@ export function initCardEditDialog(options) {
 
   // Composition, typography and artwork controls report their own draft changes.
   const refreshFormEdit = (event) => {
+    // Leaving Name after its input preview settled does not change that draft.
+    if (event.type === 'change' && event.target === dom.name && manualDraft?.name === dom.name.value &&
+        titlePreview?.current() && selectedTitleReady(dialogBase())) return;
     const path = event.composedPath();
     if (!isCompositionControl(event.target) && !path.includes(dom.nameStyle) &&
         !path.includes(dom.pendulumSize) && !dom.artEditorContainer?.contains(event.target)) refreshEditState();
