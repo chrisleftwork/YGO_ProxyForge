@@ -1295,6 +1295,7 @@ let previewCanvas = null;
 // Only a completed, requested-quality picture may be retained into a later opening, and only
 // when it describes that opening's restored model of the very same runtime card and deck.
 let publishedPreview = null;
+let cardsEditPreview = null;
 
 /**
  * The model the draft prints now: the generated model, the text fields as typed, the composition's
@@ -1330,6 +1331,7 @@ function previewStateKey(model, watermark, assetMode, lang) {
 
 function clearPublishedPreview(lang) {
   publishedPreview = null;
+  cardsEditPreview = null;
   checkedPreview = null;
   const ctx = dom.preview.getContext('2d');
   ctx.fillStyle = '#2b2b2b';
@@ -1420,6 +1422,10 @@ async function drawPreview() {
           exact,
         } : null;
         publishedPreview = exact ? { item, deckInstance: editingDeckInstance, key } : null;
+        cardsEditPreview = exact && bound?.ready && model.art?.mode === 'overframe' && assertCurrent ? {
+          current: () => current() && currentGeneration() && lang === host.getLang(),
+          key, assertCurrent, generations,
+        } : null;
       } catch (err) {
         if (bound?.ready && currentDraft() && artEditor.blocked() === 'stale') {
           if (ensureCurrentArtOpening()) previewQueued = true;
@@ -2372,6 +2378,7 @@ export async function openCardEditDialog(item, options = null) {
   transaction = tx;
   editingItem = item;
   editingDeckInstance = deckInstance;
+  cardsEditPreview = null;
   const opening = ++openings;
   const currentOpening = () => request === openRequests && stillOpen(opening) && editingItem === item;
   draftRevision++;
@@ -2528,6 +2535,7 @@ function closeDialog(reason = 'dismiss') {
   composition = null;
   typographyDraft = null;
   checkedPreview = null;
+  cardsEditPreview = null;
   manualDraft = null;
   pickerQuality.clear();
   previewFailures = [];
@@ -2579,6 +2587,15 @@ async function commitBoundArt(edits, artDraft) {
       artSource: bound.source,
       artDraft,
       customType: changedCheckedCustomType(),
+      copyCardsPreview(copy) {
+        const paint = cardsEditPreview;
+        if (artDraft === null || previewBusy || !paint?.current() || !isCurrent()) return null;
+        const lang = host.getLang();
+        const key = previewStateKey(draftModel(dialogBase(), lang), host.getWatermark(), host.getAssetMode?.(), lang);
+        if (paint.key !== key || dom.preview.getContext('2d')?.isContextLost?.()) return null;
+        paint.assertCurrent();
+        return copy(dom.preview, paint.generations);
+      },
       isCurrent,
     });
   } catch (error) {

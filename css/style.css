@@ -1060,8 +1060,9 @@ select:focus {
   display: block;
 }
 
-/* The last checked pixels stay in Cards while wording is being repainted. */
-.proxy-wording-paint {
+/* Temporary Cards pixels stay above the tile while its front is prepared. */
+.proxy-wording-paint,
+.proxy-art-edit-paint {
   position: absolute;
   inset: 0;
   pointer-events: none;

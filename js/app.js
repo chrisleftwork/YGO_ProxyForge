@@ -673,8 +673,9 @@ function applyDoc(next, added = new Map(), { keepViewIncomplete = false, artwork
  * choice, a custom card's artwork): the deck takes its next revision, so a PDF or an exchange
  * reviewed before it is out of date.
  */
-function touchDeck(next = bumpRevision(deckDoc)) {
+function touchDeck(next = bumpRevision(deckDoc), { editedGroup = null } = {}) {
   const previous = deckDoc;
+  if (editedGroup !== null && previous !== next) preserveOverframeRedrawPaints({ doc: next, editedGroup });
   if (previous !== next) invalidateMarkedLiveFrontCohort();
   deckDoc = next;
   for (const item of state.deck) rebindSelectedArtwork(item, previous, next);
@@ -2776,7 +2777,7 @@ async function drawDeckItem(item, qualityOnly, projection = historyPublished, ar
     // A superseded draw must wait for the winning draw's outcome. A tile
     // removed from the deck has no remaining picture to publish.
     if (isLatest() && tilesById.get(item.tileId) === item) {
-      clearWordingRedrawPaint(item);
+      clearTileRedrawPaint(item);
       retireCompositionRow(item);
       drawn.failure = { error };
       // A non-asset draw failure must not leave a prior picture beside a
@@ -2823,7 +2824,7 @@ function settler() {
 
 /** A tile that has left the deck (removed, cleared or replaced): its draws wait for nothing more */
 function leaveDeck(item) {
-  clearWordingRedrawPaint(item);
+  clearTileRedrawPaint(item);
   retireConvertedArtworkAction(item);
   recoveredCatalogSelections.delete(item);
   const state = selectedArtworkOwners.get(item);
@@ -3262,8 +3263,8 @@ async function rerenderItemsWithId(key) {
   await Promise.all(targets.map((d) => renderDeckItem(d)));
 }
 
-// A wording change can require another checked paint of an Overframe tile.
-// Its previous pixels are display-only while the next front is qualified.
+// Wording changes and edits to other groups can require another checked
+// paint of an Overframe tile. The retained pixels belong only to Cards.
 const wordingRedrawPaints = new Map();
 
 function clearWordingRedrawPaint(item) {
@@ -3273,9 +3274,9 @@ function clearWordingRedrawPaint(item) {
   wordingRedrawPaints.delete(item);
 }
 
-function wordingRedrawBinding(item) {
+function overframeRedrawBinding(item, wordingChange) {
   const { draw, historyEpoch, useMagicWording, showNormal, ...binding } = compositionBinding(item);
-  return binding;
+  return wordingChange ? binding : { ...binding, historyEpoch, useMagicWording, showNormal };
 }
 
 function wordingRedrawView() {
@@ -3287,24 +3288,33 @@ function pruneWordingRedrawPaints() {
   const view = wordingRedrawView();
   for (const [item, held] of wordingRedrawPaints) {
     if (deckDoc !== held.doc || tilesById.get(item.tileId) !== item || item.canvas !== held.canvas ||
-        !item.canvas.isConnected || !sameBindings(held.binding, wordingRedrawBinding(item)) ||
+        !item.canvas.isConnected || !sameBindings(held.binding, overframeRedrawBinding(item, held.wordingChange)) ||
+        !sameSourceValue(held.copyIds, item.copyIds) ||
         view !== held.view || historyProjectionFailed || item.drawFailure || item.historyDrawFailed ||
+        item.quality?.unavailable || item.quality?.missingArtwork ||
         held.generations.some(([id, generation]) => sourceGeneration(id) !== generation)) {
       clearWordingRedrawPaint(item);
     }
   }
 }
 
-function preserveOverframeWordingPaints() {
+function preserveOverframeRedrawPaints({ doc = deckDoc, editedGroup = null } = {}) {
   pruneWordingRedrawPaints();
   if (dom.previewGrid.hidden) return;
+  const wordingChange = editedGroup === null;
   const view = wordingRedrawView();
   for (const item of state.deck) {
+    if (item.editKey === editedGroup) continue;
+    const held = wordingRedrawPaints.get(item);
+    if (held) {
+      if (!wordingChange && !held.wordingChange) held.doc = doc;
+      continue;
+    }
     const { canvas } = item;
     const entry = compositionRows.get(item);
-    if (wordingRedrawPaints.has(item) || entry?.binding.artGroup?.group.mode !== 'overframe' ||
+    if (entry?.binding.artGroup?.group.mode !== 'overframe' ||
         !canvas?.isConnected || canvas.style.visibility === 'hidden' || item.drawn ||
-        item.drawFailure || item.historyDrawFailed || item.quality?.unavailable ||
+        item.drawFailure || item.historyDrawFailed || item.quality?.unavailable || item.quality?.missingArtwork ||
         !compositionBindingIsCurrent(item, entry.binding)) continue;
     const receipt = entry.checkedFrontReceipt;
     const recovery = ordinaryDisplayPaints.get(entry);
@@ -3324,11 +3334,84 @@ function preserveOverframeWordingPaints() {
     display.setAttribute('aria-hidden', 'true');
     const ctx = display.getContext('2d');
     if (!ctx) continue;
-    ctx.drawImage(canvas, 0, 0, display.width, display.height);
-    canvas.after(display);
-    wordingRedrawPaints.set(item, { display, doc: deckDoc, canvas, view,
-      binding: wordingRedrawBinding(item), generations });
+    try {
+      ctx.drawImage(canvas, 0, 0, display.width, display.height);
+      canvas.after(display);
+    } catch {
+      continue;
+    }
+    wordingRedrawPaints.set(item, { display, doc, canvas, view, wordingChange, copyIds: [...item.copyIds],
+      binding: overframeRedrawBinding(item, wordingChange), generations });
   }
+}
+
+// A completed editor draft can cover its accepted tile while the output
+// pipeline prepares the committed front on the tile's own canvas.
+const editorRedrawPaints = new Map();
+
+function clearEditorRedrawPaint(item) {
+  editorRedrawPaints.get(item)?.display.remove();
+  editorRedrawPaints.delete(item);
+}
+
+function clearTileRedrawPaint(item) {
+  clearWordingRedrawPaint(item);
+  clearEditorRedrawPaint(item);
+}
+
+function editorRedrawBinding(item) {
+  const { draw, ...binding } = compositionBinding(item);
+  return binding;
+}
+
+function editorRedrawView() {
+  return JSON.stringify([wordingRedrawView(), state.lang, state.useMagicWording, state.showNormal]);
+}
+
+function pruneEditorRedrawPaints() {
+  if (!editorRedrawPaints.size) return;
+  const view = editorRedrawView();
+  for (const [item, held] of editorRedrawPaints) {
+    if (deckDoc !== held.doc || tilesById.get(item.tileId) !== item || item.canvas !== held.canvas ||
+        !held.canvas.isConnected || !sameBindings(held.binding, editorRedrawBinding(item)) ||
+        view !== held.view || historyProjectionFailed || item.drawFailure || item.historyDrawFailed ||
+        item.quality?.unavailable || item.quality?.missingArtwork ||
+        held.generations.some(([id, generation]) => sourceGeneration(id) !== generation)) {
+      clearEditorRedrawPaint(item);
+    }
+  }
+}
+
+function copyOverframeEditorPaint(copyPreview, group, canvas) {
+  if (group?.mode !== 'overframe' || !copyPreview) return null;
+  try {
+    return copyPreview((source, generations) => {
+      const display = document.createElement('canvas');
+      const scale = Math.min(window.devicePixelRatio || 1, 2);
+      display.width = Math.round(Math.min(source.width, 360, (canvas?.clientWidth || 240) * scale));
+      display.height = Math.round(source.height * display.width / source.width);
+      display.className = 'proxy-canvas proxy-art-edit-paint';
+      display.setAttribute('aria-hidden', 'true');
+      const ctx = display.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(source, 0, 0, display.width, display.height);
+      return { display, generations, view: editorRedrawView() };
+    });
+  } catch {
+    return null;
+  }
+}
+
+function showEditorRedrawPaint(item, paint) {
+  if (!paint || tilesById.get(item.tileId) !== item || !item.canvas?.isConnected ||
+      paint.view !== editorRedrawView() || item.drawFailure || item.historyDrawFailed ||
+      item.quality?.unavailable || item.quality?.missingArtwork ||
+      paint.generations.some(([id, generation]) => sourceGeneration(id) !== generation)) return;
+  const { canvas } = item;
+  clearTileRedrawPaint(item);
+  canvas.style.visibility = 'hidden';
+  canvas.after(paint.display);
+  editorRedrawPaints.set(item, { ...paint, doc: deckDoc, canvas, binding: editorRedrawBinding(item) });
 }
 
 // Redraws asked for in one task are drawn once, after it: a settings reset changes several
@@ -3561,7 +3644,7 @@ function checkedArtFailure(item) {
 function showCheckedFrontFailure() {
   for (const item of state.deck) {
     if (!checkedArtFailure(item)) continue;
-    clearWordingRedrawPaint(item);
+    clearTileRedrawPaint(item);
     const styledProxy = usesEffectSyntax(item.model) &&
       item.painted === `${paintKey(item.model, state.watermark, state.assetMode)}#view-only`;
     if (item.canvas && !styledProxy && !currentSelectedArtworkMissing(item)) item.canvas.style.visibility = 'hidden';
@@ -3641,7 +3724,7 @@ function syncTileQuality(item, sources, unavailable, missingArtwork = null) {
  * plain placeholder, never an earlier picture, and is not ready for the print preview or a PDF.
  */
 function showTileUnavailable(item, results) {
-  clearWordingRedrawPaint(item);
+  clearTileRedrawPaint(item);
   const canvas = item.canvas;
   canvas.width = CARD_WIDTH;
   canvas.height = CARD_HEIGHT;
@@ -6841,6 +6924,7 @@ function scheduleImagePublication() {
       console.warn('[Images] Publication unavailable:', error);
     } finally {
       pruneWordingRedrawPaints();
+      pruneEditorRedrawPaints();
       refreshProjectArtworkPending?.();
       syncPdfExportControl();
     }
@@ -8629,7 +8713,7 @@ async function prepareLiveCheckedFronts(attempt) {
         if (markedLiveFrontCohort !== cohort || invalidMarkedLiveFrontCohorts.has(cohort)) break;
         if (needsCheckedTilePaint(item, receipt.model)) {
           receipt.canvas.style.visibility = '';
-          clearWordingRedrawPaint(item);
+          clearTileRedrawPaint(item);
         }
         syncTileQuality(item, markedQuality.get(entry), false);
       }
@@ -8653,7 +8737,7 @@ async function prepareLiveCheckedFronts(attempt) {
       item.painted = receipt.key;
       if (needsCheckedTilePaint(item, receipt.model)) {
         receipt.canvas.style.visibility = '';
-        clearWordingRedrawPaint(item);
+        clearTileRedrawPaint(item);
         const used = new Set(receipt.results.map(({ assetId }) => assetId));
         ordinaryDisplayPaints.set(entry, { canvas: receipt.canvas, model: receipt.model, key: receipt.key,
           copyIds: receipt.front.copyIds, generations: generations.filter(([id]) => used.has(id)) });
@@ -11654,7 +11738,7 @@ async function finishCreator(creator, edits) {
 
 /** Install the accepted C01 reservation and its genuine mapper result. Both
  * Add paths stage and publish their logical group inputs before this call. */
-async function publishCreator(creator, prepared, base) {
+async function publishCreator(creator, prepared, base, displayPaint = null) {
   const { item } = creator;
   pendingCreator = null;
   creator.proposal = null;
@@ -11673,6 +11757,9 @@ async function publishCreator(creator, prepared, base) {
     }
     quantityViewIncomplete = false;
     await requestHistoryProjection();
+    if (deckDoc === prepared.doc && item.canvas?.style.visibility === 'hidden' && !checkedArtFailure(item)) {
+      showEditorRedrawPaint(item, displayPaint);
+    }
     item.cardEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (error) {
     if (quantityViewIncomplete) scheduleImagePublication();
@@ -11688,7 +11775,7 @@ async function publishCreator(creator, prepared, base) {
 /** The checked creator Add keeps the current P07 opening alive through the
  * final check. Its original bytes and group values become committed inputs
  * only when the exact reserved document and selected card are accepted. */
-async function commitCreatorArt(creator, { item, transaction, edits, artSource, artDraft, isCurrent }) {
+async function commitCreatorArt(creator, { item, transaction, edits, artSource, artDraft, copyCardsPreview, isCurrent }) {
   const descriptor = creator?.artDescriptor;
   const proposal = descriptor?.proposal;
   const stale = () => ({ ok: false, reason: 'stale' });
@@ -11782,6 +11869,7 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
       return stale();
     }
     assertTypography?.();
+    const displayPaint = copyOverframeEditorPaint(copyCardsPreview, nextArt.get(key)?.group, item.canvas);
 
     // One synchronous logical acceptance, followed by the ordinary live
     // history/draw/publication pipeline. No old editor callback can observe
@@ -11790,7 +11878,7 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
     item.cardJson = proposal.card;
     state.textOverrides = nextEdits;
     committedArtGroups = nextArt;
-    await publishCreator(creator, proposal, base);
+    await publishCreator(creator, proposal, base, displayPaint);
     return { ok: true };
   } catch (error) {
     console.warn('[Creator] Checked Add preparation refused:', error);
@@ -12042,10 +12130,12 @@ async function prepareRestoredCustomType(item, cardJson, view) {
 /** Prepare accepted text and artwork together. Nothing in the old document,
  * group maps or split reservation changes until the final currentness check.
  */
-async function commitArtEdits({ item, transaction, edits, artSource, artDraft, customType = null, isCurrent } = {}) {
+async function commitArtEdits({
+  item, transaction, edits, artSource, artDraft, customType = null, copyCardsPreview, isCurrent,
+} = {}) {
   if (artSource?.kind === 'prospective') {
     if (customType !== null) return { ok: false, reason: 'refused' };
-    return commitCreatorArt(pendingCreator, { item, transaction, edits, artSource, artDraft, isCurrent });
+    return commitCreatorArt(pendingCreator, { item, transaction, edits, artSource, artDraft, copyCardsPreview, isCurrent });
   }
   const issued = issuedArtSources.get(artSource);
   const split = issued?.split;
@@ -12211,6 +12301,7 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, c
     return current() ? { ok: false, reason: editSaveRefusalReason(error) } : stale();
   }
   if (!current()) return stale();
+  const displayPaint = copyOverframeEditorPaint(copyCardsPreview, nextArt.get(key)?.group, item.canvas);
   const releaseReplaced = () => {
     if (replacedPhoto) releaseImageOwner(() => releasePhoto(replacedPhoto));
   };
@@ -12258,7 +12349,7 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, c
       inheritSplitHistory(split, source);
       syncBusyControls();
     } else {
-      touchDeck(nextDoc);
+      touchDeck(nextDoc, { editedGroup: key });
     }
     for (const member of state.deck) {
       if (member.editKey === key) syncCardEditButtons(member);
@@ -12268,6 +12359,7 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, c
       return { ok: true };
     }
     quantityViewIncomplete = false;
+    showEditorRedrawPaint(item, displayPaint);
     void rerenderItemsWithId(key).then(() => {
       if (!split) return;
       const focus = () => {
@@ -12537,7 +12629,7 @@ async function handleEditsChanged(key, editedItem) {
       }
     }
   }
-  touchDeck();
+  touchDeck(undefined, { editedGroup: key });
   for (const item of group) syncCardEditButtons(item);
   try {
     await rerenderItemsWithId(key);
@@ -13297,7 +13389,7 @@ function bindEvents() {
       setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
       return;
     }
-    if (e.target.checked !== state.useMagicWording) preserveOverframeWordingPaints();
+    if (e.target.checked !== state.useMagicWording) preserveOverframeRedrawPaints();
     state.useMagicWording = e.target.checked;
     if (state.deck.length > 0) {
       await rerenderAllCards();
@@ -13310,7 +13402,7 @@ function bindEvents() {
       setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
       return;
     }
-    if (e.target.checked !== state.showNormal) preserveOverframeWordingPaints();
+    if (e.target.checked !== state.showNormal) preserveOverframeRedrawPaints();
     state.showNormal = e.target.checked;
     if (state.deck.length > 0) {
       await rerenderAllCards();
