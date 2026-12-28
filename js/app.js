@@ -60,7 +60,8 @@ import { planCheckedProjectResources, prepareCheckedOwnerInputs, isPreparedOwner
   createCheckedFrontOwner } from './project_host_inputs.js';
 import * as projectHostInputs from './project_host_inputs.js';
 import { isBlankToken, createBlankTokenCardJson, mapBlankTokenToRenderModel } from './blank_token.js';
-import { isCustomCard, createCustomCardJson, creatorTypeOf, mapCustomCardToRenderModel, customCreatorTypeLine, CUSTOM_CARD_TYPES } from './custom_card.js';
+import { isCustomCard, createCustomCardJson, creatorTypeOf, mapCustomCardToRenderModel, customCreatorTypeLine,
+  checkedCustomCreatorBase, CUSTOM_CARD_TYPES } from './custom_card.js';
 import { initCatalog, formatSetCode } from './catalog.js';
 import {
   selectHistory, PACK_IDS,
@@ -264,9 +265,8 @@ let projectRollbackFailure = null;
 let catalogTextUpdate = null;
 const isBusy = () => importing || refreshingRevision !== 0 || historyProjection !== null || historyBook.pending ||
   projectRollbackFailure !== null;
-// PDFs being made (Export PDF is disabled meanwhile, so normally one): while there is one, Export
-// PDF and the card area say so
-let pdfExports = 0;
+// The accepted PDF owns interaction through preparation, its attempts and any recovery.
+let activePdfExport = null;
 // The PDF job is waiting for the user's choice (see createPdfJobPanel): no spinner, no overlay
 let pdfPaused = false;
 let checkPdfImagePublication = null;
@@ -1174,12 +1174,12 @@ function syncPdfExportControl() {
   const button = dom.exportPdfBtn;
   if (!button) return;
   const busy = isBusy() || historyProjectionFailed || !historyViewIsCurrent() ||
-    pdfExports > 0 || state.deck.length === 0;
+    activePdfExport !== null || pendingEditorOpenings > 0 || state.deck.length === 0;
   const tiles = busy ? [] : tilesOf(deckDoc);
   const frontBlock = busy ? null : pdfFrontBlock(tiles);
   const message = frontBlock?.error ? pdfFrontFailureText(frontBlock.error, tiles) : '';
   const preparing = frontBlock !== null && !frontBlock.error;
-  const exporting = pdfExports > 0 && !pdfPaused;
+  const exporting = activePdfExport !== null && !pdfPaused;
   const label = t(state.lang, exporting ? 'busyMakingPdf' : preparing ? 'pdfJobPreparing' : 'exportPdfBtn');
   button.disabled = busy || (frontBlock !== null && !frontBlock.waitForBack);
   if (button.textContent !== label) button.textContent = label;
@@ -1198,7 +1198,7 @@ function syncBusyLabels() {
   if (importing) loadWork = 'busyLoadingCards';
   else if (refreshingRevision) loadWork = 'busyChangingLanguage';
   else if (historyProjection !== null) loadWork = 'busyChangingHistory';
-  const exporting = pdfExports > 0 && !pdfPaused;
+  const exporting = activePdfExport !== null && !pdfPaused;
   const work = loadWork ?? (exporting ? 'busyMakingPdf' : null);
   dom.loadDeckBtn.textContent = t(state.lang, loadWork ?? 'loadDeckBtn');
   dom.loadDeckBtn.classList.toggle('is-working', loadWork !== null);
@@ -1207,7 +1207,7 @@ function syncBusyLabels() {
   dom.previewBusy.hidden = work === null;
   dom.previewBusyText.textContent = work ? t(state.lang, work) : '';
   dom.previewContent.setAttribute('aria-busy', String(work !== null));
-  syncCoveredCards(work !== null);
+  syncCoveredCards(loadWork !== null);
 }
 
 // The control among the cards that had the focus when the overlay covered them
@@ -3814,14 +3814,15 @@ const PDF_IMAGE_PUBLICATION_WAIT_MS = 10000;
 
 // Bound the Export caller only. Other consumers can still use the publication
 // when it finishes. A settled waiter must never begin another publication.
-async function waitForPdfImagePublication(isCurrent) {
+async function waitForPdfImagePublication(isCurrent, signal) {
   const deadline = performance.now() + PDF_IMAGE_PUBLICATION_WAIT_MS;
   const withinDeadline = () => performance.now() < deadline;
   let waiting = true;
   let timer;
   let failure;
+  let stop;
   const stopped = new Promise((resolve) => {
-    const stop = () => {
+    stop = () => {
       waiting = false;
       resolve();
     };
@@ -3835,15 +3836,19 @@ async function waitForPdfImagePublication(isCurrent) {
     };
     timer = setTimeout(stop, PDF_IMAGE_PUBLICATION_WAIT_MS);
   });
+  signal.addEventListener('abort', stop, { once: true });
   try {
+    signal.throwIfAborted();
     await awaitImagePublication(() => waiting && withinDeadline() && isCurrent(),
       (work) => Promise.race([work, stopped]));
+    signal.throwIfAborted();
     if (failure) throw failure;
     return waiting && withinDeadline();
   } finally {
     waiting = false;
     checkPdfImagePublication = null;
     clearTimeout(timer);
+    signal.removeEventListener('abort', stop);
   }
 }
 
@@ -3959,9 +3964,12 @@ async function buildPdfModels(snapshot, bases, extra = new Map()) {
   );
 }
 
-async function measureBrowserPdfModels(cards, view) {
+async function measureBrowserPdfModels(cards, view, signal) {
   const measured = [];
   for (let offset = 0; offset < cards.length; offset += 6) {
+    // With warm fonts these batches can otherwise keep Cancel waiting for the entire deck.
+    if (offset && offset % 24 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    signal.throwIfAborted();
     const batch = await Promise.all(cards.slice(offset, offset + 6).map(async (card) => {
       const boxes = await measureAppCardText(card.model, card.input.edits, view, true).catch((error) => {
         throw new TextFitCheckError('Unable to measure the card text', { cause: error });
@@ -4120,24 +4128,22 @@ function pdfFitEditTarget(snapshot, pending, answer) {
   return tile && isTileUnchanged(snapshot, tile) ? tile.item : null;
 }
 
-async function settleBrowserPdfFit(snapshot, bases) {
-  let { cards, pending } = await measureBrowserPdfModels(await buildPdfModels(snapshot, bases), snapshot.view);
+async function settleBrowserPdfFit(snapshot, bases, signal) {
+  const measure = (choices) => waitForPdfPreparation(signal, async () =>
+    measureBrowserPdfModels(await buildPdfModels(snapshot, bases, choices), snapshot.view, signal));
+  let { cards, pending } = await measure();
   if (!pending.length) return { cards, deferredChoices: null };
+  signal.throwIfAborted();
   const answer = await askTextFit(pending, false, false);
-  if (answer !== 'shrink') {
-    const item = pdfFitEditTarget(snapshot, pending, answer);
-    if (item) openOtherEditor(item);
-    return null;
-  }
+  if (answer !== 'shrink') return { editAfterPdf: pdfFitEditTarget(snapshot, pending, answer) };
   const choices = pdfShrinkChoices(pending);
-  if (!choices.size) return null;
+  if (!choices.size) return {};
   const before = cards;
-  ({ cards, pending } = await measureBrowserPdfModels(await buildPdfModels(snapshot, bases, choices), snapshot.view));
+  ({ cards, pending } = await measure(choices));
   requirePdfFitRecheck(before, cards, choices);
   if (pending.length) {
-    const item = pdfFitEditTarget(snapshot, pending, await askTextFit(pending, true, false));
-    if (item) openOtherEditor(item);
-    return null;
+    signal.throwIfAborted();
+    return { editAfterPdf: pdfFitEditTarget(snapshot, pending, await askTextFit(pending, true, false)) };
   }
   return { cards, deferredChoices: choices };
 }
@@ -4768,12 +4774,14 @@ async function duplicateCard(item) {
     }
     const request = beginEditorRequest();
     if (request === null) return;
-    try {
-      const original = await photo;
-      if (request === editorRequest && !dom.cardEditModal.open && sourceReady()) await openCustomCopy(item, original);
-    } catch (err) {
-      console.error(err);
-    }
+    await trackEditorOpening(async () => {
+      try {
+        const original = await photo;
+        if (request === editorRequest && !dom.cardEditModal.open && sourceReady()) await openCustomCopy(item, original);
+      } catch (err) {
+        console.error(err);
+      }
+    });
   };
   if (free.length === 0) return copyWithPhoto();
 
@@ -4786,7 +4794,7 @@ async function duplicateCard(item) {
     [index, choice.source.base.artworkUrl])) : null;
   let decision;
   try {
-    decision = await openDuplicateDialog(item, free, thumbnails);
+    decision = await trackEditorOpening(() => openDuplicateDialog(item, free, thumbnails));
   } finally {
     if (dom.duplicateAddBtn) dom.duplicateAddBtn.textContent = t(state.lang, 'duplicateAddBtn');
   }
@@ -5681,7 +5689,17 @@ async function finishMove() {
   const added = new Map();
   const done = commitChange((doc) => {
     const result = moveTile(doc, item.tileId, section, part, deckIds);
-    if (partial) added.set(result.tileId, arrived);
+    if (partial) {
+      added.set(result.tileId, arrived);
+      const art = committedArtGroups.get(item.editKey);
+      const base = art?.bases.get(item.tileId);
+      if (item.origin === 'custom' && item.cardJson.sourceId == null && !item.cardJson.card_images &&
+          item.artworkId === null && base?.artworkId === null && hasUploadedForeground(art.group)) {
+        // The last copy keeps this group's checked local original. Register
+        // it for the new tile before the new document starts drawing.
+        art.bases.set(result.tileId, base);
+      }
+    }
     return result;
   }, added, null, partial ? { type: 'move', source: item, target: arrived } : null);
   if (!done) return;
@@ -9303,7 +9321,7 @@ function prepareProjectShell(frame, oldRoot, controls) {
   const { settings } = frame.rows.records;
   const cardsView = () => oldRoot.sheets.hidden && !oldRoot.grid.hidden &&
     dom.viewSwitch.querySelector('input:checked')?.value === 'cards';
-  if (!cardsView() || pdfExports) {
+  if (!cardsView() || activePdfExport) {
     throw new ProjectError('binding-unavailable', { slot: 'deck', reason: 'restore-output-owner' });
   }
   const root = document.createDocumentFragment();
@@ -9352,7 +9370,7 @@ function prepareProjectShell(frame, oldRoot, controls) {
   let published = false;
   let candidateNodes = null;
   const assertCurrent = () => {
-    if (!cardsView() || pdfExports ||
+    if (!cardsView() || activePdfExport ||
         writes.some(({ node, key, attribute, source, textKey, before, parent, next, children }) => !node.isConnected ||
           (node.id && document.getElementById(node.id) !== node) || node.parentNode !== parent || node.nextSibling !== next ||
           read(node, key, attribute) !== before || (source && node.getAttribute(source) !== textKey) ||
@@ -9657,7 +9675,8 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
         row.group.settingsRow.watermarkText];
       if (/[\r\n]/.test(typography.edition.custom) ||
           otherFooterChoices.some(({ choice, custom }) => (choice !== 'custom' && custom !== '') || /[\r\n]/.test(custom)) ||
-          (front.base.cardCategory === 'skill' && row.group.settingsRow.passcode.choice !== 'inherit')) {
+          (front.base.cardCategory === 'skill' && row.kind !== 'custom' &&
+            row.group.settingsRow.passcode.choice !== 'inherit')) {
         throw new ProjectError('binding-unavailable', { ...where, reason: 'restore-editor-choices' });
       }
       const artTile = material.art.plan.tiles[i];
@@ -11169,6 +11188,7 @@ function initProject() {
     statusEl: document.getElementById('project-status'),
   });
   projectSaveHook = () => project.save({ invoker: saveButton });
+  return project;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -11181,6 +11201,7 @@ let pendingSplit = null;
 let pendingCreator = null;
 // Reserve an editor request before awaiting its photo or other asynchronous preparation.
 let editorRequest = 0;
+let pendingEditorOpenings = 0;
 
 function creatorSubmissionPending() {
   if (!pendingCreator?.submitting) return false;
@@ -11189,7 +11210,7 @@ function creatorSubmissionPending() {
 }
 
 function beginEditorRequest() {
-  if (creatorSubmissionPending()) return null;
+  if (activePdfExport || creatorSubmissionPending()) return null;
   invalidateMarkedLiveFrontCohort();
   if (pendingSplit) cancelSplit(pendingSplit);
   if (pendingCreator) cancelCreator(pendingCreator);
@@ -11619,10 +11640,21 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
   }
 }
 
+async function trackEditorOpening(open) {
+  pendingEditorOpenings++;
+  try {
+    syncPdfExportControl();
+    return await open();
+  } finally {
+    pendingEditorOpenings--;
+    syncPdfExportControl();
+  }
+}
+
 function openOtherEditor(item, options) {
   if (state.deck.includes(item) && (historyProjection !== null || historyProjectionFailed)) return;
   if (beginEditorRequest() === null) return;
-  return openCardEditDialog(item, options);
+  return trackEditorOpening(() => openCardEditDialog(item, options));
 }
 
 /** Split can retain an installed converted JPEG through the checked placement editor. */
@@ -11817,11 +11849,42 @@ async function prepareEditSave({ item, transaction, cardJson, artIndex, customAr
   return preparedCurrent() ? { ok: true, isCurrent: preparedCurrent } : stale;
 }
 
+/** Stage the new generator for a checked upload-only custom tile. Its saved
+ * printed facts and upload belong to the tile independently of its type. */
+async function prepareRestoredCustomType(item, cardJson, view) {
+  const restored = item.restoredSource;
+  if (!restored?.uploadOnly) return null;
+  const local = checkedLocalBases.get(restored.base);
+  const entry = compositionRows.get(item);
+  const printed = local?.printedSource ?? { sourceId: null, setNumber: null, sourcePrintedOriginal: null };
+  if (restored.offlineCatalog || item.origin !== 'custom' || item.artworkId !== null ||
+      restored.cardJson !== item.cardJson || local?.cardJson !== item.cardJson ||
+      printed.sourceId !== (item.cardJson.sourceId ?? null) ||
+      !validEditCard(item, cardJson, item.artIndex, item.customArtUrl) ||
+      entry?.imageSource?.base?.kind !== 'uploaded' || !compositionBindingIsCurrent(item, entry.binding)) {
+    throw new ProjectError('binding-unavailable', { slot: 'deck', reason: 'restore-local-generator', tileId: item.tileId });
+  }
+  // The mapper supplies only local generator defaults. The checked receipt
+  // supplies the original passcode and the number for this view's set code.
+  const generated = await mapCustomCardToRenderModel({ ...cardJson, sourceId: null },
+    view.lang, view.useMagicWording, view.showNormal, item.artIndex, restored.dataUrl);
+  const base = immutablePdfValue(checkedCustomCreatorBase(generated, {
+    ...printed, tileId: item.tileId, language: view.lang,
+  }));
+  return {
+    base,
+    restored: Object.freeze({ ...restored, cardJson, base, lang: view.lang,
+      magic: view.useMagicWording, showNormal: view.showNormal }),
+    local: Object.freeze({ ...local, cardJson }),
+  };
+}
+
 /** Prepare accepted text and artwork together. Nothing in the old document,
  * group maps or split reservation changes until the final currentness check.
  */
-async function commitArtEdits({ item, transaction, edits, artSource, artDraft, isCurrent } = {}) {
+async function commitArtEdits({ item, transaction, edits, artSource, artDraft, customType = null, isCurrent } = {}) {
   if (artSource?.kind === 'prospective') {
+    if (customType !== null) return { ok: false, reason: 'refused' };
     return commitCreatorArt(pendingCreator, { item, transaction, edits, artSource, artDraft, isCurrent });
   }
   const issued = issuedArtSources.get(artSource);
@@ -11863,18 +11926,43 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
   let nextArt;
   let nextPhotos;
   let replacedPhoto = null;
+  const customCards = new Map();
+  const typeBook = historyBook;
+  const typeStamp = customType === null ? null : typeBook.sourceStamp(key);
+  const priorCustomText = customType === null ? null : registeredHistoryGroups.get(key);
+  let nextCustomText = null;
   try {
     if (!edits || typeof edits !== 'object' || Array.isArray(edits)) return refused();
     const acceptedEdits = immutablePdfValue(edits);
     const members = split ? [source] : state.deck.filter((member) => member.editKey === key);
+    const typeChanged = customType !== null;
+    if (typeChanged && (split || artDraft === null || typeof customType !== 'string' ||
+        !Object.hasOwn(CUSTOM_CARD_TYPES, customType) || !typeStamp || typeBook.pending ||
+        priorCustomText?.origin !== 'custom' || priorCustomText.canonicalId !== null ||
+        state.customTypesByGroup.get(key) !== source.cardJson.customCard || !members.includes(source) ||
+        members.some((member) => member.origin !== 'custom' || !isCustomCard(member.cardJson) ||
+          member.cardJson.customCard !== source.cardJson.customCard))) return refused();
     const previous = state.textOverrides.get(source.editKey);
     const typographyChecks = [];
     for (const member of members) {
-      if (needsEditedTypography(acceptedEdits, previous)) {
-        typographyChecks.push(await prepareEditedTypography(key, member.baseModel, acceptedEdits, view, assetMode, previous));
+      let base = member.baseModel;
+      if (typeChanged) {
+        const cardJson = { ...member.cardJson, customCard: customType };
+        const replacement = await prepareRestoredCustomType(member, cardJson, view);
+        base = replacement?.base ?? await generateCurrentModel({ ...tileInput(member), cardJson }, view);
+        customCards.set(member, { cardJson, replacement });
+        if (!current()) return stale();
+        const text = generatedTextSource({ ...historySourceBinding(member), card: cardJson }, base);
+        if (text?.origin !== 'custom' || text.current.status !== 'local' ||
+            (nextCustomText && (!sameSourceValue(text.current, nextCustomText.current) ||
+              !sameSourceValue(text.literalBase, nextCustomText.literalBase)))) return refused();
+        nextCustomText = { ...priorCustomText, current: text.current, literalBase: text.literalBase };
+      }
+      if (typeChanged || needsEditedTypography(acceptedEdits, previous)) {
+        typographyChecks.push(await prepareEditedTypography(key, base, acceptedEdits, view, assetMode, previous, typeChanged));
         if (!current()) return stale();
       } else {
-        captureCompositionRow(key, member.baseModel, acceptedEdits);
+        captureCompositionRow(key, base, acceptedEdits);
       }
     }
     nextEdits = state.textOverrides.withEdit(key, acceptedEdits);
@@ -11960,7 +12048,7 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
     for (const check of typographyChecks) check();
   } catch (error) {
     console.warn('[Images] Artwork edit preparation refused:', error);
-    return current() ? refused() : stale();
+    return current() ? { ok: false, reason: editSaveRefusalReason(error) } : stale();
   }
   if (!current()) return stale();
   const releaseReplaced = () => {
@@ -11969,10 +12057,31 @@ async function commitArtEdits({ item, transaction, edits, artSource, artDraft, i
 
   // This is the synchronous accepted transition. The staged maps own the
   // new logical inputs before any redraw, DOM update or old-reader cleanup.
+  const previousIncomplete = quantityViewIncomplete;
   quantityViewIncomplete = true;
+  if (nextCustomText) {
+    // Open freezes the restored text base. An accepted custom type change
+    // explicitly replaces that local generator without changing the group.
+    if (historyBook !== typeBook || typeBook.pending || registeredHistoryGroups.get(key) !== priorCustomText ||
+        !typeBook.replaceSource(key, nextCustomText, typeStamp)) {
+      quantityViewIncomplete = previousIncomplete;
+      return stale();
+    }
+    registeredHistoryGroups.set(key, nextCustomText);
+  }
   state.textOverrides = nextEdits;
   committedArtGroups = nextArt;
   state.photosByGroup = nextPhotos;
+  if (customCards.size) {
+    state.customTypesByGroup.set(key, customType);
+    for (const [member, { cardJson, replacement }] of customCards) {
+      if (replacement) {
+        checkedLocalBases.set(replacement.base, replacement.local);
+        member.restoredSource = replacement.restored;
+      }
+      member.cardJson = cardJson;
+    }
+  }
   issuedArtSources.delete(artSource);
   const photo = nextPhotos.get(key) ?? null;
   if (split) {
@@ -12917,6 +13026,80 @@ function readFileText(file) {
   });
 }
 
+// The job panel stays where it is in the sidebar. Inert its sibling surfaces up to
+// the page root, and leave the PDF's separate fit dialog available.
+function lockPdfInteractions() {
+  const { section } = dom.pdfJob;
+  const fit = dom.textFitModal;
+  const inerted = [];
+  // Inert handles pointer targeting and tab order. Capture also stops the page's
+  // drop defaults and actions dispatched directly to controls in those surfaces.
+  const events = ['click', 'auxclick', 'beforeinput', 'input', 'change', 'submit',
+    'dragstart', 'dragover', 'drop', 'paste', 'keydown', 'keyup'];
+  function blockOrdinaryAction(event) {
+    const surface = fit.open ? fit : section;
+    const inside = event.target instanceof Node && surface.contains(event.target);
+    if (event.type === 'keydown') {
+      pdfJobs.wake();
+      // Leave Tab, activation of the job's buttons, and Escape in its dialog to the browser.
+      if (!inside && event.key !== 'Tab') event.preventDefault();
+    } else {
+      const transfer = ['dragstart', 'dragover', 'drop', 'paste'].includes(event.type);
+      if (inside && !transfer) return;
+      event.preventDefault();
+    }
+    event.stopImmediatePropagation();
+  }
+  const unlock = () => {
+    for (const type of events) window.removeEventListener(type, blockOrdinaryAction, true);
+    for (const sibling of inerted) sibling.inert = false;
+  };
+  try {
+    for (let node = section; node !== document.body; node = node.parentElement) {
+      for (const sibling of node.parentElement.children) {
+        if (sibling === node || sibling === fit || sibling.inert) continue;
+        inerted.push(sibling);
+        sibling.inert = true;
+      }
+    }
+    for (const type of events) window.addEventListener(type, blockOrdinaryAction, true);
+  } catch (error) {
+    unlock();
+    throw error;
+  }
+  return unlock;
+}
+
+function restorePdfFocus(focusBefore) {
+  // Restore only focus taken by this export. Export can be unavailable after a readiness refusal.
+  const current = document.activeElement;
+  if (current && current !== document.body && !dom.pdfJob.section.contains(current) &&
+      !dom.textFitModal.contains(current)) return;
+  const target = [focusBefore, dom.exportPdfBtn, dom.deckTextarea].find((control) =>
+    control?.isConnected && control !== document.body && !control.disabled &&
+    !control.closest('[inert], [hidden]'));
+  target?.focus();
+}
+
+async function waitForPdfPreparation(signal, work) {
+  signal.throwIfAborted();
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    const result = await Promise.race([Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return work();
+    }), cancelled]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 function bindEvents() {
   dom.langSelect.addEventListener('change', (e) => handleLanguageChange(e.target.value));
   dom.loadDeckBtn.addEventListener('click', handleLoadDeck);
@@ -13104,6 +13287,9 @@ function bindEvents() {
       if (!item.cardJson.card_images) return true;
       return tilesById.get(item.tileId) === item && item.artIndex === artIndex &&
         groupCanRestorePhotoBase(item.editKey);
+    },
+    async restoredCustomTypeBase(item, cardJson) {
+      return (await prepareRestoredCustomType(item, cardJson, cardView()))?.base;
     },
     restoredCustomArtwork(item) {
       const restored = item.restoredSource;
@@ -13487,6 +13673,7 @@ function bindEvents() {
     t,
     lang: () => state.lang,
     act: (action, revision, jobId) => pdfJobs.act(action, revision, jobId),
+    cancelPreparation: () => activePdfExport?.abort(new ProjectError('cancelled')),
   });
   pdfJobs = createPdfJobController({
     download(blob, filename, retainBlob) {
@@ -13501,7 +13688,7 @@ function bindEvents() {
         url = URL.createObjectURL(blob);
         a.href = url;
         a.download = filename;
-        document.body.appendChild(a);
+        dom.pdfJob.section.appendChild(a);
         a.click();
         setTimeout(dispose, retainBlob ? 60000 : 5000);
       } catch (error) {
@@ -13514,8 +13701,13 @@ function bindEvents() {
     saveSettings,
     onUpdate(view) {
       pdfPaused = !!view && !view.outcome && view.paused && !view.running;
-      pdfPanel.render(view);
-      syncBusyLabels();
+      try {
+        pdfPanel.render(view);
+        syncBusyLabels();
+      } catch (error) {
+        // A display failure must not stop the controller settling the job.
+        console.error('[PDF] Unable to update the export panel:', error);
+      }
     },
     log: (event) => console.info('[PDF job]', event),
   });
@@ -13523,9 +13715,15 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => pdfJobs.wake());
   document.addEventListener('pointerdown', () => pdfJobs.wake(), true);
   document.addEventListener('keydown', () => pdfJobs.wake(), true);
-  initProject();
+  const project = initProject();
   dom.exportPdfBtn.addEventListener('click', async () => {
-    if (pdfExports || historyBook.pending || historyProjection !== null || historyProjectionFailed || !historyViewIsCurrent()) return;
+    if (activePdfExport) return;
+    if (project.busy()) {
+      setStatus(t(state.lang, 'projectBusyOther'), 'warn');
+      return;
+    }
+    if (isBusy() || historyProjectionFailed || !historyViewIsCurrent() ||
+        pendingEditorOpenings || pendingCreator || pendingSplit || document.querySelector('dialog[open]')) return;
     // A quantity still being typed is committed first, or no PDF is made
     if (!commitPendingQuantities()) return;
     if (state.deck.length === 0) {
@@ -13538,7 +13736,7 @@ function bindEvents() {
       syncPdfExportControl();
       return;
     }
-    // The accepted job keeps its deck and settings. Live changes configure the next click.
+    // The accepted job keeps its deck and settings through every attempt.
     let snapshot;
     try {
       snapshot = takeExportSnapshot();
@@ -13582,34 +13780,44 @@ function bindEvents() {
       customBackImage: back.customImage,
       customBack: back.mode === 'custom' ? back.customFile : null,
       watermark: view.watermark,
-      // The images at the click, whatever is switched while the PDF is made
       assetMode: snapshot.assetMode,
     });
-    pdfExports++;
-    // Its progress and how it ends go on the status line unless newer work has taken it since
     const owner = takeStatus();
+    const preparation = new AbortController();
+    const { signal } = preparation;
+    const prepare = (work) => waitForPdfPreparation(signal, work);
+    let unlock;
     let tokenStats = null;
     let checkedClick = null;
     let editAfterPdf = null;
-    const hadFocus = document.activeElement === dom.exportPdfBtn;
-    syncBusyControls();
-    // Export PDF is disabled while its job runs: the focus goes to the job's heading beside it
-    if (hadFocus) dom.pdfJob.heading.focus();
+    let preparationResult = '';
+    const focusBefore = document.activeElement;
+    const fail = (key, args) => {
+      preparationResult = t(state.lang, key, args);
+      reportExportFailure(owner, key, args);
+    };
+    activePdfExport = preparation;
     try {
+      unlock = lockPdfInteractions();
+      pdfPanel.render(null, { preparing: true });
+      syncBusyControls();
+      dom.pdfJob.heading.focus();
       if (publicationIsCurrent) {
         writeStatus(owner, t(state.lang, 'pdfJobPreparing'), 'info');
-        const ready = await waitForPdfImagePublication(publicationIsCurrent);
+        const ready = await waitForPdfImagePublication(publicationIsCurrent, signal);
         if (!publicationIsCurrent()) throw new ProjectError('changed');
         if (!ready) {
-          reportExportFailure(owner, 'pdfJobImagesPending');
+          fail('pdfJobImagesPending');
           return;
         }
         snapshot = takeExportSnapshot(snapshot.deck);
       }
       // Resolve the bounded Token wait before deriving the frozen models.
       tokenStats = tokenStatsForExport(owner);
-      await tokenStats.done;
-      const bases = await pdfModelBases(snapshot);
+      if (!tokenStatsDone) dom.pdfJob.status.textContent = t(state.lang, 'exportWaitingTokenStats');
+      await prepare(() => tokenStats.done);
+      dom.pdfJob.status.textContent = t(state.lang, 'pdfJobPreparing');
+      const bases = await prepare(() => pdfModelBases(snapshot));
       let originals = null;
       const { format, scale, gap, safetyMargin, registrationMarks, cropMarks, bleed, cutBorder,
         backMode, assetMode, imageFormat, watermark } = options;
@@ -13627,11 +13835,13 @@ function bindEvents() {
       while (true) {
         assertProjectCurrent();
         const fitted = viaServer
-          ? { cards: await buildPdfModels(snapshot, bases, stagedShrink), deferredChoices: stagedShrink }
-          : await settleBrowserPdfFit(snapshot, bases);
+          ? { cards: await prepare(() => buildPdfModels(snapshot, bases, stagedShrink)), deferredChoices: stagedShrink }
+          : await settleBrowserPdfFit(snapshot, bases, signal);
         assertProjectCurrent();
-        if (!fitted) {
-          writeStatus(owner, t(state.lang, 'fitExportCancelled'), 'info');
+        if (!fitted.cards) {
+          editAfterPdf = fitted.editAfterPdf;
+          preparationResult = t(state.lang, 'fitExportCancelled');
+          writeStatus(owner, preparationResult, 'info');
           break;
         }
         const { cards, deferredChoices } = fitted;
@@ -13676,7 +13886,11 @@ function bindEvents() {
           items: sealedItems,
           options,
           requirements,
-          onProgress: (page, total) => writeStatus(owner, t(state.lang, 'exportingPdf', { page, total }), 'info'),
+          onProgress(page, total) {
+            const progress = t(state.lang, 'exportingPdf', { page, total });
+            dom.pdfJob.status.textContent = progress;
+            writeStatus(owner, progress, 'info');
+          },
         });
 
         let pendingSettlement;
@@ -13750,6 +13964,7 @@ function bindEvents() {
 
         pdfPanel.setJob({ requirements, runs, singleNative: viaServer });
         writeStatus(owner, t(state.lang, 'pdfJobPreparing'), 'info');
+        signal.throwIfAborted();
         const outcome = await pdfJobs.start(job, {
           run(attempt) {
             const result = runAttempt(attempt).catch((error) => {
@@ -13779,6 +13994,7 @@ function bindEvents() {
             stagedShrink = choices;
             firstAttempt = outcome.attempt + 1;
             policy = outcome.policy === 'mixed' ? 'requested' : outcome.policy;
+            pdfPanel.render(null, { preparing: true });
             continue;
           }
           editAfterPdf = pdfFitEditTarget(snapshot, outcome.rows, answer);
@@ -13800,19 +14016,24 @@ function bindEvents() {
         break;
       }
     } catch (err) {
+      if (signal.aborted && err === signal.reason) {
+        preparationResult = t(state.lang, 'pdfJobCancelled');
+        writeStatus(owner, preparationResult, 'info');
+        return;
+      }
       console.error(err);
       // Nothing is changed or saved: Export PDF, enabled again, checks again
       const missingName = pdfMissingPictureName(err, snapshot);
       if (missingName !== null) {
-        reportExportFailure(owner, 'pdfJobMissingPicture', { name: missingName });
+        fail('pdfJobMissingPicture', { name: missingName });
         return;
       }
       if (err instanceof ProjectError && err.code === 'changed') {
-        reportExportFailure(owner, 'projectChanged');
+        fail('projectChanged');
         return;
       }
       if (isPdfImagePublicationFailure(err)) {
-        reportExportFailure(owner, imagePublicationQueued || imagePreparation ? 'pdfJobImagesPending' : 'pdfJobContentFailed');
+        fail(imagePublicationQueued || imagePreparation ? 'pdfJobImagesPending' : 'pdfJobContentFailed');
         return;
       }
       const [key, args] =
@@ -13825,29 +14046,31 @@ function bindEvents() {
           ? ['pdfJobContentFailed']
           : ['errorGeneric', { msg: err.message }];
       // No PDF was made: said even if newer work has the status line now (CL-Q09)
-      reportExportFailure(owner, key, args);
+      fail(key, args);
     } finally {
-      // A wait for the Token stats ends with its PDF, cancelled or not
-      if (checkedClick) {
-        const retiredClick = checkedClick;
-        checkedClick = null;
-        releaseImageOwner(() => retiredClick.release());
-      }
-      tokenStats?.end();
-      pdfExports--;
+      activePdfExport = null;
       pdfPaused = false;
-      // Still unavailable if an import or a language refresh started meanwhile
-      syncBusyControls();
-      if (imageCleanup.size) scheduleImagePublication();
-      if (ENABLE_CHECKED_QUALITY_RECOVERY && !viaServer) {
-        // A checked PDF Retry may have advanced an installed-source generation.
-        // Requalify the current view independently of the finished click.
-        scheduleImagePublication();
-        refreshPrintPreview();
+      unlock?.();
+      try {
+        // The Token wait and checked originals belong to this PDF.
+        tokenStats?.end();
+        if (checkedClick) releaseImageOwner(() => checkedClick.release());
+        syncBusyControls();
+        if (imageCleanup.size) scheduleImagePublication();
+        if (ENABLE_CHECKED_QUALITY_RECOVERY && !viaServer) {
+          // A checked PDF Retry may have advanced an installed-source generation.
+          // Requalify the current view independently of the finished click.
+          scheduleImagePublication();
+          refreshPrintPreview();
+        }
+      } finally {
+        try {
+          pdfPanel.finishPreparation(preparationResult);
+        } finally {
+          restorePdfFocus(focusBefore);
+          if (editAfterPdf) openOtherEditor(editAfterPdf);
+        }
       }
-      // The job's panel has closed: focus left in it goes back to Export PDF when it can take it
-      if (editAfterPdf) openOtherEditor(editAfterPdf);
-      else if (dom.pdfJob.section.contains(document.activeElement) && !dom.exportPdfBtn.disabled) dom.exportPdfBtn.focus();
     }
   });
   dom.exportCutFileBtn.addEventListener('click', () => {

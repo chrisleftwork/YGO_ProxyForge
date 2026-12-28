@@ -131,7 +131,7 @@ let nameStyleControls = null;
 let pendulumSizeControl = null;
 let effectSyntaxControls = [];
 const EFFECT_BOXES = ['desc', 'pendDesc'];
-let titlePreview = null;
+let checkedPreview = null;
 // Counts the changes to the draft, so a preview, error or fit of an older draft never shows
 let draftRevision = 0;
 // A Save under way: a second Save (a double press) adds nothing
@@ -529,6 +529,12 @@ function draftEdits(base) {
 function editRecord(base) {
   // The rendered fields omit dormant ones; the committed C06 record must not.
   const record = { ...draftEdits(base), ...manualDraft };
+  // Skill hides the passcode control and skips its paint. Save the last
+  // active choice so another type can show and edit it again after Open.
+  if (base.cardCategory === 'skill' && custom?.values.passcodeChoice) {
+    record.passcodeChoice = custom.values.passcodeChoice;
+    if (record.passcodeChoice === 'custom') record.passcodeCustom = custom.values.passcodeCustom ?? '';
+  }
   const overrides = composition.draft.commit();
   if (Object.keys(overrides).length > 0) record.composition = overrides;
   return record;
@@ -983,14 +989,19 @@ function mountEffectSyntax(key, lang, isCurrent) {
   };
 }
 
-function selectedTitleReady(base = null) {
-  if (!Object.keys(NAME_STYLE_CHOICES).some((key) => Object.hasOwn(typographyDraft, key))) return true;
-  if (!titlePreview?.current()) return false;
+function changedCheckedCustomType() {
+  return custom?.checkedType && custom.type !== editingItem.cardJson.customCard ? custom.type : null;
+}
+
+function checkedPreviewReady(base = null) {
+  const typeChanged = changedCheckedCustomType() !== null;
+  if (!typeChanged && !Object.keys(NAME_STYLE_CHOICES).some((key) => Object.hasOwn(typographyDraft, key))) return true;
+  if (!checkedPreview?.current() || (typeChanged && !checkedPreview.exact)) return false;
   try {
-    titlePreview.assertCurrent?.();
+    checkedPreview.assertCurrent?.();
     if (!base) return true;
     const lang = host.getLang();
-    return titlePreview.key === previewStateKey(
+    return checkedPreview.key === previewStateKey(
       draftModel(base, lang), host.getWatermark(), host.getAssetMode?.(), lang);
   } catch {
     return false;
@@ -1002,7 +1013,7 @@ function syncSaveButton() {
   dom.pendulumSize.inert = dom.nameStyle.inert;
   dom.saveBtn.disabled = dom.nameStyle.inert || Boolean(custom?.upload) ||
     Boolean(custom?.prospective && !artOpening?.ready) ||
-    Boolean(artOpening && (!artOpening.ready || artEditor.blocked())) || !selectedTitleReady();
+    Boolean(artOpening && (!artOpening.ready || artEditor.blocked())) || !checkedPreviewReady();
 }
 
 // The composition source family of each image-bearing picker.
@@ -1170,7 +1181,7 @@ function ensureCurrentArtOpening() {
     closeDialog('dismiss');
     return false;
   }
-  titlePreview = null;
+  checkedPreview = null;
   bound.waiting = result === 'pending';
   if (bound.waiting) {
     syncSaveButton();
@@ -1319,7 +1330,7 @@ function previewStateKey(model, watermark, assetMode, lang) {
 
 function clearPublishedPreview(lang) {
   publishedPreview = null;
-  titlePreview = null;
+  checkedPreview = null;
   const ctx = dom.preview.getContext('2d');
   ctx.fillStyle = '#2b2b2b';
   ctx.fillRect(0, 0, dom.preview.width, dom.preview.height);
@@ -1401,14 +1412,14 @@ async function drawPreview() {
         const pctx = dom.preview.getContext('2d');
         pctx.clearRect(0, 0, dom.preview.width, dom.preview.height);
         pctx.drawImage(previewCanvas, 0, 0);
-        titlePreview = sources.titlePlan ? {
+        const exact = results.every((result) => !result.failures?.length);
+        checkedPreview = sources.titlePlan || changedCheckedCustomType() !== null ? {
           current: () => current() && currentGeneration() && lang === host.getLang(),
           assertCurrent,
           key,
+          exact,
         } : null;
-        publishedPreview = results.every((result) => !result.failures?.length)
-          ? { item, deckInstance: editingDeckInstance, key }
-          : null;
+        publishedPreview = exact ? { item, deckInstance: editingDeckInstance, key } : null;
       } catch (err) {
         if (bound?.ready && currentDraft() && artEditor.blocked() === 'stale') {
           if (ensureCurrentArtOpening()) previewQueued = true;
@@ -1664,11 +1675,13 @@ function syncLegendaryStats() {
 }
 
 // Every card type's default model for a custom card, showing its artwork at artIndex
-async function mapCustomBases(cardJson, artIndex, restoredArtwork = null) {
+async function mapCustomBases(cardJson, artIndex, restoredArtwork = null, checkedItem = null) {
   const bases = {};
   for (const key of Object.keys(CUSTOM_CARD_TYPES)) {
-    bases[key] = await mapCustomCardToRenderModel(
-      { ...cardJson, customCard: key },
+    const typedCard = { ...cardJson, customCard: key };
+    const restoredBase = checkedItem ? await host.restoredCustomTypeBase?.(checkedItem, typedCard) : undefined;
+    bases[key] = restoredBase ?? await mapCustomCardToRenderModel(
+      typedCard,
       host.getLang(),
       host.getMagicWording(),
       host.getShowNormal(),
@@ -1891,7 +1904,12 @@ function syncProspectiveControls() {
 function switchCustomType(type) {
   if (!custom || !Object.hasOwn(custom.bases, type)) return;
   if (custom.prospective) return switchProspectiveType(type);
-  if (artOpening) return;
+  if (saving || (artOpening && (!custom.checkedType || !artOpening.ready ||
+      !ensureCurrentArtOpening() || artOpening.waiting))) {
+    if (custom) selectCustomType(custom.type);
+    return;
+  }
+  if (type === custom.type) return;
   applyCustomType(type);
   refreshEditState();
 }
@@ -2221,11 +2239,20 @@ export async function openCardEditDialog(item, options = null) {
   let compositionBaseModel = base;
   if (isCustomCard(item.cardJson)) {
     const type = item.cardJson.customCard;
-    // A committed source-bound opening is tied to the actual accepted type
-    // and selected base. The prospective creator supplies a fresh source on
-    // each accepted type transition below.
-    const bases = checkedArt ? { [type]: item.baseModel }
-      : await mapCustomBases(item.cardJson, item.artIndex, host.restoredCustomArtwork?.(item));
+    // The current artwork capability belongs to the tile and its edit group.
+    // Ordinary type choices reuse that artwork draft with the new geometry.
+    let checkedType = Boolean(artSource && !create && !tx && item.origin === 'custom');
+    let bases = {};
+    try {
+      if (!checkedArt || checkedType) {
+        bases = await mapCustomBases(item.cardJson, item.artIndex, host.restoredCustomArtwork?.(item), checkedType ? item : null);
+      }
+    } catch (error) {
+      if (!checkedType) throw error;
+      checkedType = false;
+      console.warn('[CardEdit] Checked type preparation unavailable:', error);
+    }
+    if (checkedArt) bases[type] = item.baseModel;
     if (request !== openRequests || deckInstance !== host.getDeckInstance?.() ||
         options?.transaction?.isCurrent?.() === false) {
       if (create?.art && create.art !== item.customArtUrl) releaseObjectUrl(create.art);
@@ -2284,6 +2311,7 @@ export async function openCardEditDialog(item, options = null) {
       untouched: { ...current },
       art: checkedArt ? null : create?.art ?? item.customArtUrl,
       artIndex: item.artIndex,
+      checkedType,
       prospective,
     };
   }
@@ -2325,6 +2353,12 @@ export async function openCardEditDialog(item, options = null) {
     else if (create?.context !== 'copy') current[key] = modelValue(base, key);
   }
   if (customState) {
+    // The draft starts with the saved choice even when the current type
+    // (Skill) has no visible passcode inputs to read back.
+    if (base.cardCategory === 'skill') {
+      current.passcodeChoice = seed?.passcodeChoice ?? '';
+      current.passcodeCustom = seed?.passcodeCustom ?? '';
+    }
     customState.values = { ...current };
     customState.untouched = { ...current };
     customState.untouchedManual = { ...nextManual };
@@ -2333,7 +2367,7 @@ export async function openCardEditDialog(item, options = null) {
   }
   manualDraft = nextManual;
   typographyDraft = nextTypography;
-  titlePreview = null;
+  checkedPreview = null;
   custom = customState;
   transaction = tx;
   editingItem = item;
@@ -2390,8 +2424,8 @@ export async function openCardEditDialog(item, options = null) {
   for (const btn of [dom.artUploadBtn, dom.artResetBtn]) btn.setAttribute('aria-label', btn.title);
   dom.artResetBtn.hidden = !custom?.art;
   if (custom) syncArtSwitch();
-  dom.cardType.disabled = checkedArt && !custom?.prospective;
-  dom.legendaryStats.disabled = checkedArt && !custom?.prospective;
+  dom.cardType.disabled = checkedArt && !custom?.prospective && !custom?.checkedType;
+  dom.legendaryStats.disabled = dom.cardType.disabled;
   dom.artUploadBtn.hidden = checkedArt;
   if (checkedArt) {
     dom.artResetBtn.hidden = true;
@@ -2493,7 +2527,7 @@ function closeDialog(reason = 'dismiss') {
   composition?.ui.destroy();
   composition = null;
   typographyDraft = null;
-  titlePreview = null;
+  checkedPreview = null;
   manualDraft = null;
   pickerQuality.clear();
   previewFailures = [];
@@ -2521,7 +2555,7 @@ async function commitBoundArt(edits, artDraft) {
     openings === opening && transaction === tx;
   const isCurrent = () => bound.current() && revision === draftRevision &&
     artEditor.blocked() !== 'stale' &&
-    (artDraft === null || (artDraft.isCurrent() === true && selectedTitleReady()));
+    (artDraft === null || (artDraft.isCurrent() === true && checkedPreviewReady()));
   if (!bound.ready) return;
   if (!isCurrent()) {
     if (sameOpening()) closeDialog('dismiss');
@@ -2544,6 +2578,7 @@ async function commitBoundArt(edits, artDraft) {
       edits: structuredClone(edits),
       artSource: bound.source,
       artDraft,
+      customType: changedCheckedCustomType(),
       isCurrent,
     });
   } catch (error) {
@@ -2569,7 +2604,7 @@ async function commitBoundArt(edits, artDraft) {
     refreshEditState();
     if (sameOpening()) {
       nameStyleControls?.render();
-      if (sameOpening()) setArtNotice(dom.artCommitNotice, 'artCommitRefused');
+      if (sameOpening()) setArtNotice(dom.artCommitNotice, editRefusalKey(result?.reason));
     }
   }
 }
@@ -2600,7 +2635,7 @@ async function commitCustomCopy(edits, base) {
     revision === draftRevision && editStore() === store && editKeyOf(item) === group &&
     item.cardJson === initialCard && item.customArtUrl === initialPhoto &&
     opened.type === type && opened.artIndex === artIndex && opened.art === customArtUrl &&
-    dialogBase() === base && selectedTitleReady();
+    dialogBase() === base && checkedPreviewReady();
 
   saving = true;
   dom.editFields.inert = true;
@@ -2679,7 +2714,7 @@ async function commitUnboundEdit(edits, base, { resetAll = false } = {}) {
       item.artIndex === originalArtIndex && item.customArtUrl === originalPhoto &&
       (!appliesCustomDraft || (openedCustom.type === cardJson.customCard &&
         openedCustom.artIndex === artIndex && openedCustom.art === customArtUrl)) &&
-      dialogBase() === base && (resetAll || selectedTitleReady());
+      dialogBase() === base && (resetAll || checkedPreviewReady());
     dom.editFields.inert = true;
     dom.customBox.inert = true;
     dom.resetAllBtn.disabled = true;
@@ -2774,8 +2809,8 @@ async function saveEdits() {
     return;
   }
   const base = dialogBase();
-  if (!selectedTitleReady(base)) {
-    titlePreview = null;
+  if (!checkedPreviewReady(base)) {
+    checkedPreview = null;
     syncSaveButton();
     drawPreview();
     return;
@@ -3026,7 +3061,7 @@ export function initCardEditDialog(options) {
   const refreshFormEdit = (event) => {
     // Leaving Name after its input preview settled does not change that draft.
     if (event.type === 'change' && event.target === dom.name && manualDraft?.name === dom.name.value &&
-        titlePreview?.current() && selectedTitleReady(dialogBase())) return;
+        checkedPreview?.current() && checkedPreviewReady(dialogBase())) return;
     const path = event.composedPath();
     if (!isCompositionControl(event.target) && !path.includes(dom.nameStyle) &&
         !path.includes(dom.pendulumSize) && !dom.artEditorContainer?.contains(event.target)) refreshEditState();

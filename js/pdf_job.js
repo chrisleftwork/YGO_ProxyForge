@@ -881,6 +881,7 @@ const REASON_KEYS = {
  */
 export function createPdfJobPanel(el, host) {
   let shown = null;
+  let preparing = false;
   let job = null;
   let announced = '';
   const ACTIONS = {
@@ -894,6 +895,7 @@ export function createPdfJobPanel(el, host) {
   for (const [name, action] of Object.entries(ACTIONS)) {
     el.buttons[name]?.addEventListener('click', () => {
       if (shown) host.act(action, shown.revision, shown.jobId);
+      else if (preparing && action === 'cancel') host.cancelPreparation?.();
     });
   }
 
@@ -1008,20 +1010,21 @@ export function createPdfJobPanel(el, host) {
       announced = '';
     },
 
-    /** Draws a controller view (see createPdfJobController's view). */
-    render(view) {
+    /** Draws the accepted export's preparation or the controller's current view. */
+    render(view, options = {}) {
       shown = view;
+      preparing = options.preparing === true;
       const focusInside = el.section.contains(document.activeElement);
-      const active = !!view && !view.outcome;
+      const active = preparing || (!!view && !view.outcome);
       el.section.classList.toggle('is-active', active);
       el.panel.hidden = !active;
       // One polite announcement per transition (phase, list revision, threshold, outcome)
       const key = view
         ? JSON.stringify([host.lang(), view.outcome?.status, view.paused, view.revision, view.thresholdReached, view.running?.round, view.running?.progress, !!view.transportError, !!view.alternativeFault, !!view.disclosure, view.listChanged])
-        : '';
-      if (view && key !== announced) {
+        : preparing ? tr('pdfJobPreparing') : '';
+      if (key !== announced) {
         announced = key;
-        const status = statusFor(view);
+        const status = view ? statusFor(view) : key;
         if (el.status.textContent !== status) el.status.textContent = status;
       }
       if (!active) {
@@ -1030,11 +1033,11 @@ export function createPdfJobPanel(el, host) {
         }
         return;
       }
-      const disclosed = view.disclosure;
+      const disclosed = view?.disclosure;
       const issues = disclosed
         ? view.assessment.issues.filter((i) => disclosed.set.some((s) => s.assetId === i.assetId))
-        : view.assessment?.issues ?? [];
-      const showIssues = !job?.singleNative || view.paused;
+        : view?.assessment?.issues ?? [];
+      const showIssues = !!view && (!job?.singleNative || view.paused);
       el.list.replaceChildren(...(showIssues
         ? [...issues.map((i) => row(i, !!disclosed)), ...nativeFaultRows(view.nativeFault)]
         : []));
@@ -1043,7 +1046,7 @@ export function createPdfJobPanel(el, host) {
       for (const name of Object.keys(ACTIONS)) {
         const button = el.buttons[name];
         if (!button) continue;
-        const on = !!view.actions[name];
+        const on = preparing ? name === 'cancel' : !!view.actions[name];
         if (!on && document.activeElement === button) lostFocus = true;
         button.hidden = !on;
         button.disabled = !on;
@@ -1053,8 +1056,13 @@ export function createPdfJobPanel(el, host) {
       }
       if (lostFocus) el.heading.focus();
     },
+    finishPreparation(status) {
+      if (!preparing) return;
+      this.render(null);
+      if (status) el.status.textContent = status;
+    },
     retranslate() {
-      if (shown) this.render(shown);
+      if (shown || preparing) this.render(shown, { preparing });
     },
   };
 }

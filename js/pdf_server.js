@@ -346,7 +346,7 @@ function checkNativeResponse(response, condition, message, kind = 'protocol') {
   throw new ServerJobError(kind, message);
 }
 
-async function readNativeBody(response, limit, signal) {
+async function readNativeBody(response, limit, signal, readChunk = (reader) => reader.read()) {
   const declared = response.headers.get('content-length');
   checkNativeResponse(response, declared === null || (/^[0-9]+$/.test(declared) &&
     Number.isSafeInteger(Number(declared)) && Number(declared) <= limit),
@@ -358,7 +358,7 @@ async function readNativeBody(response, limit, signal) {
   try {
     while (true) {
       signal.throwIfAborted();
-      const { done, value } = await reader.read();
+      const { done, value } = await readChunk(reader, signal);
       if (done) break;
       size += value.byteLength;
       requireNative(size <= limit, 'Checked native response exceeds its body budget', 'protocol');
@@ -374,9 +374,9 @@ async function readNativeBody(response, limit, signal) {
   }
 }
 
-async function nativeJson(response, signal) {
+async function nativeJson(response, signal, readChunk) {
   checkNativeResponse(response, nativeContentType(response) === 'application/json', 'Checked native JSON response is unavailable');
-  const body = await readNativeBody(response, MAX_NATIVE_CONTROL_BYTES, signal);
+  const body = await readNativeBody(response, MAX_NATIVE_CONTROL_BYTES, signal, readChunk);
   try {
     return parseStrictJson(new Uint8Array(await body.arrayBuffer()));
   } catch (cause) {
@@ -1441,6 +1441,15 @@ function singlePdfFailure(body, request) {
   return error;
 }
 
+// Fetch can reject a body read after headers, before the record or JSON is complete.
+function readSinglePdfChunk(reader, signal) {
+  return reader.read().catch((cause) => {
+    signal.throwIfAborted();
+    if (cause?.name === 'AbortError') throw cause;
+    throw new ServerJobError('network', 'Single PDF connection failed while reading the response', { cause });
+  });
+}
+
 // Read at most one record, tolerating arbitrary Fetch chunk boundaries.
 function singlePdfReader(reader, signal) {
   let chunk = new Uint8Array();
@@ -1451,7 +1460,7 @@ function singlePdfReader(reader, signal) {
     while (used < length) {
       signal.throwIfAborted();
       if (offset === chunk.byteLength) {
-        const next = await waitForNative(reader.read(), signal);
+        const next = await waitForNative(readSinglePdfChunk(reader, signal), signal);
         signal.throwIfAborted();
         if (next.done) {
           if (allowEof && used === 0) return null;
@@ -1736,7 +1745,8 @@ export async function requestSingleExportPdf({ job, options, projection, origina
     if (response.status !== 200) {
       if (nativeContentType(response) === 'application/json') {
         arm(SINGLE_PDF_TRANSFER_IDLE);
-        const failure = await waitForNative(nativeJson(response, controller.signal), controller.signal);
+        const failure = await waitForNative(
+          nativeJson(response, controller.signal, readSinglePdfChunk), controller.signal);
         if (SINGLE_PDF_FAILURES.has(failure?.kind)) throw singlePdfFailure(failure, request);
       }
       const kind = [413, 429, 507].includes(response.status) ? 'capacity' :
