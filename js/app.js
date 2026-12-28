@@ -134,7 +134,7 @@ import * as pdfServer from './pdf_server.js';
 import { initPrintPreview, refreshPrintPreview } from './print_preview.js';
 import { initTheme } from './theme.js';
 import { DEFAULT_PDF_IMAGE_FORMAT, PDF_IMAGE_FORMAT_CONTROL, normalizePdfImageFormat,
-  initSettings, nextSettingsOrder, readSettings, saveSettings, syncResetButtons } from './settings.js';
+  initSettings, nextSettingsOrder, readSettings, saveSettings, syncResetButtons, watchSettingsValues } from './settings.js';
 
 /**
  * The cards' edits by key (see editKeyOf), a Map that also counts its changes: revision(key)
@@ -7902,6 +7902,7 @@ function updateLiveCheckedFronts(publication) {
   const assetMode = state.assetMode;
   const view = immutablePdfValue(cardView());
   const values = Object.freeze(readSettings());
+  const settingsAreCurrent = watchSettingsValues(values);
   const back = Object.freeze({ ...state.back });
   const referenceContext = currentHistoryContext();
   const owners = tiles.map((tile) => liveCheckedSourceOwner(tile, referenceContext, view.watermark, assetMode));
@@ -7933,7 +7934,7 @@ function updateLiveCheckedFronts(publication) {
   attempt.isCurrent = () => {
     const inputsAreCurrent = liveFrontPreparation === attempt && !controller.signal.aborted &&
       imagePublication === publication && imageFrameIsCurrent(publication.frame) && imageCleanup.size === 0 &&
-      !backPicking && state.assetMode === assetMode && sameSourceValue(cardView(), view) && sameSourceValue(readSettings(), values) &&
+      !backPicking && state.assetMode === assetMode && sameSourceValue(cardView(), view) && settingsAreCurrent() &&
       (catalogContext === null || (currentHistoryContext() === catalogContext && historyExpectations === catalogExpectations)) &&
       sameBindings(back, state.back);
     if (!inputsAreCurrent) return false;

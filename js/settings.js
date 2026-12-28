@@ -83,8 +83,8 @@ function radios(name) {
 }
 
 /** The paired native mode control must represent all three values and the Edison default. */
-function errataModeValue(initial) {
-  const group = radios(ERRATA_MODE_SETTING);
+function errataModeValue(initial, radioGroup = radios) {
+  const group = radioGroup(ERRATA_MODE_SETTING);
   if (
     document.getElementById(ERRATA_MODE_SETTING) ||
     group.length !== TEXT_MODES.length ||
@@ -117,11 +117,11 @@ function requireErrataMode(values) {
 /**
  * A control's value, or with initial set the value its markup gives it (the default).
  */
-function valueOf(key, initial) {
-  if (key === ERRATA_MODE_SETTING) return errataModeValue(initial);
+function valueOf(key, initial, radioGroup = radios) {
+  if (key === ERRATA_MODE_SETTING) return errataModeValue(initial, radioGroup);
   const el = document.getElementById(key);
   if (!el) {
-    return radios(key).find((radio) => (initial ? radio.defaultChecked : radio.checked))?.value;
+    return radioGroup(key).find((radio) => (initial ? radio.defaultChecked : radio.checked))?.value;
   }
   if (el.type === 'checkbox') return initial ? el.defaultChecked : el.checked;
   if (el.tagName === 'SELECT') {
@@ -141,6 +141,29 @@ function collect(initial) {
  */
 export function readSettings() {
   return collect(false);
+}
+
+/** Compare live control values throughout one operation without rerunning radio selectors. */
+export function watchSettingsValues(values) {
+  const target = document;
+  const groups = new Map();
+  const liveRadios = (name) => {
+    let group = groups.get(name);
+    if (!group) {
+      group = target.getElementsByName(name);
+      groups.set(name, group);
+    }
+    // The live collection also reflects replacements and name changes.
+    return Array.from(group).filter((element) => element.localName === 'input');
+  };
+  return () => {
+    if (document !== target) return false;
+    let matches = true;
+    for (const key of CONTROLS) {
+      if (valueOf(key, false, liveRadios) !== values[key]) matches = false;
+    }
+    return matches;
+  };
 }
 
 /**
