@@ -53,7 +53,7 @@ import {
   checkedFrontProjection, frameSourceId, selectedTitlePlan, selectedTitleSharedSourceEntries, attributeLabelFor,
   currentCatalogText, planCheckedOrdinaryFront,
 } from './model.js';
-import { PENDULUM_SIZES, defaultTypography, normalizeEditionChoice, resolveEdition, validateTypographyRecord,
+import { PENDULUM_SIZES, NAME_STYLE_FIELDS, defaultTypography, normalizeEditionChoice, resolveEdition, validateTypographyRecord,
   OrdinaryTextUnavailable, ordinaryFacePolicy } from './typography.js';
 import { planCheckedProjectResources, prepareCheckedOwnerInputs, isPreparedOwnerInputBound,
   prepareCheckedMaterialInputs, discardPreparedOwnerInputs, immutablePdfValue, createPdfClickOwner,
@@ -1997,7 +1997,7 @@ function generatedArtworkSource(item, binding, currentBase, model, draw, paintCu
 }
 
 const EDITOR_TYPOGRAPHY_FIELDS = ['namePreset', 'namePattern', 'pendulumSize'];
-const TITLE_FIELDS = ['namePreset', 'namePattern', 'nameFont'];
+const TITLE_FIELDS = [...NAME_STYLE_FIELDS, 'nameOutline'];
 const hasTitleChoices = (edits) => TITLE_FIELDS.some((key) => Object.hasOwn(edits ?? {}, key));
 const hasPendulumSize = (edits) => Object.hasOwn(edits ?? {}, 'pendulumSize');
 const needsEditedTypography = (edits, previous) =>
@@ -2026,6 +2026,10 @@ function acceptedTypography(binding, model, view) {
       throw new CompositionError(key, 'unavailable');
     }
     if (Object.hasOwn(model, key)) row[key] = model[key];
+  }
+  // Preserve the ordinary title path when the outline is its only choice.
+  if (Object.hasOwn(edits ?? {}, 'nameOutline') && !NAME_STYLE_FIELDS.some((key) => Object.hasOwn(model, key))) {
+    for (const key of NAME_STYLE_FIELDS) delete row[key];
   }
   row.edition = Object.freeze({
     choice: normalizeEditionChoice(edits?.editionChoice, { group: true }),
@@ -8657,7 +8661,7 @@ async function prepareLiveCheckedFronts(attempt) {
       affected = tile;
       if (unresolved && !unresolvedRecoveries.has(tile.tileId)) throw new ProjectError('changed');
       const front = material.fronts[i];
-      if (!front?.front?.titlePlan || front.tileId !== tile.tileId || front.editGroupId !== tile.editGroupId ||
+      if (!front?.front || front.tileId !== tile.tileId || front.editGroupId !== tile.editGroupId ||
           front.model !== tileInputs[i].model || front.copyIds.length !== tile.copyIds.length ||
           tile.copyIds.some((id, j) => front.copyIds[j] !== id)) throw new ProjectError('changed');
       let layer = null;
@@ -9380,6 +9384,7 @@ function prepareProjectHistory(frame) {
         record[key] = typographyRow[key];
       }
     }
+    if (!Object.hasOwn(typographyRow, 'namePreset')) record.nameOutline = typographyRow.nameOutline;
     // The native group edition control uses the existing literal choices.
     // Preserve all custom strings, including those of inactive choices.
     const edition = typographyRow.edition;
@@ -9982,7 +9987,9 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
       projected.watermarkText ??= settings.watermark.text;
       const defaults = defaultTypography(tile.editGroupId);
       for (const key of Object.keys(defaults)) {
-        if (key !== 'editGroupId' && key !== 'edition') projected[key] ??= defaults[key];
+        if (key !== 'editGroupId' && key !== 'edition' && Object.hasOwn(front.model, key)) {
+          projected[key] ??= defaults[key];
+        }
       }
       if (Object.keys(base).some((key) => !sameSourceValue(base[key], row.group.compositionRow.base[key])) ||
           Object.keys(front.model).some((key) => !sameSourceValue(projected[key], front.model[key]))) {
@@ -10245,7 +10252,9 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
           model.watermarkText ??= settings.watermark.text;
           const defaults = defaultTypography(tile.editGroupId);
           for (const key of Object.keys(defaults)) {
-            if (key !== 'editGroupId' && key !== 'edition') model[key] ??= defaults[key];
+            if (key !== 'editGroupId' && key !== 'edition' && Object.hasOwn(front.model, key)) {
+              model[key] ??= defaults[key];
+            }
           }
           if (Object.keys(front.model).some((key) => key !== 'artworkUrl' && key !== 'artworkFallbackUrl' &&
               !sameSourceValue(model[key], front.model[key]))) throw new ProjectError('binding-unavailable', {
@@ -10457,6 +10466,7 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
         const entry = compositionEntryOf(item, binding, ready.base, history.edits.get(item.editKey),
           ready.currentBase, historyRowFor(item, historyPublished), ready.model, printedView, null, ready.receipt.isTargetCurrent);
         const expected = row.group.compositionRow;
+        const expectedTypography = { nameOutline: false, ...row.group.typographyRow };
         const offline = currentOfflineSource(ready.restoredSource, item.cardJson, item.artIndex);
         const recordedBase = entry.imageSource?.base;
         const offlineMatches = !offline || (recordedBase?.artworkId === tile.artworkId &&
@@ -10464,7 +10474,7 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
             offline.convertedRow ? acceptedConvertedBaseOf(recordedBase)?.attachment === offline.convertedRow
               : genuineCatalogOriginalOf(recordedBase)?.id === offline.originalRow.id));
         if (!entry.row || !entry.textSource || !entry.textRow ||
-            !sameSourceValue(entry.typographyRow, row.group.typographyRow) || !recordedBase ||
+            !sameSourceValue(entry.typographyRow, expectedTypography) || !recordedBase ||
             entry.imageSource.photo !== ready.photo || recordedBase.dataUrl !== ready.currentBase.artworkUrl || !offlineMatches ||
             entry.printedSource.sourceId !== row.sourceId || entry.printedSource.setNumber !== row.settingsRow.setNumber ||
             !sameSourceValue(entry.printedSource.sourcePrintedOriginal, row.settingsRow.sourcePrintedOriginal ?? null) ||

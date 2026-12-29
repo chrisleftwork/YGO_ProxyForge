@@ -122,7 +122,9 @@ let composition = null;
 const CHECKED_MANUAL_KEYS = Object.freeze(['name', 'typeLine', 'desc', 'pendDesc']);
 let manualDraft = null;
 // Sparse C08 choices belong to the same opening as the literal text and art.
-const NAME_STYLE_CHOICES = { namePreset: NAME_PRESETS, namePattern: NAME_PATTERNS, nameFont: NAME_FONTS };
+const NAME_STYLE_CHOICES = {
+  namePreset: NAME_PRESETS, namePattern: NAME_PATTERNS, nameFont: NAME_FONTS, nameOutline: [false, true],
+};
 const SHRINK_KEYS = ['descShrink', 'pendDescShrink'];
 const STORED_TYPOGRAPHY_KEYS = [...Object.keys(NAME_STYLE_CHOICES), 'pendulumSize',
   'descSyntax', 'pendDescSyntax', 'editionCustom', ...SHRINK_KEYS];
@@ -819,6 +821,7 @@ function mountDialogTypography(lang) {
         namePreset: Object.hasOwn(model, 'namePreset') ? model.namePreset : 'auto',
         namePattern: Object.hasOwn(model, 'namePattern') ? model.namePattern : 'preset',
         nameFont: Object.hasOwn(model, 'nameFont') ? model.nameFont : 'auto',
+        nameOutline: model.nameOutline ?? false,
       };
     },
     onChange(field, value) {
@@ -831,6 +834,7 @@ function mountDialogTypography(lang) {
       namePreset: t(lang, 'editNamePresetLabel'),
       namePattern: t(lang, 'qualityPartNamePattern'),
       nameFont: t(lang, 'editNameFontLabel'),
+      nameOutline: t(lang, 'editNameOutlineLabel'),
       font: (value) => value === 'ocg' ? 'OCG' : t(lang, 'editNamePreset_auto'),
       reset: t(lang, 'editFieldReset'),
       preset: (value) => t(lang, `editNamePreset_${value}`),
@@ -995,7 +999,9 @@ function changedCheckedCustomType() {
 
 function checkedPreviewReady(base = null) {
   const typeChanged = changedCheckedCustomType() !== null;
-  if (!typeChanged && !Object.keys(NAME_STYLE_CHOICES).some((key) => Object.hasOwn(typographyDraft, key))) return true;
+  const selectedName = typographyDraft.nameOutline === true ||
+    ['namePreset', 'namePattern', 'nameFont'].some((key) => Object.hasOwn(typographyDraft, key));
+  if (!typeChanged && !selectedName) return true;
   if (!checkedPreview?.current() || (typeChanged && !checkedPreview.exact)) return false;
   try {
     checkedPreview.assertCurrent?.();
@@ -1415,7 +1421,7 @@ async function drawPreview() {
         pctx.clearRect(0, 0, dom.preview.width, dom.preview.height);
         pctx.drawImage(previewCanvas, 0, 0);
         const exact = results.every((result) => !result.failures?.length);
-        checkedPreview = sources.titlePlan || changedCheckedCustomType() !== null ? {
+        checkedPreview = sources.titlePlan || model.nameOutline === true || changedCheckedCustomType() !== null ? {
           current: () => current() && currentGeneration() && lang === host.getLang(),
           assertCurrent,
           key,
@@ -2387,7 +2393,7 @@ export async function openCardEditDialog(item, options = null) {
   if (!nextManual || invalidTypography || Object.values(nextManual).some((value) => typeof value !== 'string')) {
     if (create?.art && create.art !== item.customArtUrl) releaseObjectUrl(create.art);
     options?.transaction?.discard();
-    throw new TypeError(invalidTypography ? 'Invalid saved name style, pattern, font or Pendulum size' : 'Invalid raw manual text');
+    throw new TypeError(invalidTypography ? 'Invalid saved name appearance or Pendulum size' : 'Invalid raw manual text');
   }
   current = { ...current, ...nextTypography };
   for (const key of SHRINK_KEYS) {

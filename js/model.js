@@ -15,7 +15,7 @@ import { FRAME_REGIONS, framePlanningOpacity, isBackgroundFrame, isFrameRegionOp
 import { baseTextOf, effectiveTextOf, literalTextOf } from './history_controls.js';
 import {
   OrdinaryTextUnavailable, ordinaryFacePolicy, parseEffectText, planOrdinaryRoles, resolveEdition,
-  ordinarySmallCapsAccentPaint, smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE,
+  ordinarySmallCapsAccentPaint, smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE, NAME_STYLE_FIELDS,
 } from './typography.js';
 import { getEdisonErrataOverride } from './errata.js';
 import { withTokenStats } from './tokens.js';
@@ -1641,12 +1641,13 @@ export function selectedTitleFace(fontId) {
 }
 
 /** Pure selected-name recipe and actual glyph-run/resource plan for effective C08 model fields.
- * Older models without any C08 name fields retain their existing title drawing path.
+ * Models without explicit style selections use the ordinary title path.
  * This is an independently reviewable source draft; actual C08 activation is separately gated.
  */
 export function selectedTitlePlan(model) {
-  const fields = ['namePreset', 'namePattern', 'nameFont'];
-  if (!fields.some((key) => Object.hasOwn(model, key))) return null;
+  const nameOutline = Object.hasOwn(model, 'nameOutline') ? model.nameOutline : false;
+  if (typeof nameOutline !== 'boolean') throw new CompositionError('nameOutline', 'type');
+  if (!NAME_STYLE_FIELDS.some((key) => Object.hasOwn(model, key))) return null;
   const preset = Object.hasOwn(model, 'namePreset') ? model.namePreset : 'auto';
   const patternChoice = Object.hasOwn(model, 'namePattern') ? model.namePattern : 'preset';
   const font = Object.hasOwn(model, 'nameFont') ? model.nameFont : 'auto';
@@ -1681,7 +1682,7 @@ export function selectedTitlePlan(model) {
     if (previous?.fontId === faceId && previous.size === size) previous.text += cluster;
     else runs.push({ fontId: faceId, size, text: cluster });
   }
-  return { preset, font, primary, pattern, patternId, recipeProvider, patternBlendMode, patternOverrideFill, recipe: { ...recipe }, fontIds: [...fontIds], runs };
+  return { preset, font, primary, pattern, patternId, recipeProvider, patternBlendMode, patternOverrideFill, nameOutline, recipe: { ...recipe }, fontIds: [...fontIds], runs };
 }
 
 /**
@@ -2050,10 +2051,14 @@ function projectSavedDisplay({ compositionRow, textRow, typographyRow, globalEdi
   const model = { ...base, ...literalTextOf(textRow), desc: effective.desc, pendDesc: effective.pendDesc };
   applyComposition(model, compositionRow.base, compositionRow.overrides, options);
   // C08 remains its own validated owner row; do not store these in C05 composition.
-  for (const key of ['pendulumSize', 'namePreset', 'namePattern', 'nameFont',
+  for (const key of NAME_STYLE_FIELDS) {
+    if (Object.hasOwn(typographyRow, key)) model[key] = typographyRow[key];
+  }
+  for (const key of ['pendulumSize',
     'descSyntax', 'pendDescSyntax', 'descShrink', 'pendDescShrink']) {
     model[key] = typographyRow[key];
   }
+  model.nameOutline = typographyRow.nameOutline ?? false;
   const editionPlan = resolveEdition(typographyRow.edition, globalEdition);
   model.edition = editionPlan.text;
   model.editionIsCustom = editionPlan.isCustom;
@@ -2438,7 +2443,6 @@ export function planCheckedSavedEditor(input) {
   };
   const { drawPlan, titlePlan, imageEntries, providerRequirement } =
     compositionAndTitleSources(model, settings.watermark, frameOpacity, frameRegionOpacity, backgroundFrame);
-  if (!titlePlan) throw new CompositionError('name', 'unavailable');
   const { roles, unavailableFooterSlots } =
     buildOrdinaryRoles(model, settings.watermark, editionPlan, drawPlan, titlePlan, footer);
   const ordinary = planCheckedOrdinaryRoles(roles, ordinaryFacePolicy);
@@ -2447,7 +2451,7 @@ export function planCheckedSavedEditor(input) {
     printedSource: { state: printedSource.state, reason: printedSource.reason },
     savedDisplay: { ...savedDisplay, footer },
     requirements: {
-      imageEntries, providerRequirement, titleFontIds: titlePlan.fontIds,
+      imageEntries, providerRequirement, titleFontIds: titlePlan?.fontIds ?? [],
       ordinaryFaces: savedEditorOrdinaryFaces(ordinary, unavailableFooterSlots),
     },
   };

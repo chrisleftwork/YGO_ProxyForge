@@ -1534,6 +1534,7 @@ def render_card_image(
     asset_mode = normalize_asset_mode(asset_mode)
     watermark = watermark or {}
     validate_composition_model(model)
+    name_outline = _name_outline_enabled(model)
     art = model.get("art")
     if art is not None:
         # The ordinary v1 raster has no retained C07 material or protected
@@ -1663,7 +1664,15 @@ def render_card_image(
     # 5. Text layer
     # Name and type line print as written (capitals full height, lower case as small caps)
     title_font = get_font("title", 80)
-    _draw_compressed_text(canvas, model.get("name", ""), 60, 114, 618, title_font, title_color, anchor="ls")
+    name = model.get("name", "")
+    if name_outline and name:
+        with Image.new("RGBA", (CARD_WIDTH, _TITLE_LAYER_HEIGHT)) as fill:
+            _draw_compressed_text(fill, name, 60, 114, 618, title_font, title_color, anchor="ls")
+            canvas.alpha_composite(fill)
+            with fill.getchannel("A") as glyph, _name_outline_layer(glyph, fill) as outline:
+                canvas.alpha_composite(outline, (-_NAME_OUTLINE_RADIUS, -_NAME_OUTLINE_RADIUS))
+    else:
+        _draw_compressed_text(canvas, name, 60, 114, 618, title_font, title_color, anchor="ls")
 
     # Type line and the Effect text box below it. An empty type line leaves its row to the text box
     box = _fitted_text_boxes(model)[-1]
@@ -2058,6 +2067,7 @@ def plan_checked_ordinary_front(model: dict, watermark: dict, edition_plan: dict
     and painting require the checked source and engine context after this step.
     """
     draw_plan = composition_draw_plan(model, watermark, frame_opacity, frame_region_opacity, background_frame)
+    _name_outline_enabled(model)
     has_selected_title = any(key in model for key in ("namePreset", "namePattern", "nameFont"))
     if has_selected_title != (title_plan is not None):
         raise CompositionModelError("name", "unavailable", "Checked title plan does not match model selection")
@@ -2645,6 +2655,9 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
                                     layer.alpha_composite(rotated)
                         else:
                             layer.alpha_composite(actual, (ink_rect[0], ink_rect[1]))
+                    if role == "legacyTitle" and model.get("nameOutline") is True:
+                        with raster.getchannel("A") as glyph, _name_outline_layer(glyph, raster) as outline:
+                            layer.alpha_composite(outline, (dx - _NAME_OUTLINE_RADIUS, dy - _NAME_OUTLINE_RADIUS))
             assert_current()
 
         protected_ink = _protected_frame_ink(draw_plan)
@@ -2660,10 +2673,10 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             assert_current()
             ink_protected = True
 
-        # The orb carries its own background. Paint its label after the contrast
-        # pass, then paint the diagonal watermark above the card text as usual.
+        # The title has its own outline setting, and the orb supplies its label
+        # background. Paint both after the contrast pass, before the watermark.
         def paints_after_protection(placement):
-            return placement["result"]["row"]["input"]["role"] in ("attributeLabel", "diagonalWatermark")
+            return placement["result"]["row"]["input"]["role"] in ("legacyTitle", "attributeLabel", "diagonalWatermark")
 
         paint_order = placements
         if protected_ink:
@@ -3267,8 +3280,16 @@ def _title_clusters(text: str) -> list[str]:
     return clusters
 
 
+def _name_outline_enabled(model: dict[str, Any]) -> bool:
+    enabled = model.get("nameOutline", False)
+    if type(enabled) is not bool:
+        raise CompositionModelError("nameOutline", "type")
+    return enabled
+
+
 def selected_title_plan(model: dict[str, Any]) -> dict | None:
     """Pure effective C08 title recipe, glyph runs and source requirements (JS selectedTitlePlan)."""
+    name_outline = _name_outline_enabled(model)
     if not any(key in model for key in ('namePreset', 'namePattern', 'nameFont')):
         return None
     preset = model.get('namePreset', 'auto')
@@ -3307,11 +3328,37 @@ def selected_title_plan(model: dict[str, Any]) -> dict | None:
         else:
             runs.append({'fontId': face_id, 'size': size, 'text': cluster})
     return {'preset': preset, 'font': font, 'primary': primary, 'pattern': pattern, 'patternId': pattern_id, 'recipeProvider': recipe_provider, 'patternBlendMode': pattern_blend_mode,
-            'patternOverrideFill': pattern_override_fill, 'recipe': dict(recipe), 'fontIds': list(font_ids), 'runs': runs}
+            'patternOverrideFill': pattern_override_fill, 'nameOutline': name_outline,
+            'recipe': dict(recipe), 'fontIds': list(font_ids), 'runs': runs}
 
 
 _TITLE_LAYER_WIDTH = 618
 _TITLE_LAYER_HEIGHT = 158
+_NAME_OUTLINE_RADIUS = 2
+
+
+def _name_outline_layer(glyph: Image.Image, fill: Image.Image) -> Image.Image:
+    # A 3x3 max filter plus the four radius-two offsets gives the same
+    # circular neighborhood as the browser. Keep glyph and fill independent.
+    radius = _NAME_OUTLINE_RADIUS
+    with Image.new("L", (glyph.width + 2 * radius, glyph.height + 2 * radius)) as padded:
+        padded.paste(glyph, (radius, radius))
+        edge = padded.filter(ImageFilter.MaxFilter(3))
+        try:
+            for offset in ((-radius, 0), (radius, 0), (0, -radius), (0, radius)):
+                with Image.new("L", padded.size) as shifted:
+                    shifted.paste(padded, offset)
+                    expanded = ImageChops.lighter(edge, shifted)
+                edge.close()
+                edge = expanded
+            luminance = sum((299 * r + 587 * g + 114 * b) * a for r, g, b, a in fill.getdata())
+            color = 255 if luminance < 128000 * sum(glyph.getdata()) else 0
+            with ImageChops.subtract(edge, padded) as ring:
+                outline = Image.new("RGBA", padded.size, (color, color, color, 255))
+                outline.putalpha(ring)
+            return outline
+        finally:
+            edge.close()
 
 
 def _title_gradient(recipe:dict, box:tuple, auto_color:str, own) -> Image.Image:
@@ -3711,7 +3758,6 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
         title_regions = draw_plan.get("frameRegions")
         backdrop_opacity = (min(title_regions["title"], title_regions["outline"]) if title_regions else
                             frame_planning_opacity({"frameOpacity": frame_opacity, "frameRegionOpacity": frame_region_opacity}))
-        protected_title = _protected_frame_ink(draw_plan) and (not title_regions or title_regions["title"] != 1)
         recipe = plan["recipe"]
         tracking = 0.93 if plan["primary"] == "font:arial_bold" else 0.985 if plan["primary"] == "font:ocg" else 1
         baseline = 114 - (3 if plan["primary"] == "font:arial_bold" and model["cardCategory"] == "skill" else 0)
@@ -3878,7 +3924,7 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                             raise OrdinaryTextUnavailable("name", "protected-background-unavailable")
                         clipped_alpha = own(ImageChops.multiply(alpha, glyph))
                         fill.putalpha(clipped_alpha)
-                        for image in (clipped_alpha, alpha, glyph):
+                        for image in (clipped_alpha, alpha):
                             close_image(image)
                         assert_current()
                         if recipe.get("hasEmboss"):
@@ -3886,6 +3932,8 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                                 _emboss_title_pixels(fill.tobytes(), fill.width, fill.height)))
                             close_image(fill)
                             fill = embossed
+                        name_outline = own(_name_outline_layer(glyph, fill)) if plan["nameOutline"] else None
+                        close_image(glyph)
                         painted = own(Image.new("RGBA", fill.size))
                         if outline_width:
                             outline = own(Image.new("RGBA", fill.size, recipe["lineColor"]))
@@ -3897,8 +3945,6 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                             close_image(outline)
                         painted.alpha_composite(fill)
                         close_image(fill)
-                        halo = (_ink_contrast_halo(painted, own, close_image)
-                                if protected_title else None)
                         if recipe.get("hasShadow"):
                             shadow = own(Image.new("RGBA", painted.size, recipe["shadowColor"]))
                             painted_alpha = own(painted.getchannel("A"))
@@ -3923,27 +3969,27 @@ def _prepare_checked_selected_title(job, front, *, operation, generation, is_cur
                             if horizontal_contact and token_scale < 1:
                                 raise HorizontalTitleOverflow("name", "ink-outside-box")
                             raise OrdinaryTextUnavailable("name", "ink-outside-box")
-                        return painted, halo
+                        return painted, name_outline
 
                     if tokens:
                         try:
-                            painted, halo = paint_layers(layout)
+                            painted, name_outline = paint_layers(layout)
                         except HorizontalTitleOverflow:
                             # Refit once after observing resized ink at the mask edge.
                             # Release the failed attempt before allocating the new masks.
                             retire_scratch()
                             try:
-                                painted, halo = paint_layers(title_layout(padding + 3))
+                                painted, name_outline = paint_layers(title_layout(padding + 3))
                             except HorizontalTitleOverflow as error:
                                 raise OrdinaryTextUnavailable(
                                     "name", "ink-outside-box", font_id=error.detail["fontId"],
                                 ) from None
                         assert_current()
-                        if halo is not None:
-                            canvas.alpha_composite(halo, (60, 0))
-                            close_image(halo)
                         canvas.alpha_composite(painted, (60, 0))
                         close_image(painted)
+                        if name_outline is not None:
+                            canvas.alpha_composite(name_outline, (60 - _NAME_OUTLINE_RADIUS, -_NAME_OUTLINE_RADIUS))
+                            close_image(name_outline)
                     assert_current(check_snapshot=True)
                     retire_scratch()
                     assert_current()

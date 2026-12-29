@@ -25,7 +25,7 @@ import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_R
   BACKGROUND_NAME_STRIP_TOP, BACKGROUND_NAME_STRIP_HEIGHT, framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity } from './art_placement.js';
 import {
   defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy,
-  smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE,
+  smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE, NAME_STYLE_FIELDS,
 } from './typography.js';
 
 export const CARD_WIDTH = 813;
@@ -900,7 +900,7 @@ function renderBorderLayer(ctx, borderImg, opacity) {
 
 const INK_CONTRAST_RADIUS = 2;
 
-function inkContrastPixels(ctx, rect, haloOnly = false) {
+function inkContrastPixels(ctx, rect) {
   const [, , width, height] = rect;
   const pixels = ctx.getImageData(...rect);
   const rgba = pixels.data;
@@ -928,11 +928,6 @@ function inkContrastPixels(ctx, rect, haloOnly = false) {
     const i = at * 4;
     const edge = Math.max(dark[at], light[at]);
     const color = light[at] > dark[at] ? 0 : 255;
-    if (haloOnly) {
-      rgba[i] = rgba[i + 1] = rgba[i + 2] = color;
-      rgba[i + 3] = edge;
-      continue;
-    }
     const alpha = rgba[i + 3];
     if (!edge || alpha === 255) continue;
     const beneath = edge * (255 - alpha) / 255;
@@ -1271,10 +1266,6 @@ function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = ink
 
 function needsProtectedInk(plan) {
   return Boolean(plan?.linkProtection || plan?.frameProtection);
-}
-
-function needsProtectedTitleInk(plan) {
-  return needsProtectedInk(plan) && plan.frameRegions?.title !== 1;
 }
 
 function titleBackdropOpacity(plan, opacity) {
@@ -1700,6 +1691,7 @@ function drawEdition(ctx, text, x, y, maxWidth, isCustom = false) {
 // C08 selected title renderer (effective model fields only). Legacy models still use
 // the unchanged native small-caps path below. The pure plan owns exact glyph/face IDs.
 const TITLE_LAYER_HEIGHT = 158;
+const NAME_OUTLINE_RADIUS = 2;
 
 // Existing tile/editor error handlers consume AssetSourceError.results for named Retry.
 // Loader promises may share one rejection between callers with different requested modes.
@@ -1814,10 +1806,10 @@ function selectTitleRunFont(ctx, title, run) {
   return { font: ctx.font, face: ready.face };
 }
 
-function titleLayer() {
+function titleLayer(padding = 0) {
   const canvas = document.createElement('canvas');
-  canvas.width = LAYOUT_CONFIG.title.maxWidth;
-  canvas.height = TITLE_LAYER_HEIGHT;
+  canvas.width = LAYOUT_CONFIG.title.maxWidth + 2 * padding;
+  canvas.height = TITLE_LAYER_HEIGHT + 2 * padding;
   return canvas;
 }
 
@@ -1988,8 +1980,58 @@ export function embossTitlePixels(pixels, width, height) {
   return result;
 }
 
-function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLayer = titleLayer,
-  protectedInk = false, frameOpacity = 1) {
+function paintNameOutline(ctx, glyphCtx, fillCtx, outlineCtx, xOffset) {
+  const { width, height } = glyphCtx.canvas;
+  const glyph = glyphCtx.getImageData(0, 0, width, height).data;
+  const fill = glyphCtx === fillCtx ? glyph : fillCtx.getImageData(0, 0, width, height).data;
+  const radius = NAME_OUTLINE_RADIUS;
+  const outline = outlineCtx.createImageData(width + 2 * radius, height + 2 * radius);
+  let luminance = 0;
+  let coverage = 0;
+  // Grow the final-size glyph alpha by two pixels, including inside counters.
+  // The styled fill supplies one contrast color for the whole name.
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = (y * width + x) * 4;
+      const alpha = glyph[index + 3];
+      if (!alpha) continue;
+      luminance += (299 * fill[index] + 587 * fill[index + 1] + 114 * fill[index + 2]) * alpha;
+      coverage += alpha;
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          if (dx * dx + dy * dy > radius ** 2) continue;
+          const at = ((y + radius + dy) * outline.width + x + radius + dx) * 4 + 3;
+          outline.data[at] = Math.max(outline.data[at], alpha);
+        }
+      }
+    }
+  }
+  const color = luminance < 128000 * coverage ? 255 : 0;
+  for (let index = 0; index < outline.data.length; index += 4) {
+    outline.data[index] = outline.data[index + 1] = outline.data[index + 2] = color;
+  }
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      outline.data[((y + radius) * outline.width + x + radius) * 4 + 3] -= glyph[(y * width + x) * 4 + 3];
+    }
+  }
+  outlineCtx.putImageData(outline, 0, 0);
+  if (outlineCtx.isContextLost?.()) throw new OrdinaryTextUnavailable('name', 'context-lost');
+  ctx.drawImage(outlineCtx.canvas, xOffset - radius, -radius);
+}
+
+function paintOutlinedOrdinaryName(ctx, paint) {
+  const fill = inkCanvas(CARD_WIDTH, TITLE_LAYER_HEIGHT).getContext('2d');
+  const radius = NAME_OUTLINE_RADIUS;
+  const outline = inkCanvas(CARD_WIDTH + 2 * radius, TITLE_LAYER_HEIGHT + 2 * radius).getContext('2d');
+  if (!fill || !outline) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+  paint(fill);
+  if (fill.isContextLost?.()) throw new OrdinaryTextUnavailable('name', 'context-lost');
+  ctx.drawImage(fill.canvas, 0, 0);
+  paintNameOutline(ctx, fill, fill, outline, 0);
+}
+
+function paintSelectedTitle(ctx, title, patternImage, autoColor, makeLayer = titleLayer, frameOpacity = 1) {
   assertSelectedTitleCurrent(title);
   const { plan } = title;
   if (!plan.runs.length) return;
@@ -2061,16 +2103,6 @@ function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLaye
   if (recipe.hasOutline) paintTitleRuns(paintedCtx, title, layout, recipe);
   paintedCtx.drawImage(fill, 0, 0);
   assertSelectedTitleCurrent(title);
-  if (protectedInk) {
-    // Add the protective edge under the selected recipe, before its existing
-    // shadow and colour are painted from the original measured glyph raster.
-    const halo = makeLayer();
-    const haloCtx = halo.getContext('2d');
-    if (!haloCtx) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
-    haloCtx.putImageData(inkContrastPixels(paintedCtx, [0, 0, painted.width, painted.height], true), 0, 0);
-    assertSelectedTitleCurrent(title);
-    ctx.drawImage(halo, LAYOUT_CONFIG.title.x, 0);
-  }
   ctx.save();
   try {
     if (recipe.hasShadow) {
@@ -2084,6 +2116,12 @@ function paintSelectedTitle(ctx, model, title, patternImage, autoColor, makeLaye
   } finally {
     ctx.restore();
   }
+  if (plan.nameOutline) {
+    const outlineCtx = makeLayer(NAME_OUTLINE_RADIUS).getContext('2d');
+    if (!outlineCtx) throw new OrdinaryTextUnavailable('name', 'unmeasurable');
+    paintNameOutline(ctx, maskCtx, fillCtx, outlineCtx, LAYOUT_CONFIG.title.x);
+    assertSelectedTitleCurrent(title);
+  }
 }
 
 function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, frameOpacity) {
@@ -2095,34 +2133,28 @@ function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, fram
 
   // 1. Card Title (selected C08 title or original native Small Caps).
   if (selectedTitle) {
-    paintSelectedTitle(ctx, model, selectedTitle, namePatternImage, titleColor, titleLayer,
-      needsProtectedTitleInk(plan), titleBackdropOpacity(plan, frameOpacity));
+    paintSelectedTitle(ctx, selectedTitle, namePatternImage, titleColor, titleLayer,
+      titleBackdropOpacity(plan, frameOpacity));
+  } else {
+    const cfg = LAYOUT_CONFIG.title;
+    const paintName = (target) => {
+      target.save();
+      try {
+        target.fillStyle = titleColor;
+        fillSmallCaps(target, model.name, cfg.x, cfg.y, cfg.maxWidth, cfg.fontSize, cfg.smallCapsRatio,
+          cfg.fontFamily, cfg.stretchX, 'left', '', cfg.nativeSmallCaps && isFontLoaded('YGOTitle'));
+      } finally {
+        target.restore();
+      }
+    };
+    if (model.nameOutline === true) paintOutlinedOrdinaryName(ctx, paintName);
+    else paintName(ctx);
   }
   const target = ctx;
   if (protectedInk) {
     ctx = inkCanvas(CARD_WIDTH, CARD_HEIGHT).getContext('2d');
     if (!ctx) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
     renderPendulumLayer(ctx, model);
-  }
-  if (!selectedTitle) {
-    const cfg = LAYOUT_CONFIG.title;
-    ctx.save();
-    ctx.fillStyle = titleColor;
-    fillSmallCaps(
-      ctx,
-      model.name,
-      cfg.x,
-      cfg.y,
-      cfg.maxWidth,
-      cfg.fontSize,
-      cfg.smallCapsRatio,
-      cfg.fontFamily,
-      cfg.stretchX,
-      'left',
-      '',
-      cfg.nativeSmallCaps && isFontLoaded('YGOTitle')
-    );
-    ctx.restore();
   }
 
   // 2. Monster Type Line (native Small Caps Bold) + Effect/Lore Box (Justified + Auto-Scaling).
@@ -2616,8 +2648,8 @@ async function prepareCardPaint(
         ctx.fillRect(65, 1075, 684, 2);
       }
       if (selectedTitle) {
-        paintSelectedTitle(ctx, model, selectedTitle, images.get(selectedTitle.plan.patternId),
-          getModelFrameStyle(model).title, titleLayer, needsProtectedTitleInk(plan), titleBackdropOpacity(plan, frameOpacity));
+        paintSelectedTitle(ctx, selectedTitle, images.get(selectedTitle.plan.patternId),
+          getModelFrameStyle(model).title, titleLayer, titleBackdropOpacity(plan, frameOpacity));
       }
       textView.paintTo(ctx);
     } else {
@@ -3106,7 +3138,9 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
     watermarkText: model.watermarkText ?? watermark.text };
   const defaults = defaultTypography('');
   for (const key of Object.keys(defaults)) {
-    if (key !== 'editGroupId' && key !== 'edition') effective[key] ??= defaults[key];
+    if (key !== 'editGroupId' && key !== 'edition' && !NAME_STYLE_FIELDS.includes(key)) {
+      effective[key] ??= defaults[key];
+    }
   }
   if (effective.edition !== editionPlan.text || effective.editionIsCustom !== editionPlan.isCustom) {
     if (requirePlan) throw new OrdinaryTextUnavailable('edition', 'unavailable');
@@ -3603,7 +3637,6 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, fr
   material.assertCurrent();
   const plan = front.front.titlePlan;
   const drawPlan = front.front.drawPlan;
-  const protectedInk = needsProtectedTitleInk(drawPlan);
   if (JSON.stringify(plan) !== JSON.stringify(selectedTitlePlan(front.model)) ||
       JSON.stringify(front.front.providerRequirement) !== JSON.stringify(selectedTitleProviderRequirement(plan))) {
     throw new OrdinaryTextUnavailable('name', 'invalid-owner-material');
@@ -3656,9 +3689,9 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, fr
       throw sourceError(plan.patternId, 'invalid');
     }
   }
-  const makeLayer = () => {
+  const makeLayer = (padding = 0) => {
     assertCurrent();
-    const canvas = titleLayer();
+    const canvas = titleLayer(padding);
     const record = { ctx: null };
     rasters.set(canvas, record);
     canvas.addEventListener('contextlost', invalidate);
@@ -3833,8 +3866,8 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, fr
             ctx.globalCompositeOperation = 'source-over';
             ctx.shadowColor = 'transparent';
             ctx.filter = 'none';
-            paintSelectedTitle(ctx, front.model, title, pattern, getModelFrameStyle(front.model).title,
-              makeLayer, protectedInk, titleBackdropOpacity(drawPlan, frameOpacity));
+            paintSelectedTitle(ctx, title, pattern, getModelFrameStyle(front.model).title, makeLayer,
+              titleBackdropOpacity(drawPlan, frameOpacity));
             assertCurrent();
           } finally {
             ctx.restore();
@@ -3961,11 +3994,15 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
   }
   const { placements, headerIcon, bottomRowX } = placed;
   const frameStyle = getModelFrameStyle(model);
-  const paint = (result, x, baselineY, scaleX, gapShifts, runs) => {
+  const paint = (result, x, baselineY, scaleX, gapShifts, runs, target = ctx) => {
+    const ctx = target;
     const g = result.row.geometry;
     const role = result.row.input.role;
     ctx.save();
     try {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.direction = 'ltr';
       ctx.fillStyle = '#111111';
       if (role === 'attributeLabel') ctx.fillStyle = '#ffffff';
       if (role === 'legacyTitle') ctx.fillStyle = frameStyle.title;
@@ -4027,10 +4064,10 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
     assertCurrent();
     inkProtected = true;
   };
-  // The orb carries its own background. Paint its label after the contrast
-  // pass, then paint the diagonal watermark above the card text as usual.
+  // The title has its own outline setting, and the orb supplies its label
+  // background. Paint both after the contrast pass, before the watermark.
   const paintsAfterProtection = ({ result }) =>
-    result.row.input.role === 'attributeLabel' || result.row.input.role === 'diagonalWatermark';
+    ['legacyTitle', 'attributeLabel', 'diagonalWatermark'].includes(result.row.input.role);
   const paintOrder = protectedInk
     ? [...placements.filter(placement => !paintsAfterProtection(placement)), ...placements.filter(paintsAfterProtection)]
     : placements;
@@ -4064,6 +4101,10 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
       for (const row of placement.paintRows) {
         paint(result, row.x, row.baselineY + shift, row.scaleX, row.gapShifts, row.row.measure.paintRuns);
       }
+    } else if (!measureOnly && result.row.input.role === 'legacyTitle' && model.nameOutline === true) {
+      paintOutlinedOrdinaryName(ctx, (target) => {
+        paint(result, placement.x, placement.baselineY, placement.scaleX, placement.gapShifts, result.measure.paintRuns, target);
+      });
     } else {
       paint(result, placement.x, placement.baselineY, placement.scaleX, placement.gapShifts, result.measure.paintRuns);
     }

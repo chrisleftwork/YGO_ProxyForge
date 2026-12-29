@@ -449,7 +449,6 @@ function checkedTilePlan(tile, art, rows, context, unverified, eligibility) {
     const editionPlan = immutableJson(projected.editionPlan);
     const { front, ordinary } = planCheckedOrdinaryFront(model, settings.watermark, editionPlan,
       ordinaryFacePolicy, art.values.frameOpacity, art.values.frameRegionOpacity, art.values.backgroundFrame);
-    if (!front.titlePlan) refuse('requires', 'requires', 'title-plan', owner);
     const sources = checkedFrontSources(front, ordinary, owner);
     // The final Open consumer must retain this very effective model and plan,
     // rather than generating another model after P13 verifies the requirements.

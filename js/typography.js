@@ -14,6 +14,7 @@ export const NAME_PATTERNS = Object.freeze([
   'preset', 'none', 'type1', 'type2', 'type3', 'type4', 'type5', 'type6', 'type7', 'type8', 'type9',
 ]);
 export const NAME_FONTS = Object.freeze(['auto', 'ocg']);
+export const NAME_STYLE_FIELDS = Object.freeze(['namePreset', 'namePattern', 'nameFont']);
 
 export const EDITION_LABELS = Object.freeze({
   'first-en': '1st Edition',
@@ -50,6 +51,7 @@ export function defaultTypography(editGroupId) {
     namePreset: 'auto',
     namePattern: 'preset',
     nameFont: 'auto',
+    nameOutline: false,
     edition: { choice: 'inherit', custom: '' },
     descSyntax: false,
     pendDescSyntax: false,
@@ -60,6 +62,8 @@ export function defaultTypography(editGroupId) {
 
 const FLAGS = ['descSyntax', 'pendDescSyntax', 'descShrink', 'pendDescShrink'];
 const GROUP_KEYS = Object.keys(defaultTypography(''));
+const LEGACY_GROUP_KEYS = GROUP_KEYS.filter((key) => key !== 'nameOutline');
+const ORDINARY_NAME_GROUP_KEYS = GROUP_KEYS.filter((key) => !NAME_STYLE_FIELDS.includes(key));
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exact = (value, keys) => isRecord(value)
   && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -95,7 +99,8 @@ export function validateTypographyRecord(data, { editGroupIds, text } = {}) {
     .filter(isRecord).map((row) => [row.editGroupId, row.manual]));
   for (const [index, row] of data.byEdit.entries()) {
     const path = `data.byEdit[${index}]`;
-    if (!exact(row, GROUP_KEYS)) {
+    const ordinaryName = exact(row, ORDINARY_NAME_GROUP_KEYS);
+    if (!ordinaryName && !exact(row, GROUP_KEYS) && !exact(row, LEGACY_GROUP_KEYS)) {
       bad(path, 'shape');
       continue;
     }
@@ -110,9 +115,13 @@ export function validateTypographyRecord(data, { editGroupIds, text } = {}) {
       ['pendulumSize', PENDULUM_SIZES], ['namePreset', NAME_PRESETS],
       ['namePattern', NAME_PATTERNS], ['nameFont', NAME_FONTS],
     ]) {
+      if (ordinaryName && NAME_STYLE_FIELDS.includes(field)) continue;
       if (!choices.includes(row[field])) bad(`${path}.${field}`, 'value', id);
     }
     if (!validEdition(row.edition, true)) bad(`${path}.edition`, 'value', id);
+    if (Object.hasOwn(row, 'nameOutline') && typeof row.nameOutline !== 'boolean') {
+      bad(`${path}.nameOutline`, 'type', id);
+    }
     for (const field of FLAGS) {
       if (typeof row[field] !== 'boolean') bad(`${path}.${field}`, 'type', id);
     }

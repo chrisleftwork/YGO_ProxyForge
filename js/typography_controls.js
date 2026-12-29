@@ -144,13 +144,11 @@ export function createCharacterPicker({ target, trigger, panel, labels, revision
 
 
 /**
- * Mount independent C08 name-style and name-pattern selectors for one editor
- * opening. The editor owns the draft and its Save/Cancel transaction. `read`
- * returns its current validated { namePreset, namePattern }; `onChange` applies
+ * Mount the name appearance controls for one editor opening. The editor owns
+ * the draft and its Save/Cancel transaction. `read` returns the current
+ * namePreset, namePattern, nameFont and nameOutline. `onChange` applies
  * one field to that same draft and performs its normal revision/preview update.
- * `isCurrent` must reject stale dialog openings. Labels come from the host's
- * locale: { group, namePreset, namePattern, reset, preset(value), pattern(value) }.
- * Nothing here reads or rewrites the literal name, name font or saved record.
+ * `isCurrent` must reject stale dialog openings. Labels come from the host locale.
  */
 export function mountNameStyleControls({ container, read, onChange, isCurrent, labels }) {
   if (!container || typeof read !== 'function' || typeof onChange !== 'function' ||
@@ -195,8 +193,18 @@ export function mountNameStyleControls({ container, read, onChange, isCurrent, l
     field.select = select;
     field.reset = reset;
   }
+  const outlineLabel = doc.createElement('label');
+  const outline = doc.createElement('input');
+  outline.type = 'checkbox';
+  outline.name = 'nameOutline';
+  outlineLabel.append(outline, ' ', text(labels.nameOutline));
+  group.append(outlineLabel);
+  const outlineField = { key: 'nameOutline', values: [false, true] };
+  const validChoices = (values) => values && [...fields, outlineField].every(
+    ({ key, values: choices }) => choices.includes(values[key]));
   const disable = () => {
     for (const field of fields) { field.select.disabled = true; field.reset.disabled = true; }
+    outline.disabled = true;
   };
   let renderGeneration = 0;
   const render = () => {
@@ -210,14 +218,16 @@ export function mountNameStyleControls({ container, read, onChange, isCurrent, l
     try {
       values = read();
       if (!latest()) return;
-      if (!values || fields.some(({ key, values: choices }) => !choices.includes(values[key]))) {
-        throw new TypeError('Invalid saved name style, pattern or font');
+      if (!validChoices(values)) {
+        throw new TypeError('Invalid saved name appearance');
       }
     } catch (error) { if (latest()) disable(); throw error; }
     // A read can synchronously replace the opening or render a newer draft.
     current = isCurrent();
     if (!latest()) return;
     if (!current) { disable(); return; }
+    outline.checked = values.nameOutline;
+    outline.disabled = false;
     for (const field of fields) {
       current = isCurrent();
       if (!latest()) return;
@@ -252,8 +262,10 @@ export function mountNameStyleControls({ container, read, onChange, isCurrent, l
     if (destroyed) return;
     if (!isCurrent()) { render(); return; }
     const values = read();
-    if (!values || fields.some(({ key, values: choices }) => !choices.includes(values[key])) ||
-        !field.values.includes(value)) { render(); throw new TypeError('Invalid name control value'); }
+    if (!validChoices(values) || !field.values.includes(value)) {
+      render();
+      throw new TypeError('Invalid name control value');
+    }
     if (values[field.key] === value) { render(); return; }
     try { onChange(field.key, value); } finally { render(); }
   };
@@ -265,6 +277,9 @@ export function mountNameStyleControls({ container, read, onChange, isCurrent, l
     listeners.push(() => field.select.removeEventListener('change', change));
     listeners.push(() => field.reset.removeEventListener('click', reset));
   }
+  const changeOutline = () => apply(outlineField, outline.checked);
+  outline.addEventListener('change', changeOutline);
+  listeners.push(() => outline.removeEventListener('change', changeOutline));
   render();
   container.append(group);
   return {
