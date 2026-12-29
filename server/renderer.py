@@ -2580,10 +2580,19 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             assert_current()
             ink_protected = True
 
-        for placement in placements:
+        # The orb carries its own background. Paint its label after the contrast
+        # pass, then paint the diagonal watermark above the card text as usual.
+        def paints_after_protection(placement):
+            return placement["result"]["row"]["input"]["role"] in ("attributeLabel", "diagonalWatermark")
+
+        paint_order = placements
+        if protected_ink:
+            paint_order = ([placement for placement in placements if not paints_after_protection(placement)]
+                           + [placement for placement in placements if paints_after_protection(placement)])
+        for placement in paint_order:
             result = placement["result"]
             try:
-                if protected_ink and not ink_protected and result["row"]["input"]["role"] == "diagonalWatermark":
+                if protected_ink and not ink_protected and paints_after_protection(placement):
                     protect_text()
                 if "layout" in result:
                     for measured in placement["paintRows"]:

@@ -3957,9 +3957,16 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
     assertCurrent();
     inkProtected = true;
   };
-  for (const placement of placements) {
+  // The orb carries its own background. Paint its label after the contrast
+  // pass, then paint the diagonal watermark above the card text as usual.
+  const paintsAfterProtection = ({ result }) =>
+    result.row.input.role === 'attributeLabel' || result.row.input.role === 'diagonalWatermark';
+  const paintOrder = protectedInk
+    ? [...placements.filter(placement => !paintsAfterProtection(placement)), ...placements.filter(paintsAfterProtection)]
+    : placements;
+  for (const placement of paintOrder) {
     const { result } = placement;
-    if (protectedInk && !inkProtected && result.row.input.role === 'diagonalWatermark') {
+    if (protectedInk && !inkProtected && paintsAfterProtection(placement)) {
       protectText();
     }
     if (result.layout) {
