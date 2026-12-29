@@ -8,6 +8,7 @@ import logging
 import math
 import threading
 import unicodedata
+import weakref
 from collections import OrderedDict, deque
 from contextlib import ExitStack, closing
 from functools import lru_cache
@@ -616,6 +617,125 @@ def prepare_source(kind: str, native: Image.Image) -> Image.Image:
     return native
 
 
+# Mirror finishArtworkTrim in the browser. Cache a bounded set of finished
+# rasters by prepared source identity without modifying verified source bytes.
+_ARTWORK_TRIM_COLORS = {
+    "border:foil": ((42, 34, 10), (222, 196, 98)),
+    "border:platinum": ((66, 72, 79), (228, 240, 255)),
+}
+_ARTWORK_TRIM_WIDTH = 12
+_PENDULUM_TRIM_WIDTH = 8
+_ARTWORK_TRIM_CACHE = OrderedDict()
+_ARTWORK_TRIM_MASKS = OrderedDict()
+_ARTWORK_TRIM_LOCK = threading.Lock()
+
+
+def _baked_link_arrow_at(x, y):
+    return (((69 <= x < 146 or 672 <= x < 745) and (188 <= y < 262 or 789 <= y < 864))
+            or ((56 <= x < 101 or 714 <= x < 759) and 453 <= y < 599)
+            or (334 <= x < 480 and (174 <= y < 220 or 831 <= y < 877)))
+
+
+def _artwork_trim_mask(frame, top, height, width, baked_link):
+    middle_x, middle_y = 406, 525 - top
+    with frame.getchannel("A") as channel, channel.crop((0, top, CARD_WIDTH, top + height)) as window:
+        alpha = window.tobytes()
+    trim = bytearray(CARD_WIDTH * height)
+
+    def mark_edge(start, step):
+        for offset in range(width):
+            pixel = start + step * offset
+            if not 0 <= pixel < len(trim):
+                break
+            trim[pixel] = max(trim[pixel], width - offset)
+
+    for row in range(height):
+        line = row * CARD_WIDTH
+        if alpha[line + middle_x] >= 128:
+            continue
+        left = right = middle_x
+        while left > 40 and alpha[line + left] < 128:
+            left -= 1
+        while right < 772 and alpha[line + right] < 128:
+            right += 1
+        if left > 40:
+            mark_edge(line + left, -1)
+        if right < 772:
+            mark_edge(line + right, 1)
+    for x in range(41, 772):
+        if alpha[middle_y * CARD_WIDTH + x] >= 128:
+            continue
+        upper = lower = middle_y
+        while upper > 7 and alpha[upper * CARD_WIDTH + x] < 128:
+            upper -= 1
+        while lower < height - 8 and alpha[lower * CARD_WIDTH + x] < 128:
+            lower += 1
+        if upper > 7:
+            mark_edge(upper * CARD_WIDTH + x, -CARD_WIDTH)
+        if lower < height - 8:
+            mark_edge(lower * CARD_WIDTH + x, CARD_WIDTH)
+
+    for index, weight in enumerate(trim):
+        if not weight:
+            continue
+        y, x = divmod(index, CARD_WIDTH)
+        trim[index] = (0 if not alpha[index] or (baked_link and _baked_link_arrow_at(x, y + top))
+                       else min(255, weight * 85))
+    return Image.frombytes("L", (CARD_WIDTH, height), bytes(trim))
+
+
+def _finish_artwork_trim(frame, border, *, width=_ARTWORK_TRIM_WIDTH, baked_link=False):
+    colors = _ARTWORK_TRIM_COLORS.get(border)
+    if colors is None:
+        return frame
+    top, height = 175, 691
+    mask_key = (id(frame), width, baked_link)
+    key = (mask_key, border)
+    with _ARTWORK_TRIM_LOCK:
+        cached = _ARTWORK_TRIM_CACHE.get(key)
+        if cached is not None:
+            _ARTWORK_TRIM_CACHE.move_to_end(key)
+            return cached[1]
+        cached_mask = _ARTWORK_TRIM_MASKS.get(mask_key)
+        if cached_mask is not None and cached_mask[0]() is frame:
+            _ARTWORK_TRIM_MASKS.move_to_end(mask_key)
+            mask = cached_mask[1]
+        else:
+            mask = None
+    if mask is None:
+        mask = _artwork_trim_mask(frame, top, height, width, baked_link)
+        with _ARTWORK_TRIM_LOCK:
+            _ARTWORK_TRIM_MASKS[mask_key] = (weakref.ref(frame), mask)
+            if len(_ARTWORK_TRIM_MASKS) > 16:
+                _ARTWORK_TRIM_MASKS.popitem(last=False)
+
+    finished = frame.copy()
+    with ExitStack() as stack:
+        strip = stack.enter_context(frame.crop((0, top, CARD_WIDTH, top + height)))
+        light = stack.enter_context(strip.convert("RGB").convert("L", (77 / 256, 150 / 256, 29 / 256, 0)))
+        channels = [stack.enter_context(light.point(
+            [math.floor(lo + level * (hi - lo) / 255 + 0.5) for level in range(256)]))
+            for lo, hi in zip(*colors)]
+        alpha = stack.enter_context(strip.getchannel("A"))
+        tint = stack.enter_context(Image.merge("RGBA", (*channels, alpha)))
+        painted = stack.enter_context(Image.composite(tint, strip, mask))
+        finished.paste(painted, (0, top))
+    with _ARTWORK_TRIM_LOCK:
+        _ARTWORK_TRIM_CACHE[key] = (frame, finished)
+        if len(_ARTWORK_TRIM_CACHE) > 4:
+            _ARTWORK_TRIM_CACHE.popitem(last=False)
+    return finished
+
+
+def _ordinary_frame_with_trim(frame, plan, model):
+    asset_id = plan["frame"]
+    return _finish_artwork_trim(
+        frame, plan["border"], width=_PENDULUM_TRIM_WIDTH if model.get("isPendulum") else _ARTWORK_TRIM_WIDTH,
+        baked_link=(asset_id.startswith("frame:link/") and
+                                          asset_id != "frame:link/base" and not plan.get("linkProtection")),
+    )
+
+
 def load_composition_source(asset_id: str, asset_mode: str = "standard") -> Image.Image:
     """The image of a C04 source in asset_mode: frames (a Link base and frame style surfaces too) at
     card size with the artwork window cleared; attributes, icons, Link markers, rating digits and
@@ -682,7 +802,7 @@ _EFFECT_PANEL_RECTS = {
 }
 
 
-def _frame_region_passes(model, regions, frame_clip):
+def _frame_region_passes(model, regions, frame_clip, artwork_trim_width=0):
     left, top, width, height = frame_clip or OVERFRAME_RECT
     right = left + width
     title_rects = [(44, 47, 726, 91)]
@@ -697,7 +817,8 @@ def _frame_region_passes(model, regions, frame_clip):
         main_panel = _EFFECT_PANEL_RECTS["stock"]
     effect_rects = main_panel
     if model["isPendulum"]:
-        position = {"large": 743 if styled else 737, "medium": 767, "small": 791}[model["pendulumSize"]]
+        position = ({"large": 743 if styled else 737, "medium": 767, "small": 791}[model["pendulumSize"]]
+                    + artwork_trim_width)
         # Match the browser's ownership of the central textbox and shared divider.
         x, w = (102, 608) if styled else (109, 596)
         effect_rects = ((x, position, w, main_panel[0][1] - position), *main_panel)
@@ -1374,7 +1495,7 @@ def render_card_image(
         _draw_cover_image(canvas, artwork, *art, align_top=is_pendulum)
 
     # 2. Frame layer: the stock frame, a Link lit set, the marker-free Link base or a frame style
-    frame_img = sources[plan["frame"]]
+    frame_img = _ordinary_frame_with_trim(sources[plan["frame"]], plan, model)
     canvas.paste(frame_img, (0, 0), frame_img)
 
     # 3. Outer border finish (the normal border is the frame's own), Link markers and rating, the
@@ -4382,7 +4503,12 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             assert_current()
             draw_layer(stage, originals[art_by_role["background"]], dest, values["background"], anchor)
         if plan.get("backgroundFrame"):
-            draw_source(plan["backgroundFrame"]["frame"], OVERFRAME_RECT)
+            frame_id = plan["backgroundFrame"]["frame"]
+            body = _finish_artwork_trim(source(frame_id), plan["backgroundFrame"]["border"],
+                                        width=_PENDULUM_TRIM_WIDTH if frame_id.startswith("frame:background/pendulum-")
+                                        else _ARTWORK_TRIM_WIDTH)
+            draw_image(body, OVERFRAME_RECT)
+            complete(frame_id)
             if plan["backgroundFrame"].get("showNameBox"):
                 # Use the same translucent bevel as drawArtworkBackgroundFrame in the browser.
                 for rect, color in (
@@ -4405,16 +4531,18 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         frame_clip = (frame_protection or protection or {}).get("frameClip")
         frame_opacity = frame_planning_opacity(values)
         stat_ink = ()
+        full_frame = _ordinary_frame_with_trim(source(plan["frame"]), plan, model)
         if frame_clip is None and frame_regions is None:
-            draw_source(plan["frame"], OVERFRAME_RECT, frame_opacity)
+            draw_image(full_frame, OVERFRAME_RECT, frame_opacity)
+            complete(plan["frame"])
         else:
-            full_frame = source(plan["frame"])
             owns_frame = False
             if frame_protection and frame_protection["inkBands"]:
                 full_frame, stat_ink = _split_frame_stat_ink(full_frame, frame_protection, own, close_image)
                 owns_frame = True
             if frame_regions is not None and any(value != frame_opacity for value in frame_regions.values()):
-                passes = _frame_region_passes(model, frame_regions, frame_clip)
+                trim_width = _PENDULUM_TRIM_WIDTH if plan["border"] in _ARTWORK_TRIM_COLORS else 0
+                passes = _frame_region_passes(model, frame_regions, frame_clip, trim_width)
             else:
                 passes = ((frame_opacity, (frame_clip,)),)
             for opacity, rects in passes:

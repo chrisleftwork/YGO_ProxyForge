@@ -1033,7 +1033,7 @@ const EFFECT_PANEL_RECTS = Object.freeze({
   styledPendulum: [[40, 876, 732, 3], [39, 879, 734, 245], [42, 1124, 728, 3]],
 });
 
-function frameRegionPasses(model, regions, frameClip) {
+function frameRegionPasses(model, regions, frameClip, artworkTrimWidth) {
   const [left, top, width, height] = frameClip ?? OVERFRAME_RECT;
   const right = left + width;
   const titleRects = [[44, 47, 726, 91]];
@@ -1047,7 +1047,8 @@ function frameRegionPasses(model, regions, frameClip) {
   }
   let effectRects = mainPanel;
   if (model.isPendulum) {
-    const position = { large: styled ? 743 : 737, medium: 767, small: 791 }[model.pendulumSize ?? 'large'];
+    const position = { large: styled ? 743 : 737, medium: 767, small: 791 }[model.pendulumSize ?? 'large'] +
+      artworkTrimWidth;
     // End at the main panel so the shadow at the shared divider stays with
     // the central textbox. Its outer scale panels remain with the outline.
     const [x, w] = styled ? [102, 608] : [109, 596];
@@ -1067,8 +1068,8 @@ function frameRegionPasses(model, regions, frameClip) {
   return [[regions.outline, outlineRects], [regions.title, titleRects], [regions.effect, effectRects]];
 }
 
-function paintFrameRegions(ctx, frame, model, regions, frameClip) {
-  for (const [opacity, rects] of frameRegionPasses(model, regions, frameClip)) {
+function paintFrameRegions(ctx, frame, model, regions, frameClip, artworkTrimWidth) {
+  for (const [opacity, rects] of frameRegionPasses(model, regions, frameClip, artworkTrimWidth)) {
     if (opacity === 0) continue;
     ctx.save();
     try {
@@ -1083,15 +1084,120 @@ function paintFrameRegions(ctx, frame, model, regions, frameClip) {
   }
 }
 
+// Keep this sampled bevel treatment in sync with _finish_artwork_trim in the
+// native renderer. It follows prepared alpha, including Link corners.
+const ARTWORK_TRIM_COLORS = {
+  'border:foil': [[42, 34, 10], [222, 196, 98]],
+  'border:platinum': [[66, 72, 79], [228, 240, 255]],
+};
+const ARTWORK_TRIM_WIDTH = 12;
+const PENDULUM_TRIM_WIDTH = 8;
+const artworkTrimCache = [];
+const artworkTrimEdges = new WeakMap();
+
+function finishArtworkTrim(frame, border, width = ARTWORK_TRIM_WIDTH, bakedLink = false) {
+  const colors = ARTWORK_TRIM_COLORS[border];
+  if (!frame || !colors) return frame;
+  const cached = artworkTrimCache.findIndex((entry) =>
+    entry.frame === frame && entry.border === border && entry.width === width && entry.bakedLink === bakedLink);
+  if (cached >= 0) {
+    const [entry] = artworkTrimCache.splice(cached, 1);
+    artworkTrimCache.push(entry);
+    return entry.finished;
+  }
+  const finished = inkCanvas(CARD_WIDTH, CARD_HEIGHT);
+  const ctx = finished.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(frame, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+  const top = 175;
+  const height = 691;
+  const pixels = ctx.getImageData(0, top, CARD_WIDTH, height);
+  let byGeometry = artworkTrimEdges.get(frame);
+  if (!byGeometry) artworkTrimEdges.set(frame, byGeometry = new Map());
+  const geometry = `${width}:${bakedLink}`;
+  let edges = byGeometry.get(geometry);
+  if (!edges) {
+    edges = artworkTrimEdgePixels(pixels.data, top, height, width, bakedLink);
+    byGeometry.set(geometry, edges);
+  }
+  for (const edge of edges) {
+    const offset = (edge >>> 4) * 4;
+    const light = Math.round((77 * pixels.data[offset] + 150 * pixels.data[offset + 1] +
+      29 * pixels.data[offset + 2]) / 256) / 255;
+    const strength = Math.min(1, (edge & 15) / 3);
+    for (let channel = 0; channel < 3; channel++) {
+      const tint = colors[0][channel] + light * (colors[1][channel] - colors[0][channel]);
+      pixels.data[offset + channel] = Math.round(pixels.data[offset + channel] * (1 - strength) + tint * strength);
+    }
+  }
+  ctx.putImageData(pixels, 0, top);
+  artworkTrimCache.push({ frame, border, width, bakedLink, finished });
+  if (artworkTrimCache.length > 4) artworkTrimCache.shift();
+  return finished;
+}
+
+function artworkTrimEdgePixels(pixels, top, height, width, bakedLink) {
+  const stride = CARD_WIDTH * 4;
+  const alpha = (x, y) => pixels[y * stride + x * 4 + 3];
+  const trim = new Uint8Array(CARD_WIDTH * height);
+  const markEdge = (start, step, count) => {
+    for (let index = 0; index < count; index++) {
+      const pixel = start + step * index;
+      if (pixel < 0 || pixel >= trim.length) break;
+      trim[pixel] = Math.max(trim[pixel], count - index);
+    }
+  };
+  const middleX = 406;
+  const middleY = 525 - top;
+  for (let y = 0; y < height; y++) {
+    if (alpha(middleX, y) >= 128) continue;
+    let left = middleX;
+    let right = middleX;
+    while (left > 40 && alpha(left, y) < 128) left--;
+    while (right < 772 && alpha(right, y) < 128) right++;
+    if (left > 40) markEdge(y * CARD_WIDTH + left, -1, width);
+    if (right < 772) markEdge(y * CARD_WIDTH + right, 1, width);
+  }
+  for (let x = 41; x < 772; x++) {
+    if (alpha(x, middleY) >= 128) continue;
+    let upper = middleY;
+    let lower = middleY;
+    while (upper > 7 && alpha(x, upper) < 128) upper--;
+    while (lower < height - 8 && alpha(x, lower) < 128) lower++;
+    if (upper > 7) markEdge(upper * CARD_WIDTH + x, -CARD_WIDTH, width);
+    if (lower < height - 8) markEdge(lower * CARD_WIDTH + x, CARD_WIDTH, width);
+  }
+  const edges = [];
+  for (let index = 0; index < trim.length; index++) {
+    if (!trim[index] || pixels[index * 4 + 3] === 0) continue;
+    const x = index % CARD_WIDTH;
+    const y = Math.floor(index / CARD_WIDTH) + top;
+    if (bakedLink && bakedLinkArrowAt(x, y)) continue;
+    // Store the pixel index and its 1–12 edge weight in one integer.
+    edges.push(index * 16 + trim[index]);
+  }
+  return Uint32Array.from(edges);
+}
+
+// Bounds of the eight markers in the stock flattened Link sheet. In the
+// layered draw modes, the markers already paint after the tinted frame.
+function bakedLinkArrowAt(x, y) {
+  return ((x >= 69 && x < 146 || x >= 672 && x < 745) &&
+      (y >= 188 && y < 262 || y >= 789 && y < 864)) ||
+    ((x >= 56 && x < 101 || x >= 714 && x < 759) && y >= 453 && y < 599) ||
+    (x >= 334 && x < 480 && (y >= 174 && y < 220 || y >= 831 && y < 877));
+}
+
 function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = inkCanvas) {
-  const frame = image(plan.frame);
+  const trimWidth = model.isPendulum ? PENDULUM_TRIM_WIDTH : ARTWORK_TRIM_WIDTH;
+  const frame = finishArtworkTrim(image(plan.frame), plan.border, trimWidth,
+    plan.frame.startsWith('frame:link/') && plan.frame !== 'frame:link/base' && !plan.linkProtection);
   const protection = plan.frameProtection;
   const stats = protection?.inkBands.length ? splitFrameStatInk(frame, protection, makeCanvas) : null;
   const frameClip = (protection ?? plan.linkProtection)?.frameClip;
   const body = stats?.body ?? frame;
   const regions = plan.frameRegions;
   if (regions && Object.values(regions).some((value) => value !== opacity)) {
-    paintFrameRegions(ctx, body, model, regions, frameClip);
+    paintFrameRegions(ctx, body, model, regions, frameClip, ARTWORK_TRIM_COLORS[plan.border] ? trimWidth : 0);
   } else {
     ctx.save();
     try {
@@ -2190,7 +2296,9 @@ export async function prepareCard(
 
 function drawArtworkBackgroundFrame(ctx, plan, image) {
   if (!plan.backgroundFrame) return;
-  renderFrameLayer(ctx, image(plan.backgroundFrame.frame));
+  const { frame, border } = plan.backgroundFrame;
+  const trimWidth = frame.startsWith('frame:background/pendulum-') ? PENDULUM_TRIM_WIDTH : ARTWORK_TRIM_WIDTH;
+  renderFrameLayer(ctx, finishArtworkTrim(image(frame), border, trimWidth));
   if (plan.backgroundFrame.showNameBox) {
     // Keep the selected paper visible through this blank bevel. Native uses the same geometry.
     ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
