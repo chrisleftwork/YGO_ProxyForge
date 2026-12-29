@@ -54,7 +54,7 @@ import {
   validateCompositionValue,
   validateLinkUnit,
 } from './model.js';
-import { createCompositionDraft, mountCompositionControls } from './composition_controls.js';
+import { FRAME_STYLE_LABELS, createCompositionDraft, mountCompositionControls } from './composition_controls.js';
 import { createArtEditor } from './art_editor.js';
 import { ART_ACCEPT, artFailureKey, captureUploadBlob } from './art_sources.js';
 import { ArtStateError } from './art_placement.js';
@@ -2147,7 +2147,9 @@ function mountArtEditor() {
   artEditor = createArtEditor({
     container,
     t: (key, params) => t(host.getLang(), key, params),
-    backgroundFrameLabel: (frame) => CUSTOM_CARD_TYPES[frame]?.label?.(host.getLang()) ?? frame,
+    backgroundFrameLabel: (frame) => Object.hasOwn(FRAME_STYLE_LABELS, frame)
+      ? t(host.getLang(), FRAME_STYLE_LABELS[frame])
+      : CUSTOM_CARD_TYPES[frame]?.label?.(host.getLang()) ?? frame,
     previewSurface: dom.preview,
     onChange() {
       if (!artOpening?.ready || !artOpening.current()) return;

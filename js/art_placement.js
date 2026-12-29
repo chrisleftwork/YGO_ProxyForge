@@ -52,10 +52,14 @@ const LAYER_KEYS = ['zoom', 'dx', 'dy', 'opacity'];
 const MODE_KEYS = ['foreground', 'background', 'frameOpacity'];
 const OPTIONAL_MODE_KEYS = ['frameRegionOpacity', 'backgroundColor', 'backgroundFrame'];
 
-export const BACKGROUND_FRAME_IDS = Object.freeze([
+export const LEGACY_BACKGROUND_FRAME_IDS = Object.freeze([
   'normal', 'effect', 'ritual', 'fusion', 'synchro', 'xyz', 'token', 'dark-synchro',
   'legendary', 'obelisk', 'slifer', 'ra', 'spell', 'trap', 'skill', 'link',
   'pendulum-normal', 'pendulum-effect', 'pendulum-ritual', 'pendulum-fusion', 'pendulum-synchro', 'pendulum-xyz',
+]);
+export const BACKGROUND_FRAME_IDS = Object.freeze([
+  ...LEGACY_BACKGROUND_FRAME_IDS,
+  'raviel', 'uria', 'hamon', 'zarc', 'rebirth',
 ]);
 // The optional lossless panel occupies a separate strip under the original card-size body.
 export const BACKGROUND_NAME_STRIP_TOP = 45;

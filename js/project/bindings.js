@@ -27,7 +27,7 @@ import { hasImageMaterialCustody } from './controller.js';
 import { validateDeck, defaultKeyOf, DeckStateError, SECTIONS, KINDS } from '../deck_state.js';
 import { formatSetCode } from '../catalog.js';
 import { transferredRestoredOriginal } from '../art_editor.js';
-import { BACKGROUND_FRAME_IDS, hasUploadedForeground } from '../art_placement.js';
+import { LEGACY_BACKGROUND_FRAME_IDS, hasUploadedForeground } from '../art_placement.js';
 import { rebuildProjectSelection } from '../selection.js';
 import { olderProjectReference } from './reference_lineage.js';
 import {
@@ -1822,7 +1822,7 @@ async function installedAppearanceRequirements(need, listed, ctx) {
 export function isLegacyBackgroundFrameRequirement(req) {
   return req.kind === 'frame' && ['background-frames-1', 'background-frames-2'].includes(req.version) &&
     req.id.startsWith(BACKGROUND_FRAME_PREFIX) &&
-    BACKGROUND_FRAME_IDS.includes(req.id.slice(BACKGROUND_FRAME_PREFIX.length));
+    LEGACY_BACKGROUND_FRAME_IDS.includes(req.id.slice(BACKGROUND_FRAME_PREFIX.length));
 }
 
 /** The two older background revisions encode the same selections as the current frame assets. */

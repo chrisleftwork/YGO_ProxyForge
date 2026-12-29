@@ -63,14 +63,14 @@ const DIALOG_FIELDS = {
 // A field id or a composition key, as the keys a Reset of it covers
 const resetKeys = (key) => DIALOG_FIELDS[key] ?? (LINK_UNIT_KEYS.includes(key) ? LINK_UNIT_KEYS : [key]);
 
-const FRAME_STYLE_LABELS = {
+export const FRAME_STYLE_LABELS = Object.freeze({
   auto: 'editFrameStyleAuto',
   raviel: 'editFrameStyleRaviel',
   uria: 'editFrameStyleUria',
   hamon: 'editFrameStyleHamon',
   zarc: 'editFrameStyleZarc',
   rebirth: 'editFrameStyleRebirth',
-};
+});
 const BORDER_LABELS = { normal: 'editBorderNormal', foil: 'editBorderFoil', platinum: 'editBorderPlatinum' };
 const EXTRA_ATTRIBUTE_LABELS = {
   LAUGH: 'editAttributeLaugh',

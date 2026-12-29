@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Build blank background frame sheets from supplied SVGs and stock Hi-Fi frames.
+"""Build blank background frame sheets from supplied SVGs and Hi-Fi frames.
 
-Pass the directory containing Card-Xyz, Link, Pendulum and Yugioh Card Frames.
-Requires Pillow. The three finished rims are separate existing runtime assets.
+Pass the directory containing Card-Xyz, Link, Pendulum and Yugioh Card Frames
+to regenerate the stock sheets as well. Requires Pillow. The three finished
+rims are separate existing runtime assets.
 """
 from __future__ import annotations
 
@@ -52,6 +53,10 @@ FRAME_SVGS = {
         for name in ("normal", "effect", "ritual", "fusion", "synchro", "xyz")
     },
 }
+STYLED_FRAMES = ("raviel", "uria", "hamon", "zarc", "rebirth")
+# The monster variants use a slightly wider and higher opening than stock.
+STYLED_ART_RECT = (85, 190, 730, 850)
+STYLED_PAPER_RECT = (33, 32, 780, 1154)
 
 SAMPLE_SIZE = 28
 PATCH_SIZE = 96
@@ -125,7 +130,8 @@ def quilt_paper(patches: list[Image.Image], seed: str) -> Image.Image:
     return texture
 
 
-def artwork_mask(paper: Image.Image, pendulum: bool) -> Image.Image:
+def artwork_mask(paper: Image.Image, pendulum: bool,
+                 artwork: tuple[int, int, int, int] = (95, 210, 717, 840)) -> Image.Image:
     mask = Image.new("L", SIZE, 255)
     if pendulum:
         # The supplied Pendulum raster overlays this stepped bottom of the
@@ -138,7 +144,6 @@ def artwork_mask(paper: Image.Image, pendulum: bool) -> Image.Image:
         draw.rectangle((64, 734, 748, 736), fill=0)
     else:
         # Ignore outer edge alpha; the selected finish owns the rim.
-        artwork = (95, 210, 717, 840)
         mask.paste(paper.getchannel("A").crop(artwork), artwork[:2])
     return mask
 
@@ -157,8 +162,7 @@ def restore_artwork_trim(background: Image.Image, donor: Image.Image, aperture: 
     background.paste(donor.convert("RGB"), mask=ImageChops.multiply(weights, donor.getchannel("A")))
 
 
-def save_with_name_box(background: Image.Image, name: str, output: Path) -> None:
-    donor = LINK_TRIM_SOURCE if name == "link" else HIFI_FRAMES / f"Card-{name}.webp"
+def save_with_name_box(background: Image.Image, donor: Path, name: str, output: Path) -> None:
     box = SKILL_NAME_BOX if name == "skill" else NAME_BOX
     left, top = box[:2]
     with Image.open(donor) as hifi:
@@ -169,6 +173,55 @@ def save_with_name_box(background: Image.Image, name: str, output: Path) -> None
     atlas.paste(background, (0, 0))
     atlas.paste(panel, (left, SIZE[1] + top - NAME_STRIP_TOP))
     atlas.save(output, lossless=True, exact=True, method=6)
+
+
+def extend_paper_through_panel(background: Image.Image, panel: tuple[int, int, int, int],
+                               upper_rows: tuple[int, int], lower_rows: tuple[int, int]) -> None:
+    # Stretch adjacent paper vertically so the flame and multicolor patterns
+    # continue across the former panel at the same horizontal positions.
+    left, top, right, bottom = panel
+    size = (right - left, bottom - top)
+    upper = ImageOps.flip(background.crop((left, upper_rows[0], right, upper_rows[1])))
+    lower = ImageOps.flip(background.crop((left, lower_rows[0], right, lower_rows[1])))
+    continuation = Image.composite(
+        lower.resize(size, Image.Resampling.BICUBIC),
+        upper.resize(size, Image.Resampling.BICUBIC),
+        Image.linear_gradient("L").resize(size),
+    )
+    mask = Image.new("L", size)
+    ImageDraw.Draw(mask).rectangle((0, 3, size[0] - 1, size[1] - 4), fill=255)
+    background.paste(continuation, (left, top), mask.filter(ImageFilter.GaussianBlur(1.25)))
+
+
+def extend_patterned_paper(paper: Image.Image) -> Image.Image:
+    left, top, right, bottom = STYLED_PAPER_RECT
+    background = paper.convert("RGB")
+    extend_paper_through_panel(background, (left, 39, right, 146), (32, 39), (146, 181))
+    extend_paper_through_panel(background, (left, 867, right, 1132), (855, 867), (1132, 1154))
+    # Reflect the exposed paper into the rim area. The selected finish will
+    # cover it, but its own translucent edges should still show this paper.
+    background.paste(ImageOps.mirror(background.crop((left, top, left * 2, bottom))), (0, top))
+    background.paste(ImageOps.mirror(background.crop((2 * right - SIZE[0], top, right, bottom))), (right, top))
+    background.paste(ImageOps.flip(background.crop((0, top, SIZE[0], top * 2))), (0, 0))
+    background.paste(ImageOps.flip(background.crop((0, 2 * bottom - SIZE[1], SIZE[0], bottom))), (0, bottom))
+    return background
+
+
+def make_styled_frames(output: Path) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    for name in STYLED_FRAMES:
+        donor = HIFI_FRAMES / f"Card-style-{name}-monster.webp"
+        with Image.open(donor) as image:
+            paper = image.convert("RGBA")
+        aperture = artwork_mask(paper, False, STYLED_ART_RECT)
+        if name in ("zarc", "rebirth"):
+            # Keep the patterned paper intact between panels and inside the rim.
+            background = extend_patterned_paper(paper)
+        else:
+            background = quilt_paper(donor_patches(paper, "stock"), name)
+        restore_artwork_trim(background, paper, aperture, 22, 7)
+        background.putalpha(aperture)
+        save_with_name_box(background, donor, name, output / f"Card-{name}.webp")
 
 
 def make_frames(source: Path, output: Path) -> None:
@@ -196,15 +249,18 @@ def make_frames(source: Path, output: Path) -> None:
         else:
             restore_artwork_trim(background, paper, aperture, 22, 7)
         background.putalpha(aperture)
-        save_with_name_box(background, name, output / f"Card-{name}.webp")
+        donor = LINK_TRIM_SOURCE if name == "link" else HIFI_FRAMES / f"Card-{name}.webp"
+        save_with_name_box(background, donor, name, output / f"Card-{name}.webp")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="Directory containing the four sets of source SVGs")
+    parser.add_argument("source", type=Path, nargs="?", help="Directory containing the four sets of source SVGs")
     parser.add_argument("--out", type=Path, default=REPO / "assets/background frames")
     args = parser.parse_args()
-    make_frames(args.source, args.out)
+    if args.source is not None:
+        make_frames(args.source, args.out)
+    make_styled_frames(args.out)
 
 
 if __name__ == "__main__":

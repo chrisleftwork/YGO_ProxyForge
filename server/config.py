@@ -169,8 +169,8 @@ PROTECTED_LINK_SOURCES = {
 PROTECTED_LINK_VARIANT_VERSION = "p05-assets-19e2e9e4508d"
 # Reviewed P08 generated pair. A future regeneration requires an explicit
 # native rebind before optional masters can be admitted.
-NATIVE_OPTIONAL_DECLARATION_SHA256 = "b91b0819d46e3542592793a735895da278588d2b8c88834af4dc37ce8534d81e"
-NATIVE_OPTIONAL_EXPECTATION_SHA256 = "05e0aca55660018b57c117ddcbcf1b43ae0a002e92aa5c83600a47e4a535e85f"
+NATIVE_OPTIONAL_DECLARATION_SHA256 = "a4697f15a175301e709c7069562c8b2791e80c2fe09c9d083e2283d579724828"
+NATIVE_OPTIONAL_EXPECTATION_SHA256 = "1f1ef8297802471b5855a05da56163b29532f81150a1ba73279786dd4bf4da1e"
 PROTECTED_LINK_VARIANT_SOURCES = {
     "frame:link/protected-base": ("frames/link frames/Card-link-protected-base.webp", "2f99a0beaf520b618ea1d4d8419eee146c2220036971525583dfe224db58ba77", "45ee88345e8bd1b647d564ca1bd1c57c699cf58ba14e820dd0eebb7910482372"),
     "icon:link-protected/atk-label": ("icons/link protected/Link-atk-label.webp", "e92d950b3697f359b18f6f436bfb0cf82ecf0c53db283c7fcad27f08168bc8a6", "140220cc39e350e2b9bcea6dbd06f39a788ffd114325b60648d98ab7804955db"),

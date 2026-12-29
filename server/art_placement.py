@@ -46,6 +46,7 @@ BACKGROUND_FRAME_IDS = (
     "normal", "effect", "ritual", "fusion", "synchro", "xyz", "token", "dark-synchro",
     "legendary", "obelisk", "slifer", "ra", "spell", "trap", "skill", "link",
     "pendulum-normal", "pendulum-effect", "pendulum-ritual", "pendulum-fusion", "pendulum-synchro", "pendulum-xyz",
+    "raviel", "uria", "hamon", "zarc", "rebirth",
 )
 # Match the browser's atlas. The name panel strip sits below the card-size body.
 BACKGROUND_NAME_STRIP_TOP = 45
