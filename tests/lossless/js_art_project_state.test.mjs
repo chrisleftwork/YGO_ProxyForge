@@ -211,7 +211,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
       background: layer(1.1, -0.1, 0.25, 0.6),
       frameOpacity: 0.7,
       backgroundColor: '#19b5d0',
-      backgroundFrame: { frame: 'pendulum-effect', border: 'foil' },
+      backgroundFrame: { frame: 'pendulum-effect', border: 'foil', opacity: 0.25 },
       frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
     },
   };
@@ -260,7 +260,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
         background: layer(1.1, -0.1, 0.25, 0.6),
         frameOpacity: 0.7,
         backgroundColor: '#19b5d0',
-        backgroundFrame: { frame: 'pendulum-effect', border: 'foil' },
+        backgroundFrame: { frame: 'pendulum-effect', border: 'foil', opacity: 0.25 },
         frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
       },
     },
@@ -275,7 +275,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
         background: layer(1.1, -0.1, 0.25, 0.6),
         frameOpacity: 0.7,
         backgroundColor: '#19b5d0',
-        backgroundFrame: { frame: 'pendulum-effect', border: 'foil' },
+        backgroundFrame: { frame: 'pendulum-effect', border: 'foil', opacity: 0.25 },
         frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
       },
     },
@@ -336,11 +336,17 @@ test('background frame changes identity, clones independently, and restricts the
   assert.equal(isIdentity(group), false);
   const cloned = cloneGroupImages(group);
   assert.equal(sameGroupImages(group, cloned), true);
+  cloned.normal.backgroundFrame.opacity = 1;
+  assert.equal(sameGroupImages(group, cloned), true);
+  cloned.normal.backgroundFrame.opacity = 0;
+  assert.equal(sameGroupImages(group, cloned), false);
+  assert.deepEqual(validateImagesRecord({ byEdit: [{ editGroupId: 'group', ...cloned }] }), []);
+  delete cloned.normal.backgroundFrame.opacity;
   cloned.normal.backgroundFrame.border = 'normal';
   assert.equal(group.normal.backgroundFrame.border, 'platinum');
   assert.equal(sameGroupImages(group, cloned), false);
   for (const invalid of [null, { frame: '../effect', border: 'foil' }, { frame: 'xyz', border: 'gold' },
-    { frame: 'xyz', border: 'normal', opacity: 0.5 }]) {
+    ...[-0.1, 1.1, Infinity, '0.5', null].map((opacity) => ({ frame: 'xyz', border: 'normal', opacity }))]) {
     cloned.normal.backgroundFrame = invalid;
     assert.deepEqual(validateImagesRecord({ byEdit: [{ editGroupId: 'group', ...cloned }] }), [
       { path: 'data.byEdit[0].normal.backgroundFrame', reason: 'value', editGroupId: 'group' },

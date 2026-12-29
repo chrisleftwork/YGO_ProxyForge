@@ -125,10 +125,11 @@ def is_frame_region_opacity(value: Any) -> bool:
 def is_background_frame(value: Any) -> bool:
     return (
         isinstance(value, (dict, MappingProxyType))
-        and {"frame", "border"} <= value.keys() <= {"frame", "border", "showNameBox"}
+        and {"frame", "border"} <= value.keys() <= {"frame", "border", "showNameBox", "opacity"}
         and value["frame"] in BACKGROUND_FRAME_IDS
         and value["border"] in BACKGROUND_FRAME_BORDERS
         and ("showNameBox" not in value or type(value["showNameBox"]) is bool)
+        and ("opacity" not in value or is_opacity(value["opacity"]))
     )
 
 

@@ -1503,6 +1503,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       make('label', { class: 'art-ed-choice', for: dom.backgroundShowNameBox.id }, [
         dom.backgroundShowNameBox, make('span', { text: 'artBackgroundShowNameBox' }),
       ]),
+      slider('backgroundFrameOpacity', 'artBackgroundFrameOpacity'),
       dom.backgroundFrameHint,
     ]);
     dom.mode = make('fieldset', { class: 'art-ed-mode' }, [
@@ -1760,16 +1761,20 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (!Number.isFinite(pct)) return render();
     const v = pct / PCT;
     const frameRegion = FRAME_REGIONS.includes(name);
-    if (name === 'frame' || frameRegion) {
+    const backgroundFrame = name === 'backgroundFrameOpacity';
+    if (name === 'frame' || frameRegion || backgroundFrame) {
       const values = modeValues();
-      if (frameRegion !== usesFrameParts()) return;
+      if (backgroundFrame ? role() !== 'background' || !values.backgroundFrame : frameRegion !== usesFrameParts()) return;
       if (!isOpacity(v)) {
         dom[`${name}Number`].value = fmt(currentPct(name));
         announceLimit('Opacity');
         return render();
       }
       dom.limit.textContent = '';
-      if (frameRegion) {
+      if (backgroundFrame) {
+        if (v === 1) delete values.backgroundFrame.opacity;
+        else values.backgroundFrame.opacity = v;
+      } else if (frameRegion) {
         if (values.frameRegionOpacity || v !== 1) {
           values.frameRegionOpacity ??= uniformFrameRegions(values.frameOpacity);
           values.frameRegionOpacity[name] = v;
@@ -1788,6 +1793,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   /** The percentage a control shows now */
   function currentPct(name) {
+    if (name === 'backgroundFrameOpacity') return (modeValues().backgroundFrame?.opacity ?? 1) * PCT;
     if (name === 'frame') return modeValues().frameOpacity * PCT;
     if (FRAME_REGIONS.includes(name)) {
       return (modeValues().frameRegionOpacity?.[name] ?? modeValues().frameOpacity) * PCT;
@@ -1808,7 +1814,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   function rangeEnds(name) {
     if (name === 'zoom') return [ZOOM_MIN * PCT, ZOOM_MAX * PCT];
-    if (name === 'frame' || name === 'opacity' || FRAME_REGIONS.includes(name)) return [0, PCT];
+    if (name === 'frame' || name === 'opacity' || name === 'backgroundFrameOpacity' || FRAME_REGIONS.includes(name)) return [0, PCT];
     return [Number(dom[`${name}Range`].min), Number(dom[`${name}Range`].max)];
   }
 
@@ -2056,6 +2062,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.backgroundBorderSelect.disabled = selection === undefined;
     dom.backgroundShowNameBox.checked = selection?.showNameBox === true;
     dom.backgroundShowNameBox.disabled = selection === undefined;
+    dom.backgroundFrameOpacityRange.disabled = selection === undefined;
+    dom.backgroundFrameOpacityNumber.disabled = selection === undefined;
+    setValueControl('backgroundFrameOpacity', currentPct('backgroundFrameOpacity'), [0, PCT]);
     dom.backgroundFrameHint.hidden = selection === undefined;
   }
 
@@ -2078,9 +2087,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       }
     } else if (input === dom.backgroundShowNameBox) {
       if (!current) return renderBackgroundFrame();
-      values.backgroundFrame = {
-        frame: current.frame, border: current.border, ...(input.checked ? { showNameBox: true } : {}),
-      };
+      if (input.checked) current.showNameBox = true;
+      else delete current.showNameBox;
     } else {
       if (!current || !BACKGROUND_FRAME_BORDERS.includes(input.value)) return renderBackgroundFrame();
       if (current.border === input.value) return;

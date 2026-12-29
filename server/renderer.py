@@ -432,6 +432,8 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
         }
         if background_frame.get("showNameBox"):
             plan["backgroundFrame"]["showNameBox"] = True
+        if "opacity" in background_frame:
+            plan["backgroundFrame"]["opacity"] = background_frame["opacity"]
     if frame_protection is not None:
         plan["frameProtection"] = frame_protection
     if region_mode:
@@ -4526,15 +4528,24 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         if plan.get("backgroundFrame"):
             background = plan["backgroundFrame"]
             frame_id = background["frame"]
-            atlas = source(frame_id)
-            trim_width = _PENDULUM_TRIM_WIDTH if frame_id.startswith("frame:background/pendulum-") else _ARTWORK_TRIM_WIDTH
-            body = _finish_artwork_trim(atlas, background["border"], width=trim_width, background_body=True)
-            draw_image(body, OVERFRAME_RECT)
-            if background.get("showNameBox"):
-                with atlas.crop((0, CARD_HEIGHT, CARD_WIDTH, _BACKGROUND_FRAME_SIZE[1])) as panel:
-                    stage.alpha_composite(panel, (0, BACKGROUND_NAME_STRIP_TOP))
+            border_id = background["border"]
+            opacity = background.get("opacity", 1)
+            if opacity != 0:
+                target = stage if opacity == 1 else own(Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT)))
+                atlas = source(frame_id)
+                trim_width = _PENDULUM_TRIM_WIDTH if frame_id.startswith("frame:background/pendulum-") else _ARTWORK_TRIM_WIDTH
+                body = _finish_artwork_trim(atlas, border_id, width=trim_width, background_body=True)
+                draw_image(body, OVERFRAME_RECT, target_image=target)
+                if background.get("showNameBox"):
+                    with atlas.crop((0, CARD_HEIGHT, CARD_WIDTH, _BACKGROUND_FRAME_SIZE[1])) as panel:
+                        target.alpha_composite(panel, (0, BACKGROUND_NAME_STRIP_TOP))
+                pack_key = (border_id, image_variants[border_id]) if pdf is not None else None
+                draw_image(source(border_id), OVERFRAME_RECT, target_image=target, pack_key=pack_key)
+                if target is not stage:
+                    draw_image(target, OVERFRAME_RECT, opacity)
+                    close_image(target)
             complete(frame_id)
-            draw_source(background["border"], OVERFRAME_RECT)
+            complete(border_id)
         if "foreground" in art_by_role:
             assert_current()
             draw_layer(stage, originals[art_by_role["foreground"]], dest, values["foreground"], anchor)

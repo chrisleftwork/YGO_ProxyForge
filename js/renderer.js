@@ -2295,18 +2295,30 @@ export async function prepareCard(
   return prepareCardPaint(model, watermark, assetMode, options);
 }
 
-function drawArtworkBackgroundFrame(ctx, plan, image) {
+function drawArtworkBackgroundFrame(ctx, plan, image, makeCanvas = inkCanvas) {
   if (!plan.backgroundFrame) return;
-  const { frame, border } = plan.backgroundFrame;
+  const { frame, border, opacity = 1, showNameBox } = plan.backgroundFrame;
+  if (opacity === 0) return;
+  const layer = opacity === 1 ? null : makeCanvas(CARD_WIDTH, CARD_HEIGHT);
+  const target = layer ? layer.getContext('2d') : ctx;
   const trimWidth = frame.startsWith('frame:background/pendulum-') ? PENDULUM_TRIM_WIDTH : ARTWORK_TRIM_WIDTH;
   const atlas = image(frame);
   const body = finishArtworkTrim(atlas, border, trimWidth, false, true);
-  ctx.drawImage(body, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
-  if (plan.backgroundFrame.showNameBox) {
-    ctx.drawImage(atlas, 0, CARD_HEIGHT, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT,
+  target.drawImage(body, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
+  if (showNameBox) {
+    target.drawImage(atlas, 0, CARD_HEIGHT, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT,
       0, BACKGROUND_NAME_STRIP_TOP, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT);
   }
-  renderBorderLayer(ctx, image(border), 1);
+  renderBorderLayer(target, image(border), 1);
+  if (layer) {
+    ctx.save();
+    try {
+      ctx.globalAlpha = opacity;
+      ctx.drawImage(layer, 0, 0);
+    } finally {
+      ctx.restore();
+    }
+  }
 }
 
 function drawArtworkBackdrop(ctx, destination, color) {
@@ -4749,7 +4761,7 @@ async function composeOwnedCheckedFront(front, material, {
       const anchor = anchorFor(model, art.mode);
       drawArtworkBackdrop(ctx, dest, art.values.backgroundColor);
       if (art.background !== null) drawLayer(ctx, artImage('background', art.background), dest, art.values.background, anchor);
-      drawArtworkBackgroundFrame(ctx, plan, image);
+      drawArtworkBackgroundFrame(ctx, plan, image, makeCanvas);
       if (art.foreground !== null) drawLayer(ctx, artImage('foreground', art.foreground), dest, art.values.foreground, anchor);
     }
     assertCurrent();

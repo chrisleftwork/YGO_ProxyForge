@@ -1369,7 +1369,8 @@ select:focus {
   font-size: 0.78rem;
 }
 
-.art-ed-background-frame p {
+.art-ed-background-frame p,
+.art-ed-background-frame .art-ed-row {
   grid-column: 1 / -1;
 }
 
