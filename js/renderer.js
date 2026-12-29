@@ -1013,24 +1013,45 @@ function splitFrameStatInk(frameImg, { inkBands }, makeCanvas) {
   return { body, bands };
 }
 
-// Native panel bounds on the admitted flattened frames. The effect regions
-// include their beveled outlines and shadows, not just their paper apertures.
+// These contours follow the panel and the immediate shadow on the flattened
+// frames. The broad, almost transparent fringe of the source border contains
+// mostly frame texture in the flattened image, so it stays with the outline.
+const EFFECT_PANEL_RECTS = Object.freeze({
+  // Stock and Skill follow the corresponding ygocarder border's alpha >= 85.
+  stock: [
+    [48, 874, 717, 1], [46, 875, 721, 1], [45, 876, 723, 1], [44, 877, 725, 1],
+    [44, 878, 726, 1], [43, 879, 727, 2], [43, 881, 728, 11], [44, 892, 727, 2],
+    [44, 894, 726, 215], [43, 1109, 728, 13], [44, 1122, 727, 2],
+    [45, 1124, 725, 1], [46, 1125, 724, 1], [47, 1126, 722, 1], [49, 1127, 718, 1],
+  ],
+  skill: [
+    [49, 874, 715, 1], [47, 875, 720, 1], [46, 876, 721, 2], [46, 878, 722, 3],
+    [45, 881, 723, 240], [46, 1121, 721, 3], [49, 1124, 715, 1],
+  ],
+  styled: [[46, 878, 721, 14], [47, 892, 719, 217], [46, 1109, 721, 15], [49, 1124, 715, 1]],
+  rebirth: [[46, 876, 722, 2], [44, 878, 725, 246], [46, 1124, 721, 2]],
+  styledPendulum: [[40, 876, 732, 3], [39, 879, 734, 245], [42, 1124, 728, 3]],
+});
+
 function frameRegionPasses(model, regions, frameClip) {
   const [left, top, width, height] = frameClip ?? OVERFRAME_RECT;
   const right = left + width;
   const titleRects = [[44, 47, 726, 91]];
-  const styled = (model.frameStyle ?? 'auto') !== 'auto';
-  const effectRects = model.frameType === 'skill'
-    ? [[40, 866, 734, 2], [37, 868, 739, 262], [39, 1130, 735, 3]]
-    : styled && !model.isPendulum
-      ? [[46, 877, 721, 2], [43, 879, 728, 247], [46, 1126, 722, 2]]
-      : [[40, 870, 733, 3], [39, 873, 736, 256], [41, 1129, 733, 3]];
+  const style = model.frameStyle ?? 'auto';
+  const styled = style !== 'auto';
+  let mainPanel = EFFECT_PANEL_RECTS.stock;
+  if (model.frameType === 'skill') mainPanel = EFFECT_PANEL_RECTS.skill;
+  else if (styled) {
+    mainPanel = model.isPendulum ? EFFECT_PANEL_RECTS.styledPendulum :
+      style === 'rebirth' ? EFFECT_PANEL_RECTS.rebirth : EFFECT_PANEL_RECTS.styled;
+  }
+  let effectRects = mainPanel;
   if (model.isPendulum) {
     const position = { large: styled ? 743 : 737, medium: 767, small: 791 }[model.pendulumSize ?? 'large'];
-    // The side scale panels sit outside the central Pendulum textbox.
-    effectRects.unshift(styled
-      ? [98, position, 616, 870 - position]
-      : [105, position, 604, 870 - position]);
+    // End at the main panel so the shadow at the shared divider stays with
+    // the central textbox. Its outer scale panels remain with the outline.
+    const [x, w] = styled ? [102, 608] : [109, 596];
+    effectRects = [[x, position, w, mainPanel[0][1] - position], ...mainPanel];
   }
 
   // Tile the remainder around the two panel masks. Each native pixel belongs

@@ -649,23 +649,44 @@ def _ink_contrast_halo(image, own, close_image):
     return halo
 
 
+# Mirror EFFECT_PANEL_RECTS in the browser renderer. The low-alpha border
+# fringe contains mostly frame texture after flattening, so it stays outside.
+_EFFECT_PANEL_RECTS = {
+    "stock": (
+        (48, 874, 717, 1), (46, 875, 721, 1), (45, 876, 723, 1), (44, 877, 725, 1),
+        (44, 878, 726, 1), (43, 879, 727, 2), (43, 881, 728, 11), (44, 892, 727, 2),
+        (44, 894, 726, 215), (43, 1109, 728, 13), (44, 1122, 727, 2),
+        (45, 1124, 725, 1), (46, 1125, 724, 1), (47, 1126, 722, 1), (49, 1127, 718, 1),
+    ),
+    "skill": (
+        (49, 874, 715, 1), (47, 875, 720, 1), (46, 876, 721, 2), (46, 878, 722, 3),
+        (45, 881, 723, 240), (46, 1121, 721, 3), (49, 1124, 715, 1),
+    ),
+    "styled": ((46, 878, 721, 14), (47, 892, 719, 217), (46, 1109, 721, 15), (49, 1124, 715, 1)),
+    "rebirth": ((46, 876, 722, 2), (44, 878, 725, 246), (46, 1124, 721, 2)),
+    "styledPendulum": ((40, 876, 732, 3), (39, 879, 734, 245), (42, 1124, 728, 3)),
+}
+
+
 def _frame_region_passes(model, regions, frame_clip):
-    # Mirror frameRegionPasses. Include the effect box bevels and shadows.
     left, top, width, height = frame_clip or OVERFRAME_RECT
     right = left + width
     title_rects = [(44, 47, 726, 91)]
-    styled = model["frameStyle"] != "auto"
+    style = model["frameStyle"]
+    styled = style != "auto"
     if model["frameType"] == "skill":
-        effect_rects = [(40, 866, 734, 2), (37, 868, 739, 262), (39, 1130, 735, 3)]
-    elif styled and not model["isPendulum"]:
-        effect_rects = [(46, 877, 721, 2), (43, 879, 728, 247), (46, 1126, 722, 2)]
+        main_panel = _EFFECT_PANEL_RECTS["skill"]
+    elif styled:
+        key = "styledPendulum" if model["isPendulum"] else ("rebirth" if style == "rebirth" else "styled")
+        main_panel = _EFFECT_PANEL_RECTS[key]
     else:
-        effect_rects = [(40, 870, 733, 3), (39, 873, 736, 256), (41, 1129, 733, 3)]
+        main_panel = _EFFECT_PANEL_RECTS["stock"]
+    effect_rects = main_panel
     if model["isPendulum"]:
         position = {"large": 743 if styled else 737, "medium": 767, "small": 791}[model["pendulumSize"]]
-        pendulum = ((98, position, 616, 870 - position) if styled else
-                    (105, position, 604, 870 - position))
-        effect_rects.insert(0, pendulum)
+        # Match the browser's ownership of the central textbox and shared divider.
+        x, w = (102, 608) if styled else (109, 596)
+        effect_rects = ((x, position, w, main_panel[0][1] - position), *main_panel)
 
     outline_rects = []
     y = top
