@@ -787,7 +787,7 @@
             <div id="card-edit-type-slots" class="edit-type-slots">
               <label>
                 <span data-i18n="editTypeSlotType">Type</span>
-                <input id="card-edit-type-race" type="text" list="card-edit-type-races" />
+                <input id="card-edit-type-race" type="text" list="card-edit-type-races" data-select-all />
               </label>
               <datalist id="card-edit-type-races"></datalist>
               <label><span>Summon</span><select></select></label>
@@ -843,7 +843,7 @@
                 <button type="button" class="btn-field-reset" data-reset-field="level"
                   data-i18n="editFieldReset">Reset</button>
               </div>
-              <input id="card-edit-level" type="number" min="0" max="13" step="1" data-edit-key="level" />
+              <input id="card-edit-level" type="number" min="0" max="13" step="1" data-edit-key="level" data-select-all />
             </div>
 
             <div class="form-group edit-field" data-edit-field="levelSide">
@@ -914,7 +914,7 @@
                 <button type="button" class="btn-field-reset" data-reset-field="linkRating"
                   data-i18n="editFieldReset">Reset</button>
               </div>
-              <input id="card-edit-link-rating" type="number" min="1" max="8" step="1"
+              <input id="card-edit-link-rating" type="number" min="1" max="8" step="1" data-select-all
                 data-edit-key="linkRating" />
               <!-- With no lit arrow the Link Rating is 0 and cannot be typed -->
               <output id="card-edit-link-rating-zero" class="edit-zero-output" hidden>0</output>
@@ -976,7 +976,7 @@
                 <button type="button" class="btn-field-reset" data-reset-field="atk"
                   data-i18n="editFieldReset">Reset</button>
               </div>
-              <input id="card-edit-atk" type="text" />
+              <input id="card-edit-atk" type="text" data-select-all />
             </div>
             <div class="form-group edit-field" data-edit-field="def">
               <div class="edit-field-head">
@@ -984,7 +984,7 @@
                 <button type="button" class="btn-field-reset" data-reset-field="def"
                   data-i18n="editFieldReset">Reset</button>
               </div>
-              <input id="card-edit-def" type="text" />
+              <input id="card-edit-def" type="text" data-select-all />
             </div>
           </div>
 

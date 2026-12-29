@@ -1422,7 +1422,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   const slider = (name, key) => {
     const id = `${uid}-${name}`;
     const range = make('input', { type: 'range', id, step: 'any', 'data-art-value': name });
-    const number = make('input', { type: 'number', step: 'any', inputmode: 'decimal', 'data-art-value': name, aria: key });
+    const number = make('input', {
+      type: 'number', step: 'any', inputmode: 'decimal', 'data-art-value': name, 'data-select-all': '', aria: key,
+    });
     const row = make('div', { class: 'art-ed-row' }, [make('label', { for: id, text: key }), range, number, make('span', { 'aria-hidden': 'true' }, ['%'])]);
     dom[`${name}Range`] = range;
     dom[`${name}Number`] = number;

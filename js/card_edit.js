@@ -112,6 +112,7 @@ let editingDeckInstance = null;
 // same card is opened again (see stillOpen)
 let openings = 0;
 let openRequests = 0;
+let inputSelectionFrame = null;
 // The split copy's transaction (P02, C01 split) while the dialog edits one, else null:
 // { pending, overrides: Map, commit(edits) -> Promise<boolean>, discard() }
 let transaction = null;
@@ -2555,6 +2556,7 @@ function showScope(item, lang) {
  * once, and nothing in the deck's edits changes. A photo picked here and not saved is dropped.
  */
 function closeDialog(reason = 'dismiss') {
+  cancelInputSelection();
   cancelCustomUpload();
   openRequests++;
   const tx = transaction;
@@ -3054,6 +3056,8 @@ export function initCardEditDialog(options) {
   dom.watermarkTextChoice = $('card-edit-watermark');
   dom.watermarkTextCustom = $('card-edit-watermark-custom');
 
+  wireInputSelection();
+
   // The P07 preview pan target is outside the inert editor fields. Capture
   // before its own listeners, including moves from a captured pointer that
   // started before Add. Leave pointerup/cancel alone to settle the gesture.
@@ -3171,6 +3175,46 @@ export function initCardEditDialog(options) {
   dom.previewRetry?.addEventListener('click', retryPreview);
   for (const id of Object.keys(PICKER_SOURCE_FAMILY)) {
     $(`${id}-retry`)?.addEventListener('click', () => retryPicker($(id)));
+  }
+}
+
+function cancelInputSelection() {
+  if (inputSelectionFrame === null) return;
+  cancelAnimationFrame(inputSelectionFrame);
+  inputSelectionFrame = null;
+}
+
+function wireInputSelection() {
+  const selector = 'input[data-select-all]';
+  let composing = null;
+  const select = (input) => {
+    if (dom.modal.open && input === document.activeElement && input !== composing &&
+        !input.disabled && !input.closest('[hidden], [inert]')) input.select();
+  };
+  dom.form.addEventListener('focusin', ({ target }) => {
+    if (target.matches(selector)) select(target);
+  });
+  dom.form.addEventListener('click', (event) => {
+    const input = event.target;
+    if (!input.matches(selector) || event.button !== 0 || event.detail === 0 || input === composing) return;
+    cancelInputSelection();
+    select(input);
+    // The native click can still move the caret after the event listener runs.
+    inputSelectionFrame = requestAnimationFrame(() => {
+      inputSelectionFrame = null;
+      select(input);
+    });
+  });
+  for (const type of ['pointerdown', 'keydown', 'input', 'focusout', 'compositionstart']) {
+    dom.form.addEventListener(type, cancelInputSelection, true);
+  }
+  dom.form.addEventListener('compositionstart', ({ target }) => {
+    if (target.matches(selector)) composing = target;
+  });
+  for (const type of ['focusout', 'compositionend']) {
+    dom.form.addEventListener(type, ({ target }) => {
+      if (composing === target) composing = null;
+    });
   }
 }
 
