@@ -27,7 +27,7 @@ import { hasImageMaterialCustody } from './controller.js';
 import { validateDeck, defaultKeyOf, DeckStateError, SECTIONS, KINDS } from '../deck_state.js';
 import { formatSetCode } from '../catalog.js';
 import { transferredRestoredOriginal } from '../art_editor.js';
-import { hasUploadedForeground } from '../art_placement.js';
+import { BACKGROUND_FRAME_IDS, hasUploadedForeground } from '../art_placement.js';
 import { rebuildProjectSelection } from '../selection.js';
 import { olderProjectReference } from './reference_lineage.js';
 import {
@@ -1799,6 +1799,31 @@ function checkRequiredTriples(need, listed, declaration, issues) {
   return requires;
 }
 
+const BACKGROUND_FRAME_PREFIX = 'frame:background/';
+
+export function isLegacyBackgroundFrameRequirement(req) {
+  return req.kind === 'frame' && req.version === 'background-frames-1' &&
+    req.id.startsWith(BACKGROUND_FRAME_PREFIX) &&
+    BACKGROUND_FRAME_IDS.includes(req.id.slice(BACKGROUND_FRAME_PREFIX.length));
+}
+
+/** Only the first background frame revision used the same selection with a different trim. */
+async function installedBackgroundFrameRequirements(requires, ctx) {
+  const legacy = requires.filter(isLegacyBackgroundFrameRequirement);
+  if (legacy.length === 0) return [];
+  const authority = await loadCheckedLosslessAuthority();
+  if (ctx.signal?.aborted) throw new ProjectError('cancelled');
+  if (!authority || authority.declarationSha256 !== ctx.declarationSha256) return [];
+  const installed = [];
+  for (const req of legacy) {
+    const row = ctx.declaration?.get(requireKey(req));
+    if (row?.version !== 'background-frames-2' || row.kind !== req.kind || row.id !== req.id ||
+        row.files.length !== 1 || row.files[0].path !== `assets/${sourcePath(req.id, VARIANT_SHARED)}`) continue;
+    installed.push(Object.freeze({ kind: req.kind, id: req.id, version: row.version }));
+  }
+  return Object.freeze(installed);
+}
+
 /**
  * Checks each required triple against the installed declaration and hashes every declared file.
  * Returns Map key → verified bytes by path (for data resources the caller reopens, e.g. C02).
@@ -2259,8 +2284,15 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   const assetNeed = deriveAssetRequirements(records, owners, ctx, assetContext);
   const listedAssets = mode === 'open' ? parts.requires.filter((r) => r.kind !== 'data') : null;
   const assetIssues = new Issues(mode);
-  const assetRequires = checkRequiredTriples(assetNeed, listedAssets, ctx.declaration, assetIssues);
+  let assetRequires = checkRequiredTriples(assetNeed, listedAssets, ctx.declaration, assetIssues);
   assetIssues.finish();
+  // Compare the archive against the derived set before resolving installed material.
+  const installedBackgroundFrames = detachedOpen && mode === 'open'
+    ? await installedBackgroundFrameRequirements(assetRequires, ctx) : [];
+  if (installedBackgroundFrames.length) {
+    const installed = new Map(installedBackgroundFrames.map((req) => [requireKey(req), req]));
+    assetRequires = assetRequires.map((req) => installed.get(requireKey(req)) ?? req);
+  }
   const { selected, optional } = await selectedMaterials(assetNeed, assetRequires, ctx.declaration, records, mode, ctx);
   const restoreMode = mode === 'open' && records.quality.assetMode === 'lossless';
   const readMaterial = materialReader([...selected.values(), ...optional.values()], ctx.readFile, restoreMode, ctx.signal);
@@ -2304,6 +2336,7 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   );
   const checked = { owners, requires, reference, unverified, datasets, language, projectVersion,
     verifiedMaterials, nameRecipeMaterial,
+    ...(installedBackgroundFrames.length ? { installedBackgroundFrames } : {}),
     ...(rebasedSelection === null ? {} : { rebasedSelection }),
     ...(mode === 'save' || projectVersion === CONVERTED_PROJECT_VERSION ? { settingsRevision } : {}) };
   return detachedOpen ? Object.freeze({ ...checked, editorEligibility: assetContext.editorEligibility }) : checked;

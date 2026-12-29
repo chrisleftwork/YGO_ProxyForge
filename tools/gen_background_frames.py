@@ -13,11 +13,12 @@ import random
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 
 SIZE = (813, 1185)
 REPO = Path(__file__).resolve().parents[1]
+LINK_TRIM_SOURCE = REPO / "assets/lossless frames/link frames/Card-link-base.webp"
 FACE_SVGS = {
     "normal": "Card-Monster-Normal.svg",
     "effect": "Card-Monster-Effect.svg",
@@ -58,11 +59,14 @@ STRIPS = {
 }
 
 
-def embedded_paper(svg: Path) -> Image.Image:
-    """Use only the frame paper raster, leaving SVG text and ornament layers out."""
+def embedded_paper(svg: Path, *, pendulum_overlay: bool = False) -> Image.Image:
+    """Use the requested paper raster, leaving SVG text and ornament layers out."""
     root = ET.parse(svg).getroot()
     elements = {node.get("id"): node for node in root.iter() if "id" in node.attrib}
-    paper = elements["Card Background"]
+    if pendulum_overlay:
+        paper = next(node for node in elements["Pendulum Box"] if node.get("id") == "Background")
+    else:
+        paper = elements["Card Background"]
     pattern = elements[paper.attrib["fill"].removeprefix("url(#").removesuffix(")")]
     ref = next(value for key, value in pattern[0].attrib.items() if key.split("}")[-1] == "href")
     raster = elements[ref.removeprefix("#")]
@@ -131,6 +135,20 @@ def artwork_mask(paper: Image.Image, pendulum: bool) -> Image.Image:
     return mask
 
 
+def restore_artwork_trim(background: Image.Image, donor: Image.Image, aperture: Image.Image,
+                         width: int, feather: int) -> None:
+    # Preserve the source bevel only within a narrow band around the opening.
+    # Fade the outermost pixels into the flat paper without copying neighboring boxes.
+    expanded = aperture.point(lambda value: 255 if value < 255 else 0)
+    weights = Image.new("L", SIZE)
+    for radius in range(1, width + 1):
+        expanded = expanded.filter(ImageFilter.MaxFilter(3))
+        if radius >= width - feather + 1:
+            weight = round(255 * (width - radius + 1) / feather)
+            weights = ImageChops.lighter(weights, expanded.point(lambda value: weight if value else 0))
+    background.paste(donor.convert("RGB"), mask=ImageChops.multiply(weights, donor.getchannel("A")))
+
+
 def make_frames(source: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     green = quilt_paper(donor_patches(embedded_paper(source / FRAME_SVGS["spell"]), "stock"), "pendulum:lower")
@@ -138,13 +156,24 @@ def make_frames(source: Path, output: Path) -> None:
     ramp = [round(255 * max(0, min(1, (y - 550) / 348))) for y in range(SIZE[1])]
     gradient.putdata([value for value in ramp for _ in range(SIZE[0])])
     for name, svg in FRAME_SVGS.items():
-        paper = embedded_paper(source / svg)
+        svg = source / svg
+        paper = embedded_paper(svg)
         family = name if name in ("link", "skill") else "stock"
         background = quilt_paper(donor_patches(paper, family), name)
         pendulum = name.startswith("pendulum-")
         if pendulum:
             background.paste(green, (0, 0), gradient)
-        background.putalpha(artwork_mask(paper, pendulum))
+        aperture = artwork_mask(paper, pendulum)
+        if pendulum:
+            # The bottom bevel abuts the scale panel. Keep only its metal edge.
+            restore_artwork_trim(background, embedded_paper(svg, pendulum_overlay=True), aperture, 8, 2)
+        elif name == "link":
+            # The supplied SVG's paper already has arrows baked into it.
+            with Image.open(LINK_TRIM_SOURCE) as donor:
+                restore_artwork_trim(background, donor.convert("RGBA"), aperture, 19, 5)
+        else:
+            restore_artwork_trim(background, paper, aperture, 22, 7)
+        background.putalpha(aperture)
         background.save(output / f"Card-{name}.webp", lossless=True, method=6)
 
 

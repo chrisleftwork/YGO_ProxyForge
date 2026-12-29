@@ -84,6 +84,7 @@ import {
   CONVERTED_PROJECT_VERSION,
   checkDocument,
   checkOpenDocument,
+  isLegacyBackgroundFrameRequirement,
   copyInstalledBytes,
   deckFromRecord,
   deckRecordOf,
@@ -1038,8 +1039,10 @@ export function createProjectController(host, {
         checkPreparation();
         staged = await stageAttachments(input.attachments, archive, { signal, operation, decode });
         checkPreparation();
+        const identifyDeclaration = input.records.quality?.assetMode === 'lossless' ||
+          input.requires.some(isLegacyBackgroundFrameRequirement);
         const { declaration, declarationSha256 } = input.requires.length > 0
-          ? await loadDeclaration(readCurrent ?? readFile(), input.records.quality?.assetMode === 'lossless')
+          ? await loadDeclaration(readCurrent ?? readFile(), identifyDeclaration)
           : { declaration: null, declarationSha256: null };
         checkPreparation();
         checkedInput = await checkOpenDocument(input, {

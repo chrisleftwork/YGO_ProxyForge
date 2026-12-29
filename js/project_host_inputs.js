@@ -765,6 +765,8 @@ export function prepareCheckedMaterialInputs(frame, operation, { isCurrent } = {
     refuse('requires', 'requires', 'verified-material');
   }
   const listed = new Map(checked.requires.map((item) => [keyOf(item), item]));
+  // The checked archive retains its original triples. Join verified bytes to their installed revisions.
+  for (const requirement of checked.installedBackgroundFrames ?? []) listed.set(keyOf(requirement), requirement);
   const expected = new Map();
   const imageNeed = new Map();
   for (const { requirement, copyIds } of requirements) {
