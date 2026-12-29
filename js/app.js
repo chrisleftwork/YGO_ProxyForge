@@ -117,6 +117,7 @@ import { openArtChooser } from './art_chooser.js';
 import { prepareLiveDocumentArt, prepareCheckedDocumentArt, prepareProspectiveArtSource, transferredRestoredOriginal } from './art_editor.js';
 import {
   ART_ACCEPT, ArtSourceError, ATTEMPT_TIMEOUT_MS, artFailureKey, captureGenerated, captureUploadBlob,
+  captureCatalog, captureConvertedCatalog, catalogArtAddress,
 } from './art_sources.js';
 import { cloneGroupImages, defaultGroupImages, sameGroupImages, validateImagesRecord, checkedArtPlan, drawingImageBase,
   checkedUploadWithoutBase, hasUploadedForeground, pdfFrontArtLayers, pdfPictureOwners,
@@ -4594,9 +4595,14 @@ async function openCardCreator() {
   const uid = uidCounter++;
   const item = newItem({ uid, cardJson: createCustomCardJson('normal', uid), editKey: deckIds.group(),
     tileId: deckIds.tile(), copyIds: [deckIds.copy()] });
+  return openProspectiveCreator(item, request, { context: 'new' });
+}
+
+async function openProspectiveCreator(item, request, options, duplicate = null) {
   const creator = { item, request, doc: deckDoc, view: cardView(), languageRevision: langRevision,
     cardId: item.cardJson.id, tileId: item.tileId, copyId: item.copyIds[0], editGroupId: item.editKey,
-    initialCard: item.cardJson, controller: new AbortController(), generation: 0, proposal: null,
+    initialCard: item.cardJson, artIndex: item.artIndex, duplicate,
+    controller: new AbortController(), generation: 0, proposal: null,
     original: null, submitting: false, reservation: Symbol('creator'), artAttempt: null,
     artPreparing: false, artRequired: false, artSelected: false, artOwner: null,
     artDescriptor: null, artCleanup: null, acceptedArtDraft: null };
@@ -4610,6 +4616,9 @@ async function openCardCreator() {
       return prepareCreatorProposal(creator, cardJson);
     },
     prepareArt: (cardJson, options) => prepareCreatorArtwork(creator, cardJson, options),
+    ...(duplicate?.base && item.cardJson.sourceId != null && item.cardJson.card_images?.length > 1 ? {
+      loadArtChoice: (index, isCurrent) => loadDuplicateArtChoice(creator, index, isCurrent),
+    } : {}),
     acceptArtDraft: (draft, isCurrent) => acceptCreatorArtDraft(creator, draft, isCurrent),
     commit: (edits) => finishCreator(creator, edits),
     discard: () => { if (!creator.submitting) cancelCreator(creator); },
@@ -4623,7 +4632,7 @@ async function openCardCreator() {
     }
     if (transaction.isCurrent()) {
       // onCreate selects the existing creator form; its transaction owns Add.
-      await openCardEditDialog(item, { context: 'new', onCreate: appendMadeHere, transaction });
+      await openCardEditDialog(item, { ...options, onCreate: appendMadeHere, transaction });
     }
   } catch (error) {
     if (transaction.isCurrent()) {
@@ -4780,10 +4789,6 @@ function retainPhotoOriginal(url) {
  */
 function openCustomCopy(source, photo) {
   const committedArt = committedArtGroups.get(source.editKey);
-  if (committedArt && !sameGroupImages(committedArt.group, defaultGroupImages())) {
-    setStatus(t(state.lang, 'projectReason', { reason: 'binding-unavailable', slot: 'images' }), 'warn');
-    return;
-  }
   const { cardJson } = source;
   const model = { ...source.model };
   // The form cannot hold "no Level": a monster without one starts at 0, which draws the same
@@ -4796,6 +4801,20 @@ function openCustomCopy(source, photo) {
   // A copy of a real card, or of such a copy, prints that card's set code
   const sourceId = isMadeHere(cardJson) ? cardJson.sourceId : cardJson.id;
   if (sourceId) copy.sourceId = sourceId;
+  const request = editorRequest;
+  const options = { context: 'copy', edits: state.textOverrides.get(editKeyOf(source)) };
+  const duplicate = captureDuplicateArtwork(source, Boolean(sourceId));
+  if (duplicate) {
+    const item = newItem({
+      uid, cardJson: copy, artIndex: model.artIndex, model, editKey: deckIds.group(),
+      tileId: deckIds.tile(), copyIds: [deckIds.copy()],
+    });
+    return openProspectiveCreator(item, request, options, duplicate);
+  }
+  if (committedArt && !sameGroupImages(committedArt.group, defaultGroupImages())) {
+    setStatus(t(state.lang, 'projectReason', { reason: 'binding-unavailable', slot: 'images' }), 'warn');
+    return;
+  }
   // Never share an object URL between two cards: the dialog owns its own URL of the same photo
   // A restored blank may carry a different actual generated original. Keep
   // that picture on a user-created derivative through the existing photo path.
@@ -4807,14 +4826,49 @@ function openCustomCopy(source, photo) {
   const art = photo ? URL.createObjectURL(photo) : null;
   const item = newItem({ uid, cardJson: copy, artIndex: model.artIndex, model, editKey: deckIds.group() });
   invalidateMarkedLiveFrontCohort();
-  const request = editorRequest;
   return openCardEditDialog(item, {
-    context: 'copy',
-    art,
-    // The source group's record, so the copy starts from its choices (dormant ones included, P05)
-    edits: state.textOverrides.get(editKeyOf(source)),
+    ...options, art, artUnavailable: true,
     commitCopy: (submission) => commitCustomCopy(item, source, request, submission),
   });
+}
+
+/** Retain the source picture and placement in the duplicate's own draft.
+ * A sourced custom card uses a local foreground, not the catalog tile's base
+ * receipt. The exact copied bytes are independently checked by the new owner.
+ */
+function captureDuplicateArtwork(source, sourced) {
+  const publication = imagePublication;
+  if (!publication || !imageFrameIsCurrent(publication.frame) || tilesById.get(source.tileId) !== source) return null;
+  try {
+    const { record, originals } = publication.publication.capture();
+    const tile = record.byTile.find((row) => row.tileId === source.tileId);
+    const row = record.byEdit.find((row) => row.editGroupId === source.editKey);
+    if (!tile || !row || !imageFrameIsCurrent(publication.frame)) return null;
+    const group = cloneGroupImages(row);
+    if (sourced) {
+      const attachmentId = group.foreground?.attachmentId ?? tile.base?.attachmentId;
+      if (!attachmentId) return null;
+      group.foreground = { origin: 'upload', attachmentId };
+    }
+    const selected = new Map();
+    const base = tile.base ?? (sourced ? group.foreground : null);
+    const baseDataUrl = !sourced && base ? compositionRows.get(source)?.imageSource?.base?.dataUrl : null;
+    if (!sourced && base && !baseDataUrl?.startsWith('data:image/png;base64,')) return null;
+    for (const ref of [base, group.foreground, group.background]) {
+      if (!ref) continue;
+      const bytes = originals.get(ref.attachmentId);
+      if (!(bytes instanceof Uint8Array) || !bytes.byteLength) return null;
+      selected.set(ref.attachmentId, bytes);
+    }
+    const printed = sourced && !source.cardJson.card_images
+      ? compositionRows.get(source)?.printedSource : null;
+    if (sourced && !source.cardJson.card_images && (!printed?.sourceId || !printed.sourcePrintedOriginal ||
+        !Number.isSafeInteger(printed.setNumber) || printed.setNumber <= 0)) return null;
+    return { source, group, originals: selected, base, baseDataUrl, printed };
+  } catch (error) {
+    console.warn('[Creator] Duplicate artwork capture unavailable:', error);
+    return null;
+  }
 }
 
 /** Publish the editor's detached copy only after its new group and resources
@@ -4982,9 +5036,29 @@ async function duplicateCard(item) {
     const request = beginEditorRequest();
     if (request === null) return;
     await trackEditorOpening(async () => {
+      const doc = deckDoc;
+      const current = () => request === editorRequest && doc === deckDoc && !dom.cardEditModal.open && sourceReady();
       try {
         const original = await photo;
-        if (request === editorRequest && !dom.cardEditModal.open && sourceReady()) await openCustomCopy(item, original);
+        if (!current()) return;
+        // A visible card can precede checked image publication. Let preparation
+        // for this exact donor finish before offering the detached artwork editor.
+        const preparing = imagePreparation;
+        if (preparing?.frame.doc === doc && preparing.frame.tiles.some(({ tileId }) => tileId === item.tileId) &&
+            (!imagePublication || !imageFrameIsCurrent(imagePublication.frame))) {
+          const message = t(state.lang, 'artStatusLoading');
+          const previous = { message: dom.statusMessage.textContent, type: statusType, notes: deckSummaryNotes };
+          const owner = statusOwner;
+          setStatus(message);
+          try {
+            await preparing.done;
+          } finally {
+            if (request === editorRequest && statusOwner === owner && dom.statusMessage.textContent === message) {
+              setStatus(previous.message, previous.type, previous.notes);
+            }
+          }
+        }
+        if (current()) await openCustomCopy(item, original);
       } catch (err) {
         console.error(err);
       }
@@ -11474,8 +11548,7 @@ function creatorIsCurrent(creator) {
 function creatorArtIsCurrent(creator) {
   const { item } = creator;
   return creatorIsCurrent(creator) && item.cardJson === creator.initialCard &&
-    item.cardJson.customCard === 'normal' && item.customArtUrl === null &&
-    item.artIndex === 0 && item.restoredSource == null;
+    item.customArtUrl === null && item.artIndex === creator.artIndex && item.restoredSource == null;
 }
 
 function releaseCreatorArtSource(owner) {
@@ -11511,30 +11584,88 @@ function cancelCreator(creator) {
   releasePhoto(creator.item.customArtUrl);
 }
 
+/** Check one gallery image for the detached custom copy before retiring its
+ * current draft. Converted bytes become an independent local foreground. */
+async function loadDuplicateArtChoice(creator, index, isCurrent) {
+  const { duplicate, initialCard, controller: { signal } } = creator;
+  const descriptor = creator.artDescriptor;
+  const current = () => descriptor?.isCurrent() && isCurrent() === true &&
+    tilesById.get(duplicate.source.tileId) === duplicate.source;
+  const artworkId = artworkIdAt(initialCard, index);
+  if (!current() || !artworkId || artIndexOfId(initialCard, artworkId) !== index) return null;
+  if (index === creator.artIndex) {
+    const choice = { index, base: duplicate.base, originals: duplicate.originals };
+    creator.pendingGalleryChoice = choice;
+    return choice;
+  }
+  const ready = getReferenceState();
+  const canonical = ready?.view?.resolve(String(initialCard.sourceId));
+  const address = catalogArtAddress(initialCard, artworkId);
+  const referenceCurrent = () => current() && getReferenceState() === ready;
+  if (ready?.state !== 'ready' || !['primary', 'alias'].includes(canonical?.match) ||
+      ready.view.artwork(canonical.canonicalId, artworkId) !== artworkId || !address) return null;
+  let id;
+  let bytes;
+  try {
+    const captured = await captureCatalog(address, { signal });
+    id = captured.id;
+    bytes = captured.bytes;
+  } catch (error) {
+    if (!referenceCurrent() || !(error instanceof ArtSourceError) ||
+        error.kind !== 'unavailable' || !error.retryable ||
+        ready.view.tokenStatus(canonical.canonicalId) !== 'nonToken') return null;
+    const request = Object.freeze({
+      requestId: Symbol('duplicate-gallery'), cardJson: immutablePdfValue(initialCard),
+      artworkId, selectedIndex: index, selectedAddress: address,
+      requestAddress: buildCorsSafeImageUrls(address).primary,
+    });
+    try {
+      const captured = await captureConvertedCatalog(request, {
+        signal, isCurrent: (requestId) => requestId === request.requestId && referenceCurrent(),
+      });
+      id = captured.attachment.id;
+      bytes = captured.copyBytes();
+    } catch {
+      return null;
+    }
+  }
+  if (!referenceCurrent() || !bytes) return null;
+  const choice = { index, base: { artworkId: null, attachmentId: id }, originals: new Map([[id, bytes]]), ready };
+  creator.pendingGalleryChoice = choice;
+  return choice;
+}
+
 /** Build a real detached C01 addition for the selected local type. The
  * reservation, rather than a committed tile, owns its source and IDs. */
-async function prepareCreatorProposal(creator, cardJson) {
+async function prepareCreatorProposal(creator, cardJson, choice = null) {
   const { item } = creator;
+  const { duplicate } = creator;
+  const selected = choice ?? creator.galleryChoice;
+  const artIndex = selected?.index ?? creator.artIndex;
   if (!creatorIsCurrent(creator) || !isCustomCard(cardJson) || cardJson.id !== creator.cardId ||
-      cardJson.sourceId != null || cardJson.card_images) {
+      (!duplicate && (cardJson.sourceId != null || cardJson.card_images))) {
     throw new ProjectError('changed');
   }
   const card = immutablePdfValue(cardJson);
-  const section = sectionForMadeHere({ cardJson: card }, currentDestination());
+  const sectionForCreator = () => duplicate?.source.section ?? sectionForMadeHere({ cardJson: card }, currentDestination());
+  const section = sectionForCreator();
   const previous = creator.proposal;
-  if (previous?.isCurrent() && sameSourceValue(previous.card, card)) return previous;
+  if (previous?.isCurrent() && previous.artIndex === artIndex && sameSourceValue(previous.card, card)) return previous;
   const generation = ++creator.generation;
   creator.proposal = null;
-  const current = () => creatorIsCurrent(creator) && generation === creator.generation &&
-    section === sectionForMadeHere({ cardJson: card }, currentDestination());
+  const current = () => creatorIsCurrent(creator) && generation === creator.generation && section === sectionForCreator();
   const next = appendTiles(creator.doc, [{ section, kind: 'custom', canonicalId: null,
     artworkId: null, rawPasscode: null, qty: 1, defaultKey: null, editGroupId: item.editKey }], {
     ...deckIds, copy: () => item.copyIds[0], tile: () => item.tileId,
-  }).doc;
-  const base = await generateCurrentModel({ cardJson: card, artIndex: 0 }, creator.view);
+  }, { after: duplicate?.source.tileId ?? null }).doc;
+  let base = await generateCurrentModel({ cardJson: card, artIndex,
+    restoredSource: duplicate?.baseDataUrl ? { dataUrl: duplicate.baseDataUrl } : null }, creator.view);
+  if (duplicate?.printed) {
+    base = checkedCustomCreatorBase(base, { ...duplicate.printed, tileId: item.tileId, language: creator.view.lang });
+  }
   if (!current()) throw new ProjectError('changed');
   let original = creator.original;
-  if (original?.dataUrl !== base.artworkUrl) {
+  if (card.sourceId == null && !duplicate?.base && original?.dataUrl !== base.artworkUrl) {
     // This is the actual generated reset artwork shared by unsourced types.
     // A failure does not qualify a prospective C07 source; the existing
     // ordinary creator can still add its card through the legacy path.
@@ -11561,7 +11692,9 @@ async function prepareCreatorProposal(creator, cardJson) {
       return new Uint8Array(original.captured.bytes);
     },
   }) : null;
-  proposal = Object.freeze({ doc: next, card, section, base: immutablePdfValue(base), source,
+  proposal = Object.freeze({ doc: next, card, section, artIndex, base: immutablePdfValue(base), source,
+    ...(duplicate ? { duplicateArt: { group: duplicate.group, originals: selected?.originals ?? duplicate.originals,
+      base: selected?.base ?? duplicate.base, replaceForeground: choice !== null } } : {}),
     tileId: item.tileId, editGroupId: item.editKey, copyIds: Object.freeze([...item.copyIds]), isCurrent });
   creator.proposal = proposal;
   return proposal;
@@ -11586,7 +11719,7 @@ function acceptCreatorArtDraft(creator, draft, isCurrent) {
 /** Prepare the selected type's genuine artwork owner within this reservation.
  * A failed replacement may retry the same accepted P07 snapshot after its old
  * opening has retired, but never invent a replacement draft or source. */
-async function prepareCreatorArtwork(creator, cardJson, { previousDraft = null, isCurrent } = {}) {
+async function prepareCreatorArtwork(creator, cardJson, { previousDraft = null, choice = null, isCurrent } = {}) {
   const callerCurrent = () => {
     try {
       return creatorArtIsCurrent(creator) && typeof isCurrent === 'function' && isCurrent() === true;
@@ -11596,6 +11729,8 @@ async function prepareCreatorArtwork(creator, cardJson, { previousDraft = null, 
   };
   if (!callerCurrent()) return { ok: false, reason: 'stale' };
   if (creator.submitting || creator.artPreparing) return { ok: false, reason: 'refused' };
+  if (choice && (choice !== creator.pendingGalleryChoice ||
+      (choice.ready && choice.ready !== getReferenceState()))) return { ok: false, reason: 'refused' };
   const initial = !creator.artRequired && !creator.artSelected;
   creator.artRequired = true;
   if (!isCustomCard(cardJson) || !sameSourceValue(cardJson, { ...creator.initialCard, customCard: cardJson.customCard }) ||
@@ -11618,14 +11753,14 @@ async function prepareCreatorArtwork(creator, cardJson, { previousDraft = null, 
     if (!requestCurrent()) return { ok: false, reason: 'stale' };
     let proposal;
     try {
-      proposal = await prepareCreatorProposal(creator, cardJson);
+      proposal = await prepareCreatorProposal(creator, cardJson, choice);
     } catch (error) {
       if (!requestCurrent()) return { ok: false, reason: 'stale' };
       if (error instanceof DeckStateError && error.code === 'capacity') return unavailable();
       throw error;
     }
     if (!requestCurrent() || !proposal.isCurrent()) return { ok: false, reason: 'stale' };
-    if (!proposal.source) return unavailable();
+    if (!proposal.source && !proposal.duplicateArt) return unavailable();
     const sourceCurrent = (offered, reservation, ownerSignal) => offered === proposal &&
       reservation === creator.reservation && ownerSignal === signal &&
       requestCurrent() && proposal.isCurrent();
@@ -11653,6 +11788,10 @@ async function prepareCreatorArtwork(creator, cardJson, { previousDraft = null, 
         sourceCurrent(proposal, creator.reservation, signal),
     });
     creator.artDescriptor = descriptor;
+    if (choice) {
+      creator.galleryChoice = choice;
+      creator.pendingGalleryChoice = null;
+    }
     creator.artSelected = true;
     return descriptor;
   } catch (error) {
@@ -11808,10 +11947,21 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
     captureCompositionRow(key, base, acceptedEdits);
     const assertTypography = await prepareEditedTypography(key, base, acceptedEdits, view, assetMode);
     if (!current()) return stale();
-    const group = immutablePdfValue(artDraft.group());
+    let group = artDraft.group();
     const values = artDraft.values();
     if (validateImagesRecord({ byEdit: [{ ...group, editGroupId: key }] }).length ||
         !sameGroupImages(group, cloneGroupImages(values))) return refused();
+    const sourced = proposal.card.sourceId != null;
+    // Reset in a sourced duplicate restores the original picture as its
+    // locally retained foreground, without the donor's catalog receipt.
+    if (sourced && group.foreground === null && proposal.duplicateArt?.base) {
+      const { attachmentId } = proposal.duplicateArt.base;
+      const foreground = { origin: 'upload', attachmentId };
+      group = { ...group, foreground };
+      values.foreground = { ...foreground, bytes: proposal.duplicateArt.originals.get(attachmentId) };
+    }
+    if (sourced && (!creator.duplicate || !hasUploadedForeground(group))) return refused();
+    group = immutablePdfValue(group);
     const retained = { ...group };
     for (const layer of ['foreground', 'background']) {
       const ref = group[layer];
@@ -11825,20 +11975,20 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
       retained[layer] = Object.freeze({ ...ref, bytes: copy });
     }
 
-    // The reset base really came from this selected mapper call and was
-    // independently checked by the prospective owner. Keep its original
-    // bytes, including when a foreground completely obscures it.
-    const source = proposal.source;
-    if (!source || source.cardJson !== proposal.card || source.artworkId !== null ||
-        source.kind !== 'generated' || source.dataUrl !== base.artworkUrl) return refused();
-    const baseBytes = source.copyBytes();
-    if (!(baseBytes instanceof Uint8Array) || baseBytes.byteLength !== source.byteLength || !baseBytes.byteLength) {
-      return refused();
+    // An independent sourced derivative keeps its local foreground. For other
+    // creators the checked reset base remains embedded, even under a photo.
+    const bases = new Map();
+    if (!sourced) {
+      const inherited = creator.duplicate?.base;
+      const source = proposal.source;
+      const bytes = inherited ? creator.duplicate.originals.get(inherited.attachmentId) : source?.copyBytes();
+      const expectedId = inherited?.attachmentId ?? source?.attachmentId;
+      if (!(bytes instanceof Uint8Array) || !bytes.byteLength || !expectedId) return refused();
+      const baseId = await attachmentIdOf(bytes);
+      if (!current()) return stale();
+      if (baseId !== expectedId) return refused();
+      bases.set(item.tileId, Object.freeze({ artworkId: null, attachmentId: baseId, bytes }));
     }
-    const baseId = await attachmentIdOf(baseBytes);
-    if (!current()) return stale();
-    if (baseId !== source.attachmentId) return refused();
-    const hiddenBase = Object.freeze({ artworkId: null, attachmentId: baseId, bytes: baseBytes });
 
     const tile = tileOf(proposal.doc, item.tileId);
     if (!tile || tile.editGroupId !== key || tile.qty !== 1 || tile.copyIds[0] !== creator.copyId ||
@@ -11862,8 +12012,7 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
         return !owner.sourceReady || !owner.targetReady || owner.item.drawn || owner.item.qualityRefreshing;
       })) return refused();
       nextArt = new Map(committedArtGroups);
-      nextArt.set(key, Object.freeze({ group, values: Object.freeze(retained),
-        bases: new Map([[tile.tileId, hiddenBase]]) }));
+      nextArt.set(key, Object.freeze({ group, values: Object.freeze(retained), bases }));
     }
     if (!current() || (assertTypography && (assetMode !== state.assetMode || !sameSourceValue(view, cardView())))) {
       return stale();
@@ -11876,6 +12025,13 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
     // an accepted selected type without its corresponding group and copy.
     quantityViewIncomplete = true;
     item.cardJson = proposal.card;
+    item.artIndex = proposal.artIndex;
+    if (creator.duplicate?.printed || creator.duplicate?.baseDataUrl) {
+      const { printed } = creator.duplicate;
+      if (printed) checkedLocalBases.set(base, Object.freeze({ cardJson: item.cardJson, printedSource: printed }));
+      item.restoredSource = Object.freeze({ cardJson: item.cardJson, base, uploadOnly: Boolean(printed),
+        lang: view.lang, magic: view.useMagicWording, showNormal: view.showNormal, dataUrl: base.artworkUrl });
+    }
     state.textOverrides = nextEdits;
     committedArtGroups = nextArt;
     await publishCreator(creator, proposal, base, displayPaint);

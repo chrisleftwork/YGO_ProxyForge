@@ -1710,12 +1710,20 @@ function syncArtSwitch() {
  * and a photo picked here is dropped. Save makes the step the card's own.
  */
 async function stepCustomArt(delta) {
-  if (artOpening || !custom || custom.prospective) return;
+  if (!custom || saving) return;
   const opened = custom;
+  const count = editingItem.cardJson.card_images?.length;
+  if (!(count > 1)) return;
+  const artIndex = (opened.artIndex + delta + count) % count;
+  if (opened.prospective) {
+    if (artOpening?.ready && opened.prospective.tx.loadArtChoice) {
+      await switchProspectiveType(opened.type, artIndex);
+    }
+    return;
+  }
+  if (artOpening) return;
   cancelCustomUpload();
   syncSaveButton();
-  const count = editingItem.cardJson.card_images.length;
-  const artIndex = (opened.artIndex + delta + count) % count;
   opened.artIndex = artIndex;
   syncArtSwitch();
   const bases = await mapCustomBases(editingItem.cardJson, artIndex);
@@ -1903,6 +1911,8 @@ function syncProspectiveControls() {
   dom.cardType.disabled = busy;
   dom.legendaryStats.disabled = busy;
   dom.editFields.inert = busy;
+  dom.artPrevBtn.disabled = busy;
+  dom.artNextBtn.disabled = busy;
   syncSaveButton();
   dom.resetAllBtn.disabled = true;
 }
@@ -1923,7 +1933,7 @@ function switchCustomType(type) {
 // Prepare only through the real reservation. The request predicate is already
 // valid during preparation; the returned descriptor adds proposal/source
 // currentness once it exists. A later attempt revokes this one.
-async function prepareCreatorArt(state, card) {
+async function prepareCreatorArt(state, card, choice = null) {
   const attempt = {};
   state.attempt = attempt;
   const isCurrent = () => state.attempt === attempt && state.current();
@@ -1931,7 +1941,7 @@ async function prepareCreatorArt(state, card) {
     if (typeof state.tx.prepareArt !== 'function' || typeof state.tx.acceptArtDraft !== 'function' ||
         typeof host.commitArtEdits !== 'function') return { ok: false, reason: 'refused' };
     if (!isCurrent()) return { ok: false, reason: 'stale' };
-    const result = await state.tx.prepareArt(card, { previousDraft: state.carry, isCurrent });
+    const result = await state.tx.prepareArt(card, { previousDraft: state.carry, choice, isCurrent });
     if (!isCurrent()) return { ok: false, reason: 'stale' };
     if (result?.ok !== true) {
       return { ok: false, reason: result?.ok === false &&
@@ -1960,16 +1970,37 @@ async function prepareCreatorArt(state, card) {
   }
 }
 
-async function switchProspectiveType(type) {
+async function switchProspectiveType(type, artIndex = null) {
   const opened = custom;
   const state = opened.prospective;
-  if (saving || state.pending || (type === opened.type && artOpening?.ready)) {
+  if (saving || state.pending || (artIndex === null && type === opened.type && artOpening?.ready)) {
     selectCustomType(opened.type);
     return;
   }
   if (!state.current()) {
     closeDialog('dismiss');
     return;
+  }
+  let choice = null;
+  if (artIndex !== null) {
+    const bound = artOpening;
+    const current = () => custom === opened && state.current() && bound?.current();
+    state.pending = true;
+    syncProspectiveControls();
+    setArtNotice(dom.artCommitNotice, 'artStatusLoading');
+    try {
+      choice = await state.tx.loadArtChoice(artIndex, current);
+    } catch (error) {
+      console.warn('[CardEdit] Duplicate artwork selection unavailable:', error);
+    } finally {
+      if (custom === opened) {
+        state.pending = false;
+        syncProspectiveControls();
+      }
+    }
+    if (!current()) return;
+    setArtNotice(dom.artCommitNotice, choice ? null : 'artEditorUnavailable');
+    if (!choice) return;
   }
   if (artOpening?.ready) {
     try {
@@ -2011,7 +2042,7 @@ async function switchProspectiveType(type) {
     }
     state.descriptor = null;
     const card = { ...state.item.cardJson, customCard: type };
-    const result = await prepareCreatorArt(state, card);
+    const result = await prepareCreatorArt(state, card, choice);
     if (custom !== opened) return;
     if (!state.current() || result.reason === 'stale') {
       closeDialog('dismiss');
@@ -2024,6 +2055,10 @@ async function switchProspectiveType(type) {
     state.descriptor = result;
     state.selected = true;
     applyCustomType(type, result.proposal.base);
+    if (choice) {
+      opened.artIndex = result.proposal.artIndex;
+      syncArtSwitch();
+    }
     startArtOpening(result.artSource, state.item, result.proposal.base, result);
     if (artOpening.ready) state.carry = null;
   } catch (error) {
@@ -2222,7 +2257,7 @@ export async function openCardEditDialog(item, options = null) {
   const tx = options?.transaction ?? null;
   let artSource = null;
   let requiresArt = false;
-  let initialArtUnavailable = false;
+  let initialArtUnavailable = create?.artUnavailable === true;
   if (!create) {
     try {
       requiresArt = host.requiresArtSource?.(item) === true;
@@ -2266,10 +2301,9 @@ export async function openCardEditDialog(item, options = null) {
       return;
     }
     let prospective = null;
-    // Only a new, unsourced card with the prospective reservation capability
-    // may enter this path. The ordinary creator and sourced Copy stay intact.
-    if (create?.context === 'new' && item.cardJson.sourceId == null && !item.cardJson.card_images && tx &&
-        ('prepareArt' in tx || 'acceptArtDraft' in tx)) {
+    // Only a real prospective reservation can give an uncommitted tile its
+    // own independently retained artwork draft.
+    if (create && tx && ('prepareArt' in tx || 'acceptArtDraft' in tx)) {
       prospective = { tx, item, attempt: null, descriptor: null, selected: false, carry: null, pending: false,
         current: () => request === openRequests && deckInstance === host.getDeckInstance?.() && tx.isCurrent?.() === true };
       const prepared = retryArtCleanup() ? await prepareCreatorArt(prospective, item.cardJson)
@@ -2295,7 +2329,7 @@ export async function openCardEditDialog(item, options = null) {
       }
     }
     base = bases[type];
-    current = { ...(prospective?.descriptor ? base : item.model || base) };
+    current = { ...(prospective?.descriptor && create.context !== 'copy' ? base : item.model || base) };
     if (options?.transaction || create?.context === 'copy') {
       delete current.descAccepted;
       delete current.pendDescAccepted;
@@ -2431,12 +2465,14 @@ export async function openCardEditDialog(item, options = null) {
   for (const btn of [dom.artUploadBtn, dom.artResetBtn]) btn.setAttribute('aria-label', btn.title);
   dom.artResetBtn.hidden = !custom?.art;
   if (custom) syncArtSwitch();
+  dom.artPrevBtn.disabled = false;
+  dom.artNextBtn.disabled = false;
   dom.cardType.disabled = checkedArt && !custom?.prospective && !custom?.checkedType;
   dom.legendaryStats.disabled = dom.cardType.disabled;
   dom.artUploadBtn.hidden = checkedArt;
   if (checkedArt) {
     dom.artResetBtn.hidden = true;
-    dom.artSwitch.hidden = true;
+    if (!custom?.prospective?.tx.loadArtChoice) dom.artSwitch.hidden = true;
   }
   writeForm(base, current);
   formBase = custom ? null : base;

@@ -581,7 +581,7 @@ export function documentArtFromRecord(store, data, staged, { label = 'prepared',
   return art;
 }
 
-/** Own the genuine generated base of one reserved, unsourced creator tile.
+/** Own the retained artwork of one reserved custom creator tile.
  * The P02 reservation supplies its actual committed parent and exact prospective
  * proposal; neither the existing deck nor its publication is used as a mutable
  * art document. An optional earlier draft is a real P07 capture expressly
@@ -590,7 +590,7 @@ export function documentArtFromRecord(store, data, staged, { label = 'prepared',
 export async function prepareProspectiveArtSource(proposal, {
   parentDoc, reservation, signal, isCurrent, previousDraft, acceptsDraft,
 } = {}) {
-  const { doc, card, base, source: original, tileId, editGroupId, copyIds } = proposal ?? {};
+  const { doc, card, base, source: original, duplicateArt, tileId, editGroupId, copyIds } = proposal ?? {};
   if (!proposal || !Object.isFrozen(proposal) || typeof proposal.isCurrent !== 'function' ||
       reservation === null || !['object', 'symbol'].includes(typeof reservation) ||
       (typeof reservation === 'object' && !Object.isFrozen(reservation)) ||
@@ -629,14 +629,10 @@ export async function prepareProspectiveArtSource(proposal, {
     if (!current()) throw new ArtStateError('changed', { tileId, editGroupId, reason: 'creator-reservation' });
   };
   requireCurrent();
-  if (!card || !Object.isFrozen(card) || !Object.isFrozen(base) || typeof card.id !== 'string' ||
+  if (!card || !Object.isFrozen(card) || !base || !Object.isFrozen(base) || typeof card.id !== 'string' ||
       card.id === '' || typeof card.customCard !== 'string' ||
-      card.customCard === '' || card.sourceId != null || card.card_images || base?.id !== card.id ||
-      !original || !Object.isFrozen(original) || original.kind !== 'generated' ||
-      original.artworkId !== null || original.cardJson !== card ||
-      original.mime !== 'image/png' || typeof original.dataUrl !== 'string' ||
-      !original.dataUrl.startsWith('data:image/png;base64,') || original.dataUrl !== base.artworkUrl ||
-      base.artworkFallbackUrl !== '' || typeof original.copyBytes !== 'function') {
+      card.customCard === '' || base.id !== card.id ||
+      (!duplicateArt && (card.sourceId != null || card.card_images))) {
     throw new ArtStateError('missing-base', { tileId, reason: 'creator-original' });
   }
 
@@ -654,22 +650,53 @@ export async function prepareProspectiveArtSource(proposal, {
     return previous;
   };
   const previous = requirePrevious();
-  const checked = await captureGenerated(original.dataUrl, { signal });
-  requireCurrent();
-  const received = original.copyBytes();
-  const bytes = received instanceof Uint8Array ? new Uint8Array(received) : null;
-  requireCurrent();
-  if (checked.id !== original.attachmentId || checked.mime !== original.mime ||
-      checked.byteLength !== original.byteLength || checked.widthPx !== original.widthPx ||
-      checked.heightPx !== original.heightPx || bytes === null ||
-      bytes.byteLength !== checked.byteLength || bytes.some((byte, i) => byte !== checked.bytes[i])) {
-    throw new ArtStateError('invalid', { tileId, reason: 'creator-original' });
+  const group = cloneGroupImages(previous?.group ?? duplicateArt?.group ?? defaultGroupImages());
+  const entries = new Map();
+  let baseId = duplicateArt?.base?.attachmentId ?? null;
+  if (duplicateArt) {
+    if (duplicateArt.replaceForeground && baseId !== null) {
+      group.foreground = { origin: 'upload', attachmentId: baseId };
+      for (const mode of MODES) group[mode].foreground = defaultLayer();
+    }
+    if (!(duplicateArt.originals instanceof Map) ||
+        validateImagesRecord({ byEdit: [{ editGroupId, ...group }] }).length ||
+        (card.sourceId != null && (baseId === null || (group.foreground && group.foreground.origin !== 'upload')))) {
+      throw new ArtStateError('invalid', { tileId, reason: 'creator-original' });
+    }
+    for (const { attachmentId } of [duplicateArt.base, ...(!previous ? [group.foreground, group.background] : [])].filter(Boolean)) {
+      if (entries.has(attachmentId)) continue;
+      const captured = await captureBytes(duplicateArt.originals.get(attachmentId), { signal });
+      requireCurrent();
+      if (captured.id !== attachmentId) throw new ArtStateError('invalid', { tileId, reason: 'creator-original' });
+      entries.set(attachmentId, captured);
+    }
+  }
+  if (baseId === null && card.sourceId == null) {
+    if (!original || !Object.isFrozen(original) || original.kind !== 'generated' ||
+        original.artworkId !== null || original.cardJson !== card ||
+        original.mime !== 'image/png' || typeof original.dataUrl !== 'string' ||
+        !original.dataUrl.startsWith('data:image/png;base64,') || original.dataUrl !== base.artworkUrl ||
+        base.artworkFallbackUrl !== '' || typeof original.copyBytes !== 'function') {
+      throw new ArtStateError('missing-base', { tileId, reason: 'creator-original' });
+    }
+    const checked = await captureGenerated(original.dataUrl, { signal });
+    requireCurrent();
+    const received = original.copyBytes();
+    const bytes = received instanceof Uint8Array ? new Uint8Array(received) : null;
+    requireCurrent();
+    if (checked.id !== original.attachmentId || checked.mime !== original.mime ||
+        checked.byteLength !== original.byteLength || checked.widthPx !== original.widthPx ||
+        checked.heightPx !== original.heightPx || bytes === null ||
+        bytes.byteLength !== checked.byteLength || bytes.some((byte, i) => byte !== checked.bytes[i])) {
+      throw new ArtStateError('invalid', { tileId, reason: 'creator-original' });
+    }
+    baseId = checked.id;
+    entries.set(baseId, checked);
   }
   requirePrevious();
 
   const store = createArtStore();
-  const group = previous ? cloneGroupImages(previous.group) : defaultGroupImages();
-  const retained = store.checkedHolder([checked, ...(previous?.entries ?? [])], { label: 'creator-art' });
+  const retained = store.checkedHolder([...entries.values(), ...(previous?.entries ?? [])], { label: 'creator-art' });
   let listening = false;
   let cleanupFailure = null;
   const release = () => {
@@ -699,7 +726,8 @@ export async function prepareProspectiveArtSource(proposal, {
       kind: 'prospective', doc, operation: proposal, reservation, tileId, editGroupId, copyIds,
     });
     editorSources.set(token, {
-      store, base: { artworkId: null, attachmentId: checked.id }, group, isCurrent: current, parentDoc,
+      store, base: { artworkId: null, attachmentId: baseId }, group, isCurrent: current, parentDoc,
+      localForegroundOnly: Boolean(duplicateArt && card.sourceId != null),
     });
     signal.addEventListener('abort', onAbort, { once: true });
     listening = true;
@@ -1397,6 +1425,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.fileBtn = button('artChooseFile', 'file');
     dom.linkInput = make('input', { type: 'text', inputmode: 'url', id: `${uid}-link`, autocomplete: 'off', spellcheck: 'false' });
     dom.loadBtn = button('artLoad', 'load');
+    dom.linkLabel = make('label', { for: `${uid}-link`, text: 'artLinkLabel' });
     dom.status = make('p', { role: 'status', 'aria-live': 'polite', class: 'art-ed-status' });
     dom.retryBtn = button('artRetry', 'retry');
     dom.dismissBtn = button('artDismiss', 'dismiss');
@@ -1406,7 +1435,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.source = make('div', { class: 'art-ed-source' }, [
       dom.fileInput,
       dom.fileBtn,
-      make('label', { for: `${uid}-link`, text: 'artLinkLabel' }),
+      dom.linkLabel,
       dom.linkInput,
       dom.loadBtn,
       dom.status,
@@ -1571,6 +1600,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   }
 
   function loadLink() {
+    if (session.localForegroundOnly && role() === 'foreground') return;
     const text = dom.linkInput.value.trim();
     if (!text) return;
     load(role(), (signal) => captureLink(text, { ...linkOptions, signal }));
@@ -2043,6 +2073,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     for (const input of dom.mode.querySelectorAll('input')) input.checked = input.value === s.group.mode;
 
     const which = role();
+    const localForeground = s.localForegroundOnly && which === 'foreground';
+    dom.linkLabel.hidden = localForeground;
+    dom.linkInput.hidden = localForeground;
+    dom.loadBtn.hidden = localForeground;
     const error = s.intake.failure(which) ?? s.failure;
     const v = viewOf(which);
     if (s.intake.pending(which)) dom.status.textContent = t('artStatusLoading');
@@ -2189,6 +2223,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         store: activeStore,
         isCurrent,
         isOpeningCurrent: context.isCurrent,
+        localForegroundOnly: source?.localForegroundOnly === true ||
+          Boolean(source && base === null && initial.foreground?.origin === 'upload'),
         keepPlacementWhileWaiting: Boolean(source && token.kind !== 'prospective' && context.keepPlacementWhileWaiting),
         group: initial,
         inactiveFrameRegions: new Map(),
