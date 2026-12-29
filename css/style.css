@@ -1325,6 +1325,39 @@ select:focus {
   overflow-wrap: anywhere;
 }
 
+.art-ed-background-values:not([hidden]),
+.art-ed-background-rgb {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.art-ed-background-values:not([hidden]) {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.art-ed-background-rgb {
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.art-ed-background-values label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.78rem;
+}
+
+.art-ed-background-values input {
+  min-width: 0;
+  width: 100%;
+}
+
+.art-ed-background-values input[type='color'] {
+  width: 4rem;
+  min-height: 2rem;
+}
+
 .art-ed-source {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

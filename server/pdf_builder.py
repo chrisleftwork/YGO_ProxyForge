@@ -302,7 +302,7 @@ class NativeFrontMaterialLease:
             raise PdfRequestError("The checked artwork owner is not valid.")
         values = art_value["values"]
         identity = (art_value["mode"] == "normal" and art_value["background"] is None
-                    and frame_is_opaque(values)
+                    and "backgroundColor" not in values and frame_is_opaque(values)
                     and values["foreground"] == {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1})
         if art_value["identity"] != identity:
             raise PdfRequestError("The checked artwork owner is not valid.")

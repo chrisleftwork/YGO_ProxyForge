@@ -650,21 +650,21 @@ def _ink_contrast_halo(image, own, close_image):
 
 
 def _frame_region_passes(model, regions, frame_clip):
-    # Mirror frameRegionPasses. Use the native name aperture, stepped effect
-    # corners, and the inset on each approved Pendulum size/style surface.
+    # Mirror frameRegionPasses. Include the effect box bevels and shadows.
     left, top, width, height = frame_clip or OVERFRAME_RECT
     right = left + width
     title_rects = [(44, 47, 726, 91)]
-    styled_pendulum = model["isPendulum"] and model["frameStyle"] != "auto"
-    if styled_pendulum:
-        effect_rects = [(56, 888, 701, 8), (48, 896, 717, 212), (56, 1108, 701, 8)]
+    styled = model["frameStyle"] != "auto"
+    if model["frameType"] == "skill":
+        effect_rects = [(40, 866, 734, 2), (37, 868, 739, 262), (39, 1130, 735, 3)]
+    elif styled and not model["isPendulum"]:
+        effect_rects = [(46, 877, 721, 2), (43, 879, 728, 247), (46, 1126, 722, 2)]
     else:
-        effect_rects = [(63, 885, 688, 7), (62, 892, 690, 1), (54, 893, 705, 215), (62, 1108, 689, 1),
-                        (63, 1109, 687, 7)]
+        effect_rects = [(40, 870, 733, 3), (39, 873, 736, 256), (41, 1129, 733, 3)]
     if model["isPendulum"]:
-        position = {"large": 751 if styled_pendulum else 745, "medium": 775, "small": 799}[model["pendulumSize"]]
-        pendulum = ((115, position, 582, 880 - position) if styled_pendulum else
-                    (122, position, 569, 877 - position))
+        position = {"large": 743 if styled else 737, "medium": 767, "small": 791}[model["pendulumSize"]]
+        pendulum = ((98, position, 616, 870 - position) if styled else
+                    (105, position, 604, 870 - position))
         effect_rects.insert(0, pendulum)
 
     outline_rects = []
@@ -1304,7 +1304,8 @@ def render_card_image(
                 or art["foreground"] is not None or art["background"] is not None
                 or not is_opacity(values.get("frameOpacity"))
                 or ("frameRegionOpacity" in values and not is_frame_region_opacity(values["frameRegionOpacity"]))
-                or not frame_is_opaque(values) or not is_layer_values(values.get("foreground"))
+                or "backgroundColor" in values or not frame_is_opaque(values)
+                or not is_layer_values(values.get("foreground"))
                 or values["foreground"] != {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1}):
             raise CompositionModelError("art", "checked-material-unavailable",
                                         "C07 artwork requires the checked front owner")
@@ -4144,7 +4145,8 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             raise OrdinaryTextUnavailable("art", "invalid-owner-material")
         values = art["values"]
         planning_opacity = frame_planning_opacity(values)
-        identity_art = (art["mode"] == "normal" and art["background"] is None and frame_is_opaque(values)
+        identity_art = (art["mode"] == "normal" and art["background"] is None
+                        and "backgroundColor" not in values and frame_is_opaque(values)
                         and values["foreground"] == {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1})
         if art["identity"] != identity_art:
             raise OrdinaryTextUnavailable("art", "invalid-owner-material")
@@ -4277,7 +4279,9 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         dest = (OVERFRAME_RECT if art["mode"] == "overframe" else
                 pendulum_geometry(model["pendulumSize"])["art"] if model["isPendulum"] else (92, 214, 629, 622))
         x, y, w, h = dest
-        ImageDraw.Draw(stage).rectangle((x, y, x + w - 1, y + h - 1), fill="#121212")
+        color = values.get("backgroundColor")
+        fill_bounds = (0, 0, CARD_WIDTH - 1, CARD_HEIGHT - 1) if color else (x, y, x + w - 1, y + h - 1)
+        ImageDraw.Draw(stage).rectangle(fill_bounds, fill=color or "#121212")
         art_layers = pdf_front_art_layers(art) if pdf is None else pdf.art_layers
         for role, attachment_id in art_layers:
             assert_current()

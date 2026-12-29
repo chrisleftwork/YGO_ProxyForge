@@ -1258,6 +1258,7 @@ const copyModeValues = (values) => ({
   background: { ...values.background },
   frameOpacity: values.frameOpacity,
   ...(values.frameRegionOpacity ? { frameRegionOpacity: Object.freeze({ ...values.frameRegionOpacity }) } : {}),
+  ...(values.backgroundColor === undefined ? {} : { backgroundColor: values.backgroundColor }),
 });
 
 /**
@@ -1265,7 +1266,7 @@ const copyModeValues = (values) => ({
  * { mode, identity, values, foreground, background }. foreground and background are
  * { url, w, h, attachmentId } or null; a null foreground means the tile's base is not captured,
  * so the model's own artwork address stays. values are the active mode's
- * { foreground, background, frameOpacity, frameRegionOpacity? }; identity says the legacy cover draw applies.
+ * { foreground, background, frameOpacity, frameRegionOpacity?, backgroundColor? }; identity says the legacy cover draw applies.
  */
 export function artForModel(docArt, tileId, editGroupId) {
   const drawn = docArt.drawn(tileId, editGroupId);
@@ -1348,6 +1349,15 @@ function checkedArtLease(store, holder, plan, ids) {
 // The Artwork section of the card dialog
 
 const PCT = 100;
+const DEFAULT_BACKGROUND_COLOR = '#404040';
+const colorChannels = (color) => [1, 3, 5].map((offset) => Number.parseInt(color.slice(offset, offset + 2), 16));
+
+function backgroundHex(value) {
+  const hex = value.trim().replace(/^#/, '').toLowerCase();
+  if (/^[0-9a-f]{6}$/.test(hex)) return `#${hex}`;
+  if (/^[0-9a-f]{3}$/.test(hex)) return `#${[...hex].map((digit) => digit.repeat(2)).join('')}`;
+  return null;
+}
 const FRAME_REGION_LABELS = { outline: 'artOutlineOpacity', title: 'artTitleBoxOpacity', effect: 'artEffectBoxOpacity' };
 const uniformFrameRegions = (opacity) => Object.fromEntries(FRAME_REGIONS.map((region) => [region, opacity]));
 const ZOOM_LOG_MIN = Math.log10(ZOOM_MIN * PCT); // 1e-10 %
@@ -1442,6 +1452,31 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       make('div', { class: 'art-ed-actions' }, [dom.retryBtn, dom.dismissBtn, dom.useCardBtn, dom.removeBgBtn]),
       dom.override,
     ]);
+    const colorField = (name, label, attrs) => {
+      const id = `${uid}-background-${name}`;
+      const input = make('input', { id, ...attrs });
+      return { input, row: make('label', { for: id }, [make('span', { text: label }), input]) };
+    };
+    const picker = colorField('picker', 'artBackgroundPicker', { type: 'color' });
+    const hex = colorField('hex', 'artBackgroundHex', { type: 'text', maxlength: '7',
+      autocomplete: 'off', spellcheck: 'false' });
+    const rgb = ['artBackgroundRed', 'artBackgroundGreen', 'artBackgroundBlue'].map((label, index) =>
+      colorField(`rgb-${index}`, label, { type: 'number', inputmode: 'numeric', min: '0', max: '255', step: '1' }));
+    dom.backgroundEnabled = make('input', { id: `${uid}-background-enabled`, type: 'checkbox' });
+    dom.backgroundPicker = picker.input;
+    dom.backgroundHex = hex.input;
+    dom.backgroundRGB = rgb.map(({ input }) => input);
+    dom.backgroundFields = make('div', { class: 'art-ed-background-values', hidden: '' }, [
+      picker.row, hex.row,
+      make('div', { class: 'art-ed-background-rgb' }, rgb.map(({ row }) => row)),
+    ]);
+    dom.backgroundColor = make('fieldset', { class: 'art-ed-mode', hidden: '' }, [
+      make('legend', { text: 'artBackgroundColor' }),
+      make('label', { class: 'art-ed-choice', for: dom.backgroundEnabled.id }, [
+        dom.backgroundEnabled, make('span', { text: 'artBackgroundEnableColor' }),
+      ]),
+      dom.backgroundFields,
+    ]);
     dom.mode = make('fieldset', { class: 'art-ed-mode' }, [
       make('legend', { text: 'artModeLabel' }),
       radio('mode', 'normal', 'artModeNormal'),
@@ -1470,7 +1505,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.view = make('canvas', { class: 'art-ed-view', width: '320', height: '320', 'aria-hidden': 'true' });
     dom.crop = make('p', { role: 'status', 'aria-live': 'polite', class: 'art-ed-crop' });
     dom.limit = make('p', { role: 'status', 'aria-live': 'assertive', class: 'art-ed-limit' });
-    container.replaceChildren(dom.heading, dom.scope, dom.layer, dom.source, dom.mode, dom.placement, dom.view, dom.crop, dom.limit);
+    container.replaceChildren(dom.heading, dom.scope, dom.layer, dom.source, dom.mode, dom.backgroundColor,
+      dom.placement, dom.view, dom.crop, dom.limit);
     container.setAttribute('aria-labelledby', dom.heading.id);
     wire();
     translate();
@@ -1935,7 +1971,73 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (hit) startGesture(hit.kind, event, { geo, corner: hit.corner });
   }
 
+  function setBackgroundColor(input) {
+    if (!canAdjustPlacement() || role() !== 'background' || !modeValues().backgroundColor) return false;
+    let color;
+    const index = dom.backgroundRGB.indexOf(input);
+    if (index !== -1) {
+      const channel = input.valueAsNumber;
+      if (!Number.isInteger(channel) || channel < 0 || channel > 255) return false;
+      const channels = colorChannels(modeValues().backgroundColor);
+      channels[index] = channel;
+      color = `#${channels.map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+    } else {
+      color = backgroundHex(input.value);
+      if (!color) return false;
+    }
+    dom.limit.textContent = '';
+    if (modeValues().backgroundColor !== color) {
+      modeValues().backgroundColor = color;
+      changed();
+    }
+    return true;
+  }
+
+  function renderBackgroundColor(focused = document.activeElement) {
+    const color = modeValues().backgroundColor;
+    dom.backgroundColor.hidden = role() !== 'background';
+    dom.backgroundEnabled.checked = color !== undefined;
+    dom.backgroundFields.hidden = color === undefined;
+    if (color === undefined) return;
+    dom.backgroundPicker.value = color;
+    if (focused !== dom.backgroundHex) dom.backgroundHex.value = color;
+    colorChannels(color).forEach((value, index) => {
+      const input = dom.backgroundRGB[index];
+      if (focused !== input) input.value = value;
+    });
+  }
+
   function wire() {
+    dom.backgroundEnabled.addEventListener('change', () => {
+      if (!canAdjustPlacement() || role() !== 'background') return;
+      const values = modeValues();
+      if (dom.backgroundEnabled.checked) {
+        values.backgroundColor = session.lastBackgroundColors.get(mode()) ?? DEFAULT_BACKGROUND_COLOR;
+      } else if (values.backgroundColor !== undefined) {
+        session.lastBackgroundColors.set(mode(), values.backgroundColor);
+        delete values.backgroundColor;
+      }
+      dom.limit.textContent = '';
+      changed();
+    });
+    dom.backgroundPicker.addEventListener('input', (event) => setBackgroundColor(event.target));
+    dom.backgroundPicker.addEventListener('change', (event) => setBackgroundColor(event.target));
+    for (const input of [dom.backgroundHex, ...dom.backgroundRGB]) {
+      input.addEventListener('input', () => setBackgroundColor(input));
+      const finishInput = () => {
+        if (!canAdjustPlacement() || role() !== 'background' || !modeValues().backgroundColor) return;
+        if (!setBackgroundColor(input)) {
+          dom.limit.textContent = t(input === dom.backgroundHex ? 'artBackgroundHexInvalid' : 'artBackgroundRGBInvalid');
+        }
+        renderBackgroundColor(null);
+      };
+      input.addEventListener('blur', finishInput);
+      input.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        finishInput();
+      });
+    }
     container.addEventListener('click', (event) => {
       const button = event.target.closest('[data-art-action]');
       if (!button) return;
@@ -2026,6 +2128,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const geo = viewGeometry();
     if (!geo) return;
     ctx.clearRect(0, 0, dom.view.width, dom.view.height);
+    if (role() === 'background' && modeValues().backgroundColor !== undefined) {
+      ctx.fillStyle = modeValues().backgroundColor;
+      ctx.fillRect(geo.ox, geo.oy, geo.size.w * geo.k, geo.size.h * geo.k);
+    }
     ctx.drawImage(img, geo.ox, geo.oy, geo.size.w * geo.k, geo.size.h * geo.k);
     // The card around the normal window, then the selection itself with its corner handles
     if (mode() === 'normal') {
@@ -2092,6 +2198,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.dismissBtn.textContent = t(dom.dismissBtn.dataset.i18n);
     dom.useCardBtn.hidden = which !== 'foreground';
     dom.useCardBtn.disabled = !s.group.foreground && !s.intake.pending('foreground') && !s.intake.failure('foreground');
+    renderBackgroundColor();
     dom.removeBgBtn.hidden = which !== 'background';
     dom.removeBgBtn.disabled = !s.group.background && !s.intake.pending('background') && !s.intake.failure('background');
     dom.override.hidden = !(which === 'foreground' && s.group.foreground && s.base);
@@ -2236,6 +2343,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         copies: context.copies ?? 1,
         shared: Boolean(context.shared),
         role: 'foreground',
+        lastBackgroundColors: new Map(),
         intake,
         view: activeStore.holder(`editor:${intake.opening.generation}`),
         gesture: null,

@@ -4632,7 +4632,9 @@ async function openProspectiveCreator(item, request, options, duplicate = null) 
     }
     if (transaction.isCurrent()) {
       // onCreate selects the existing creator form; its transaction owns Add.
-      await openCardEditDialog(item, { ...options, onCreate: appendMadeHere, transaction });
+      await openCardEditDialog(item, {
+        ...options, onCreate: appendMadeHere, transaction, localTypeDefaults: Boolean(duplicate?.printed),
+      });
     }
   } catch (error) {
     if (transaction.isCurrent()) {
@@ -4787,7 +4789,7 @@ function retainPhotoOriginal(url) {
  * after the item in its section, or at the end of its own once the item has left the deck. It is
  * a new card with its own edits and no artwork link.
  */
-function openCustomCopy(source, photo) {
+function openCustomCopy(source, photo, restoredCatalog = null) {
   const committedArt = committedArtGroups.get(source.editKey);
   const { cardJson } = source;
   const model = { ...source.model };
@@ -4797,19 +4799,25 @@ function openCustomCopy(source, photo) {
   const uid = uidCounter++;
   // The creator's type comes from what the card is, never from a decorative frame (P05 creatorTypeOf)
   const copy = createCustomCardJson(creatorTypeOf(model), uid);
-  if (cardJson.card_images?.length > 0) copy.card_images = cardJson.card_images;
+  // Installed gallery addresses identify saved artwork; they are not new
+  // sources for a local duplicate. Use the checked copy of the retained image.
+  if (!restoredCatalog && cardJson.card_images?.length > 0) copy.card_images = cardJson.card_images;
   // A copy of a real card, or of such a copy, prints that card's set code
   const sourceId = isMadeHere(cardJson) ? cardJson.sourceId : cardJson.id;
   if (sourceId) copy.sourceId = sourceId;
   const request = editorRequest;
   const options = { context: 'copy', edits: state.textOverrides.get(editKeyOf(source)) };
-  const duplicate = captureDuplicateArtwork(source, Boolean(sourceId));
+  const duplicate = captureDuplicateArtwork(source, Boolean(sourceId), restoredCatalog);
   if (duplicate) {
     const item = newItem({
       uid, cardJson: copy, artIndex: model.artIndex, model, editKey: deckIds.group(),
       tileId: deckIds.tile(), copyIds: [deckIds.copy()],
     });
     return openProspectiveCreator(item, request, options, duplicate);
+  }
+  if (restoredCatalog) {
+    setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
+    return;
   }
   if (committedArt && !sameGroupImages(committedArt.group, defaultGroupImages())) {
     setStatus(t(state.lang, 'projectReason', { reason: 'binding-unavailable', slot: 'images' }), 'warn');
@@ -4836,9 +4844,10 @@ function openCustomCopy(source, photo) {
  * A sourced custom card uses a local foreground, not the catalog tile's base
  * receipt. The exact copied bytes are independently checked by the new owner.
  */
-function captureDuplicateArtwork(source, sourced) {
+function captureDuplicateArtwork(source, sourced, restoredCatalog) {
   const publication = imagePublication;
   if (!publication || !imageFrameIsCurrent(publication.frame) || tilesById.get(source.tileId) !== source) return null;
+  if (restoredCatalog && currentRestoredCatalogSource(source) !== restoredCatalog) return null;
   try {
     const { record, originals } = publication.publication.capture();
     const tile = record.byTile.find((row) => row.tileId === source.tileId);
@@ -4860,11 +4869,19 @@ function captureDuplicateArtwork(source, sourced) {
       if (!(bytes instanceof Uint8Array) || !bytes.byteLength) return null;
       selected.set(ref.attachmentId, bytes);
     }
-    const printed = sourced && !source.cardJson.card_images
-      ? compositionRows.get(source)?.printedSource : null;
+    let printed = null;
+    if (restoredCatalog) {
+      printed = Object.freeze({
+        sourceId: String(restoredCatalog.cardJson.id),
+        sourcePrintedOriginal: restoredCatalog.ordinaryOriginal,
+        setNumber: restoredCatalog.printedSource.setNumber,
+      });
+    } else if (sourced && !source.cardJson.card_images) {
+      printed = compositionRows.get(source)?.printedSource;
+    }
     if (sourced && !source.cardJson.card_images && (!printed?.sourceId || !printed.sourcePrintedOriginal ||
         !Number.isSafeInteger(printed.setNumber) || printed.setNumber <= 0)) return null;
-    return { source, group, originals: selected, base, baseDataUrl, printed };
+    return { source, group, originals: selected, base, baseDataUrl, printed, restoredCatalog };
   } catch (error) {
     console.warn('[Creator] Duplicate artwork capture unavailable:', error);
     return null;
@@ -4973,7 +4990,7 @@ function heldArtIndexes(item) {
 async function duplicateCard(item) {
   if (creatorSubmissionPending()) return;
   const restored = item.restoredSource;
-  const offline = currentRestoredArtworkSource(item);
+  const offline = currentRestoredCatalogSource(item);
   if (restored?.offlineCatalog && !offline) {
     setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
     return;
@@ -4989,7 +5006,7 @@ async function duplicateCard(item) {
   const sourceReady = () => {
     if (!item.model || item.drawFailure || item.historyDrawFailed || item.drawn) return false;
     if (offline && (!state.deck.includes(item) || item.restoredSource !== restored ||
-        currentRestoredArtworkSource(item) !== offline)) return false;
+        currentRestoredCatalogSource(item) !== offline)) return false;
     if (!state.deck.includes(item)) {
       // The existing custom-copy fallback may use a previously accepted
       // removed tile, but not a model superseded by a mode/locale intent.
@@ -5027,12 +5044,6 @@ async function duplicateCard(item) {
   // Only Make a custom card waits for it: Add and closing the dialog leave it, read or failed
   photo?.catch(() => {});
   const copyWithPhoto = async () => {
-    if (offline) {
-      // The legacy creator may request catalog artwork for a sourced copy.
-      // A restored original authorizes only the local catalog Add here.
-      setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
-      return;
-    }
     const request = beginEditorRequest();
     if (request === null) return;
     await trackEditorOpening(async () => {
@@ -5058,7 +5069,7 @@ async function duplicateCard(item) {
             }
           }
         }
-        if (current()) await openCustomCopy(item, original);
+        if (current()) await openCustomCopy(item, original, offline);
       } catch (err) {
         console.error(err);
       }
@@ -5802,15 +5813,22 @@ function restoredArtworkChoice(item, current, artIndex) {
 }
 
 /** The independently checked selected source of this current restored tile. */
-function currentRestoredArtworkSource(item) {
+function currentRestoredCatalogSource(item) {
   const restored = item.restoredSource;
   if (!restored?.offlineCatalog) return null;
-  const source = genuineInstalledCatalogSource(restored, item.cardJson, item.artIndex);
+  const source = currentOfflineSource(restored, item.cardJson, item.artIndex);
   if (!source || source.artworkId !== item.artworkId ||
       (source.stageOriginal ? currentUnresolvedArchiveSource(item) !== source : String(source.cardJson.id) !== item.canonicalId) ||
       kindOf(source.cardJson) !== item.origin ||
       restored.lang !== state.lang || restored.magic !== state.useMagicWording || restored.showNormal !== state.showNormal) return null;
   return source;
+}
+
+/** Catalog cycling and linked Add still require a genuine retained original. */
+function currentRestoredArtworkSource(item) {
+  const source = currentRestoredCatalogSource(item);
+  return source && genuineInstalledCatalogSource(item.restoredSource, item.cardJson, item.artIndex) === source
+    ? source : null;
 }
 
 /**
@@ -11537,11 +11555,13 @@ function beginEditorRequest() {
 
 function creatorIsCurrent(creator) {
   const { item } = creator;
+  const donor = creator.duplicate;
   return pendingCreator === creator && editorRequest === creator.request && deckDoc === creator.doc &&
     item.tileId === creator.tileId && item.editKey === creator.editGroupId &&
     item.copyIds.length === 1 && item.copyIds[0] === creator.copyId && item.cardJson.id === creator.cardId &&
     langRevision === creator.languageRevision && state.lang === creator.view.lang &&
     state.useMagicWording === creator.view.useMagicWording && state.showNormal === creator.view.showNormal &&
+    (!donor?.restoredCatalog || currentRestoredCatalogSource(donor.source) === donor.restoredCatalog) &&
     !creator.controller.signal.aborted && !projectRollbackFailure && !quantityTransaction && !quantityViewIncomplete;
 }
 
@@ -11658,7 +11678,10 @@ async function prepareCreatorProposal(creator, cardJson, choice = null) {
     artworkId: null, rawPasscode: null, qty: 1, defaultKey: null, editGroupId: item.editKey }], {
     ...deckIds, copy: () => item.copyIds[0], tile: () => item.tileId,
   }, { after: duplicate?.source.tileId ?? null }).doc;
-  let base = await generateCurrentModel({ cardJson: card, artIndex,
+  // A checked local derivative already owns its printed number. Avoid making
+  // a fresh registry allocation while constructing the detached type model.
+  const baseCard = duplicate?.printed ? { ...card, sourceId: null } : card;
+  let base = await generateCurrentModel({ cardJson: baseCard, artIndex,
     restoredSource: duplicate?.baseDataUrl ? { dataUrl: duplicate.baseDataUrl } : null }, creator.view);
   if (duplicate?.printed) {
     base = checkedCustomCreatorBase(base, { ...duplicate.printed, tileId: item.tileId, language: creator.view.lang });

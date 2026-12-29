@@ -210,6 +210,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
       foreground: layer(1.5, 0.2, 0.3, 0),
       background: layer(1.1, -0.1, 0.25, 0.6),
       frameOpacity: 0.7,
+      backgroundColor: '#19b5d0',
       frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
     },
   };
@@ -257,6 +258,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
         foreground: layer(1.5, 0.2, 0.3, 0),
         background: layer(1.1, -0.1, 0.25, 0.6),
         frameOpacity: 0.7,
+        backgroundColor: '#19b5d0',
         frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
       },
     },
@@ -270,6 +272,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
         foreground: layer(1.5, 0.2, 0.3, 0),
         background: layer(1.1, -0.1, 0.25, 0.6),
         frameOpacity: 0.7,
+        backgroundColor: '#19b5d0',
         frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
       },
     },
@@ -283,6 +286,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
   const committed = art.captureCheckedProject(fixture.frame.rows);
   assert.deepEqual(committed.record.byEdit[0], group);
   assert.equal(Object.hasOwn(committed.record.byEdit[0].normal, 'frameRegionOpacity'), false);
+  assert.equal(Object.hasOwn(committed.record.byEdit[0].normal, 'backgroundColor'), false);
   prepared.discard(fixture.operation);
 });
 
@@ -303,6 +307,22 @@ test('split opacity is absolute and exact state survives a visually opaque frame
   assert.deepEqual(validateImagesRecord({ byEdit: [{ editGroupId: 'group', ...cloned }] }), [
     { path: 'data.byEdit[0].normal.frameRegionOpacity', reason: 'value', editGroupId: 'group' },
   ]);
+});
+
+test('background color changes identity and rejects noncanonical or extra values', () => {
+  const group = defaultGroupImages();
+  const old = cloneGroupImages(group);
+  assert.equal(isIdentity(old), true);
+  group.normal.backgroundColor = '#00abc3';
+  assert.equal(isIdentity(group), false);
+  assert.equal(sameGroupImages(group, old), false);
+  assert.deepEqual(cloneGroupImages(group), group);
+  for (const color of ['transparent', '#abc', '#00ABC3', '#00abc3\n', null]) {
+    group.normal.backgroundColor = color;
+    assert.deepEqual(validateImagesRecord({ byEdit: [{ editGroupId: 'group', ...group }] }), [
+      { path: 'data.byEdit[0].normal.backgroundColor', reason: 'value', editGroupId: 'group' },
+    ]);
+  }
 });
 
 test('accepted blank, unaccepted blank, generated named base, and uncaptured base stay distinct', async () => {

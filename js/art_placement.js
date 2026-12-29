@@ -50,7 +50,7 @@ export const OVERFRAME_RECT = Object.freeze([0, 0, CARD_WIDTH, CARD_HEIGHT]);
 const ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/;
 const LAYER_KEYS = ['zoom', 'dx', 'dy', 'opacity'];
 const MODE_KEYS = ['foreground', 'background', 'frameOpacity'];
-const REGION_MODE_KEYS = [...MODE_KEYS, 'frameRegionOpacity'];
+const OPTIONAL_MODE_KEYS = ['frameRegionOpacity', 'backgroundColor'];
 const GROUP_KEYS = ['foreground', 'background', 'mode', 'normal', 'overframe'];
 const SOURCE_KEYS = ['origin', 'attachmentId'];
 const BASE_KEYS = ['artworkId', 'attachmentId'];
@@ -112,7 +112,10 @@ export function isLayerValues(value) {
   );
 }
 
-const hasModeKeys = (value) => hasExactly(value, MODE_KEYS) || hasExactly(value, REGION_MODE_KEYS);
+const hasModeKeys = (value) => isRecord(value) &&
+  hasExactly(value, [...MODE_KEYS, ...OPTIONAL_MODE_KEYS.filter((key) => Object.hasOwn(value, key))]);
+
+const isBackgroundColor = (value) => typeof value === 'string' && value.length === 7 && /^#[0-9a-f]{6}$/.test(value);
 
 export function isFrameRegionOpacity(value) {
   return hasExactly(value, FRAME_REGIONS) && FRAME_REGIONS.every((region) => isOpacity(value[region]));
@@ -121,7 +124,8 @@ export function isFrameRegionOpacity(value) {
 export function isModeValues(value) {
   return hasModeKeys(value) && isLayerValues(value.foreground) && isLayerValues(value.background) &&
     isOpacity(value.frameOpacity) &&
-    (!Object.hasOwn(value, 'frameRegionOpacity') || isFrameRegionOpacity(value.frameRegionOpacity));
+    (!Object.hasOwn(value, 'frameRegionOpacity') || isFrameRegionOpacity(value.frameRegionOpacity)) &&
+    (!Object.hasOwn(value, 'backgroundColor') || isBackgroundColor(value.backgroundColor));
 }
 
 /** The least opaque visible frame region selects the protected composition sources. */
@@ -169,6 +173,7 @@ const copyMode = (mode) => ({
   background: copyLayer(mode.background),
   frameOpacity: mode.frameOpacity,
   ...(Object.hasOwn(mode, 'frameRegionOpacity') ? { frameRegionOpacity: { ...mode.frameRegionOpacity } } : {}),
+  ...(Object.hasOwn(mode, 'backgroundColor') ? { backgroundColor: mode.backgroundColor } : {}),
 });
 
 /** An independent copy of a group's values (a split copy, a draft, a frozen job) */
@@ -187,7 +192,8 @@ export function sameGroupImages(a, b) {
   const sameSource = (x, y) => (x === null || y === null ? x === y : x.origin === y.origin && x.attachmentId === y.attachmentId);
   const sameLayer = (x, y) => LAYER_KEYS.every((key) => Object.is(x[key], y[key]));
   const sameMode = (x, y) =>
-    sameLayer(x.foreground, y.foreground) && sameLayer(x.background, y.background) && sameFrameOpacity(x, y);
+    sameLayer(x.foreground, y.foreground) && sameLayer(x.background, y.background) &&
+    x.backgroundColor === y.backgroundColor && sameFrameOpacity(x, y);
   return (
     sameSource(a.foreground, b.foreground) &&
     sameSource(a.background, b.background) &&
@@ -208,6 +214,7 @@ export function isIdentity(group) {
   return (
     group.background === null &&
     group.mode === 'normal' &&
+    normal.backgroundColor === undefined &&
     frameIsOpaque(normal) &&
     normal.foreground.zoom === 1 &&
     normal.foreground.dx === 0 &&
@@ -447,6 +454,9 @@ export function validateImagesRecord(data, { projectVersion, settingsRevision } 
       if (!isOpacity(values.frameOpacity)) bad(`${path}.${mode}.frameOpacity`, editGroupId);
       if (Object.hasOwn(values, 'frameRegionOpacity') && !isFrameRegionOpacity(values.frameRegionOpacity)) {
         bad(`${path}.${mode}.frameRegionOpacity`, editGroupId);
+      }
+      if (Object.hasOwn(values, 'backgroundColor') && !isBackgroundColor(values.backgroundColor)) {
+        bad(`${path}.${mode}.backgroundColor`, editGroupId);
       }
     }
   });

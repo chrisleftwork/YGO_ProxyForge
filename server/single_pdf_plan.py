@@ -114,7 +114,8 @@ def parse_plan(metadata):
                     or (art["background"] is not None and not is_image_source(art["background"]))):
                 raise PdfRequestError("The PDF artwork is not valid.")
             values = art["values"]
-            identity = (art["mode"] == "normal" and art["background"] is None and frame_is_opaque(values)
+            identity = (art["mode"] == "normal" and art["background"] is None
+                        and "backgroundColor" not in values and frame_is_opaque(values)
                         and values["foreground"] == {"zoom":1,"dx":0,"dy":0,"opacity":1})
             if art["identity"] != identity:
                 raise PdfRequestError("The PDF artwork is not valid.")

@@ -1013,22 +1013,24 @@ function splitFrameStatInk(frameImg, { inkBands }, makeCanvas) {
   return { body, bands };
 }
 
-// Native panel apertures on the admitted flattened frames. The name rectangle
-// follows background-name. The main effect aperture follows the frame's
-// stepped corners. The Pendulum inset follows its approved size/style surface.
+// Native panel bounds on the admitted flattened frames. The effect regions
+// include their beveled outlines and shadows, not just their paper apertures.
 function frameRegionPasses(model, regions, frameClip) {
   const [left, top, width, height] = frameClip ?? OVERFRAME_RECT;
   const right = left + width;
   const titleRects = [[44, 47, 726, 91]];
-  const styledPendulum = model.isPendulum && (model.frameStyle ?? 'auto') !== 'auto';
-  const effectRects = styledPendulum
-    ? [[56, 888, 701, 8], [48, 896, 717, 212], [56, 1108, 701, 8]]
-    : [[63, 885, 688, 7], [62, 892, 690, 1], [54, 893, 705, 215], [62, 1108, 689, 1], [63, 1109, 687, 7]];
+  const styled = (model.frameStyle ?? 'auto') !== 'auto';
+  const effectRects = model.frameType === 'skill'
+    ? [[40, 866, 734, 2], [37, 868, 739, 262], [39, 1130, 735, 3]]
+    : styled && !model.isPendulum
+      ? [[46, 877, 721, 2], [43, 879, 728, 247], [46, 1126, 722, 2]]
+      : [[40, 870, 733, 3], [39, 873, 736, 256], [41, 1129, 733, 3]];
   if (model.isPendulum) {
-    const position = { large: styledPendulum ? 751 : 745, medium: 775, small: 799 }[model.pendulumSize ?? 'large'];
-    effectRects.unshift(styledPendulum
-      ? [115, position, 582, 880 - position]
-      : [122, position, 569, 877 - position]);
+    const position = { large: styled ? 743 : 737, medium: 767, small: 791 }[model.pendulumSize ?? 'large'];
+    // The side scale panels sit outside the central Pendulum textbox.
+    effectRects.unshift(styled
+      ? [98, position, 616, 870 - position]
+      : [105, position, 604, 870 - position]);
   }
 
   // Tile the remainder around the two panel masks. Each native pixel belongs
@@ -2165,6 +2167,11 @@ export async function prepareCard(
   return prepareCardPaint(model, watermark, assetMode, options);
 }
 
+function drawArtworkBackdrop(ctx, destination, color) {
+  ctx.fillStyle = color ?? '#121212';
+  ctx.fillRect(...(color === undefined ? destination : OVERFRAME_RECT));
+}
+
 async function prepareCardPaint(
   model,
   watermark,
@@ -2208,7 +2215,8 @@ async function prepareCardPaint(
   // An explicit retained local picture must never fall back to that address.
   if (foreground !== null && !capturedForeground && foreground.url !== artworkUrl &&
       foreground.url !== artworkFallbackUrl) throw new ArtworkUnavailableError('foreground');
-  const identityArt = art === null || (art.mode === 'normal' && background === null && frameOpacity === 1 &&
+  const identityArt = art === null || (art.mode === 'normal' && background === null &&
+    art.values.backgroundColor === undefined && frameOpacity === 1 &&
     art.values.foreground.zoom === 1 && art.values.foreground.dx === 0 &&
     art.values.foreground.dy === 0 && art.values.foreground.opacity === 1);
   if (art !== null && art.identity !== identityArt) throw new ArtworkUnavailableError('placement');
@@ -2374,8 +2382,7 @@ async function prepareCardPaint(
             art.values.foreground, anchor) === null)) {
         throw new ArtworkUnavailableError('foreground');
       }
-      ctx.fillStyle = '#121212';
-      ctx.fillRect(...dest);
+      drawArtworkBackdrop(ctx, dest, art.values.backgroundColor);
       if (backgroundArtwork) drawLayer(ctx, backgroundArtwork.image, dest, art.values.background, anchor);
       if (artwork.image) {
         const layer = art.values.foreground;
@@ -4038,7 +4045,7 @@ function assertOrdinaryCheckedArtRecord(record, artPlan, art, rows, pdfPicturesO
   const base = drawingImageBase(tile.base);
   if (art.mode !== group.mode || !sameFields(art.base, base) ||
       !sameFields(art.foreground, group.foreground ?? base) || !sameFields(art.background, group.background) ||
-      !sameFrameOpacity(art.values, values) ||
+      !sameFrameOpacity(art.values, values) || art.values.backgroundColor !== values.backgroundColor ||
       !sameFields(art.values.foreground, values.foreground) || !sameFields(art.values.background, values.background)) {
     throw invalid();
   }
@@ -4576,7 +4583,8 @@ async function composeOwnedCheckedFront(front, material, {
       }
       return use.group.handle.image;
     };
-    const identityArt = art.mode === 'normal' && art.background === null && frameIsOpaque(art.values) &&
+    const identityArt = art.mode === 'normal' && art.background === null &&
+      art.values.backgroundColor === undefined && frameIsOpaque(art.values) &&
       art.values.foreground.zoom === 1 && art.values.foreground.dx === 0 &&
       art.values.foreground.dy === 0 && art.values.foreground.opacity === 1;
     if (art.identity !== identityArt) throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
@@ -4586,8 +4594,7 @@ async function composeOwnedCheckedFront(front, material, {
     } else {
       const dest = art.mode === 'overframe' ? OVERFRAME_RECT : artRect(model);
       const anchor = anchorFor(model, art.mode);
-      ctx.fillStyle = '#121212';
-      ctx.fillRect(...dest);
+      drawArtworkBackdrop(ctx, dest, art.values.backgroundColor);
       if (art.background !== null) drawLayer(ctx, artImage('background', art.background), dest, art.values.background, anchor);
       if (art.foreground !== null) drawLayer(ctx, artImage('foreground', art.foreground), dest, art.values.foreground, anchor);
     }

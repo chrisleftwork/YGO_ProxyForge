@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+import re
 import struct
 from contextlib import closing
 from typing import Any
@@ -37,8 +38,8 @@ MAX_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_SOURCE_PIXELS = 40_000_000
 
 _LAYER_KEYS = ("zoom", "dx", "dy", "opacity")
-_MODE_KEYS = ("foreground", "background", "frameOpacity")
-_REGION_MODE_KEYS = (*_MODE_KEYS, "frameRegionOpacity")
+_MODE_KEYS = frozenset(("foreground", "background", "frameOpacity"))
+_ALLOWED_MODE_KEYS = _MODE_KEYS | {"frameRegionOpacity", "backgroundColor"}
 _GROUP_KEYS = ("foreground", "background", "mode", "normal", "overframe")
 _SOURCE_KEYS = ("origin", "attachmentId")
 
@@ -99,7 +100,11 @@ def is_layer_values(value: Any) -> bool:
 
 
 def _has_mode_keys(value: Any) -> bool:
-    return type(value) is dict and (_exact(value, _MODE_KEYS) or _exact(value, _REGION_MODE_KEYS))
+    return type(value) is dict and _MODE_KEYS <= value.keys() <= _ALLOWED_MODE_KEYS
+
+
+def is_background_color(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"#[0-9a-f]{6}", value) is not None
 
 
 def is_frame_region_opacity(value: Any) -> bool:
@@ -113,6 +118,7 @@ def is_mode_values(value: Any) -> bool:
         and is_layer_values(value["background"])
         and is_opacity(value["frameOpacity"])
         and ("frameRegionOpacity" not in value or is_frame_region_opacity(value["frameRegionOpacity"]))
+        and ("backgroundColor" not in value or is_background_color(value["backgroundColor"]))
     )
 
 
@@ -163,6 +169,7 @@ def is_identity(group: dict[str, Any] | None) -> bool:
     return (
         group["background"] is None
         and group["mode"] == "normal"
+        and "backgroundColor" not in normal
         and frame_is_opaque(normal)
         and fg["zoom"] == 1
         and fg["dx"] == 0
@@ -188,6 +195,8 @@ def validate_group(group: Any) -> list[str]:
             problems.append(f"{mode}.frameOpacity")
         if "frameRegionOpacity" in values and not is_frame_region_opacity(values["frameRegionOpacity"]):
             problems.append(f"{mode}.frameRegionOpacity")
+        if "backgroundColor" in values and not is_background_color(values["backgroundColor"]):
+            problems.append(f"{mode}.backgroundColor")
     return problems
 
 

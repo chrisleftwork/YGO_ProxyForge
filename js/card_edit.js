@@ -2286,7 +2286,10 @@ export async function openCardEditDialog(item, options = null) {
     let bases = {};
     try {
       if (!checkedArt || checkedType) {
-        bases = await mapCustomBases(item.cardJson, item.artIndex, host.restoredCustomArtwork?.(item), checkedType ? item : null);
+        // Checked local copies already retain their printed source and set
+        // number. Type defaults need only the unsourced form values.
+        const defaultsCard = create?.localTypeDefaults ? { ...item.cardJson, sourceId: null } : item.cardJson;
+        bases = await mapCustomBases(defaultsCard, item.artIndex, host.restoredCustomArtwork?.(item), checkedType ? item : null);
       }
     } catch (error) {
       if (!checkedType) throw error;
