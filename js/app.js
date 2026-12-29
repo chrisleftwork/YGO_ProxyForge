@@ -1193,10 +1193,12 @@ function syncPdfExportControl() {
   if (dom.pdfFrontStatus && dom.pdfFrontStatus.textContent !== message) dom.pdfFrontStatus.textContent = message;
 }
 
+// Open's presentation covers the preview without blocking the project's own readiness checks.
+let projectOpening = false;
+
 /**
- * The work going on, in words: Load Deck says "Loading cards…" during an import and "Changing
- * language…" during a language refresh, Export PDF says "Making PDF…" while it makes one, each
- * with a spinner, and the card area is dimmed under the pulsing logo with the same words.
+ * Load Deck and Export PDF show their activity on the button and in the preview.
+ * Open Project uses the same preview takeover with its own Cancel button.
  */
 function syncBusyLabels() {
   let loadWork = null;
@@ -1204,7 +1206,7 @@ function syncBusyLabels() {
   else if (refreshingRevision) loadWork = 'busyChangingLanguage';
   else if (historyProjection !== null) loadWork = 'busyChangingHistory';
   const exporting = activePdfExport !== null && !pdfPaused;
-  const work = loadWork ?? (exporting ? 'busyMakingPdf' : null);
+  const work = projectOpening ? 'projectBusyOpening' : loadWork ?? (exporting ? 'busyMakingPdf' : null);
   dom.loadDeckBtn.textContent = t(state.lang, loadWork ?? 'loadDeckBtn');
   dom.loadDeckBtn.classList.toggle('is-working', loadWork !== null);
   dom.loadDeckBtn.setAttribute('aria-busy', String(loadWork !== null));
@@ -1212,7 +1214,7 @@ function syncBusyLabels() {
   dom.previewBusy.hidden = work === null;
   dom.previewBusyText.textContent = work ? t(state.lang, work) : '';
   dom.previewContent.setAttribute('aria-busy', String(work !== null));
-  syncCoveredCards(loadWork !== null);
+  syncCoveredCards(projectOpening || loadWork !== null);
 }
 
 // The control among the cards that had the focus when the overlay covered them
@@ -11521,6 +11523,15 @@ function initProject() {
     openButton: document.getElementById('project-open-btn'),
     fileInput: document.getElementById('project-file-input'),
     statusEl: document.getElementById('project-status'),
+    openProgress(cancelButton) {
+      projectOpening = cancelButton !== null;
+      if (cancelButton) {
+        cancelButton.setAttribute('aria-describedby', dom.previewBusyText.id);
+        dom.previewBusyText.after(cancelButton);
+      }
+      syncBusyLabels();
+      cancelButton?.focus({ preventScroll: true });
+    },
   });
   projectSaveHook = () => project.save({ invoker: saveButton });
   refreshProjectArtworkPending = project.refreshArtworkPending;

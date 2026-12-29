@@ -467,7 +467,7 @@ export function createProjectController(host, {
     gate(op);
     const cancelLabel = host.t('projectCancelBtn');
     gate(op);
-    const clearProgress = view.busy(message, () => cancelOperation(op), cancelLabel);
+    const clearProgress = view.busy(message, () => cancelOperation(op), cancelLabel, op.kind);
     gate(op);
     return clearProgress;
   }
@@ -1144,6 +1144,7 @@ export function createProjectController(host, {
         // The hint reads asynchronously; only the still-current Open may present its refusal.
         gate(op);
         op.staging = false;
+        effect('progress', () => view.idle());
         await ask(op, () => {
           const lines = [host.t('projectKeepIntro')];
           if (deckHint) lines.push(host.t('projectDeckFileHint'));
@@ -1183,11 +1184,11 @@ export function createProjectController(host, {
   }
 
   /**
-   * Wires the app's buttons: Save, Open (its own single file picker, cleared after each pick so the
-   * same file can be retried) and the status element (role=status) the busy state and results use.
+   * Wires Save, Open and the reusable file picker. The optional Open progress mount receives
+   * the active Cancel button while staging, then null when the takeover ends.
    */
-  function attach({ saveButton, openButton, fileInput, statusEl }) {
-    view.mount(statusEl);
+  function attach({ saveButton, openButton, fileInput, statusEl, openProgress }) {
+    view.mount(statusEl, openProgress);
     saveButton.addEventListener('click', () => save({ invoker: saveButton }));
     openButton.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', () => {
@@ -1206,12 +1207,15 @@ export function createProjectController(host, {
 function createDialogUI(host) {
   let statusEl = null;
   let cancelBtn = null;
+  let showOpenProgress = null;
+  let floatingCancel = false;
   let dialogEl = null;
   let clearCurrentStatus = null;
 
-  function mount(el) {
+  function mount(el, openProgress) {
     clearCurrentStatus = null;
     statusEl = el;
+    showOpenProgress = openProgress ?? null;
   }
   function setStatus(text, { error = false } = {}) {
     if (!statusEl) return;
@@ -1233,27 +1237,40 @@ function createDialogUI(host) {
     clearCurrentStatus = clear;
     return clear;
   }
-  function busy(text, onCancel, cancelLabel) {
+  function busy(text, onCancel, cancelLabel, kind) {
     const clearProgress = temporaryStatus(text);
     if (!statusEl) return;
     statusEl.setAttribute('aria-busy', 'true');
+    const floating = kind === 'open' && showOpenProgress !== null;
+    // A superseded Open's button retains its old operation callback.
+    if (floating && cancelBtn) {
+      cancelBtn.remove();
+      cancelBtn = null;
+    }
     if (!cancelBtn) {
       cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
-      cancelBtn.className = 'btn-mini';
-      statusEl.after(cancelBtn);
+      cancelBtn.className = floating ? 'btn btn-secondary' : 'btn-mini';
+      if (!floating) statusEl.after(cancelBtn);
     }
     cancelBtn.textContent = cancelLabel;
     cancelBtn.onclick = onCancel;
+    if (floating) {
+      floatingCancel = true;
+      showOpenProgress(cancelBtn);
+    }
     return clearProgress;
   }
   function idle() {
     const button = cancelBtn;
     cancelBtn = null;
+    const floating = floatingCancel;
+    floatingCancel = false;
     try {
       if (statusEl) statusEl.removeAttribute('aria-busy');
     } finally {
       if (button) button.remove();
+      if (floating) showOpenProgress(null);
     }
   }
 
