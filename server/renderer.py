@@ -428,6 +428,8 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
             "frame": f"frame:background/{background_frame['frame']}",
             "border": f"border:{background_frame['border']}",
         }
+        if background_frame.get("showNameBox"):
+            plan["backgroundFrame"]["showNameBox"] = True
     if frame_protection is not None:
         plan["frameProtection"] = frame_protection
     if region_mode:
@@ -4381,6 +4383,16 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             draw_layer(stage, originals[art_by_role["background"]], dest, values["background"], anchor)
         if plan.get("backgroundFrame"):
             draw_source(plan["backgroundFrame"]["frame"], OVERFRAME_RECT)
+            if plan["backgroundFrame"].get("showNameBox"):
+                # Use the same translucent bevel as drawArtworkBackgroundFrame in the browser.
+                for rect, color in (
+                    ((49, 63, 715, 89), (0, 0, 0, 97)),
+                    ((51, 64, 709, 84), (255, 255, 255, 158)),
+                    ((54, 67, 703, 78), (0, 0, 0, 77)),
+                ):
+                    x, y, width, height = rect
+                    with Image.new("RGBA", (width, height), color) as panel:
+                        stage.alpha_composite(panel, (x, y))
             draw_source(plan["backgroundFrame"]["border"], OVERFRAME_RECT)
         if "foreground" in art_by_role:
             assert_current()

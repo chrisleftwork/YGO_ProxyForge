@@ -129,12 +129,16 @@ export function isFrameRegionOpacity(value) {
 }
 
 export function isBackgroundFrame(value) {
-  return hasExactly(value, ['frame', 'border']) && BACKGROUND_FRAME_IDS.includes(value.frame) &&
-    BACKGROUND_FRAME_BORDERS.includes(value.border);
+  if (!isRecord(value)) return false;
+  const hasNameBox = Object.hasOwn(value, 'showNameBox');
+  return hasExactly(value, hasNameBox ? ['frame', 'border', 'showNameBox'] : ['frame', 'border']) &&
+    BACKGROUND_FRAME_IDS.includes(value.frame) && BACKGROUND_FRAME_BORDERS.includes(value.border) &&
+    (!hasNameBox || typeof value.showNameBox === 'boolean');
 }
 
 export function sameBackgroundFrame(a, b) {
-  return a === b || (a !== undefined && b !== undefined && a.frame === b.frame && a.border === b.border);
+  return a === b || (a !== undefined && b !== undefined && a.frame === b.frame &&
+    a.border === b.border && (a.showNameBox ?? false) === (b.showNameBox ?? false));
 }
 
 export function isModeValues(value) {

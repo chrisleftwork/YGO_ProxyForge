@@ -1491,6 +1491,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const borderLabels = { normal: 'editBorderNormal', foil: 'editBorderFoil', platinum: 'editBorderPlatinum' };
     dom.backgroundBorderSelect = make('select', { id: `${uid}-background-border`, disabled: '' },
       BACKGROUND_FRAME_BORDERS.map((value) => make('option', { value, text: borderLabels[value] })));
+    dom.backgroundShowNameBox = make('input', { id: `${uid}-background-show-name-box`, type: 'checkbox', disabled: '' });
     dom.backgroundFrameHint = make('p', { class: 'art-ed-scope', text: 'artBackgroundFrameHint', hidden: '' });
     dom.backgroundFrame = make('div', { class: 'art-ed-background-frame', hidden: '' }, [
       make('label', { class: 'form-group', for: dom.backgroundFrameSelect.id }, [
@@ -1498,6 +1499,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       ]),
       make('label', { class: 'form-group', for: dom.backgroundBorderSelect.id }, [
         make('span', { text: 'editBorderLabel' }), dom.backgroundBorderSelect,
+      ]),
+      make('label', { class: 'art-ed-choice', for: dom.backgroundShowNameBox.id }, [
+        dom.backgroundShowNameBox, make('span', { text: 'artBackgroundShowNameBox' }),
       ]),
       dom.backgroundFrameHint,
     ]);
@@ -2050,11 +2054,14 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.backgroundFrameSelect.value = selection?.frame ?? '';
     dom.backgroundBorderSelect.value = selection?.border ?? 'normal';
     dom.backgroundBorderSelect.disabled = selection === undefined;
+    dom.backgroundShowNameBox.checked = selection?.showNameBox === true;
+    dom.backgroundShowNameBox.disabled = selection === undefined;
     dom.backgroundFrameHint.hidden = selection === undefined;
   }
 
   function setBackgroundFrame(input) {
-    if (!canAdjustPlacement() || role() !== 'background' || input.selectedIndex < 0) {
+    if (!canAdjustPlacement() || role() !== 'background' ||
+        (input !== dom.backgroundShowNameBox && input.selectedIndex < 0)) {
       if (session && !session.closing) renderBackgroundFrame();
       return;
     }
@@ -2067,12 +2074,17 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       } else {
         if (!BACKGROUND_FRAME_IDS.includes(input.value)) return renderBackgroundFrame();
         if (current?.frame === input.value) return;
-        values.backgroundFrame = { frame: input.value, border: current?.border ?? 'normal' };
+        values.backgroundFrame = { border: 'normal', ...current, frame: input.value };
       }
+    } else if (input === dom.backgroundShowNameBox) {
+      if (!current) return renderBackgroundFrame();
+      values.backgroundFrame = {
+        frame: current.frame, border: current.border, ...(input.checked ? { showNameBox: true } : {}),
+      };
     } else {
       if (!current || !BACKGROUND_FRAME_BORDERS.includes(input.value)) return renderBackgroundFrame();
       if (current.border === input.value) return;
-      values.backgroundFrame = { frame: current.frame, border: input.value };
+      values.backgroundFrame = { ...current, border: input.value };
     }
     changed();
   }
@@ -2092,7 +2104,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     });
     dom.backgroundPicker.addEventListener('input', (event) => setBackgroundColor(event.target));
     dom.backgroundPicker.addEventListener('change', (event) => setBackgroundColor(event.target));
-    for (const input of [dom.backgroundFrameSelect, dom.backgroundBorderSelect]) {
+    for (const input of [dom.backgroundFrameSelect, dom.backgroundBorderSelect, dom.backgroundShowNameBox]) {
       input.addEventListener('change', () => setBackgroundFrame(input));
     }
     for (const input of [dom.backgroundHex, ...dom.backgroundRGB]) {

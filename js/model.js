@@ -1797,6 +1797,7 @@ export function compositionDrawPlan(model, watermark = null,
       : frameSourceId(model),
     ...(backgroundFrame ? { backgroundFrame: {
       frame: `frame:background/${backgroundFrame.frame}`, border: `border:${backgroundFrame.border}`,
+      ...(backgroundFrame.showNameBox ? { showNameBox: true } : {}),
     } } : {}),
     donor: donorCodes ? { assetId: `frame:link/${donorCodes.join('-')}`, rect: [...LINK_RATING_RECT] } : null,
     markers,

@@ -2191,6 +2191,15 @@ export async function prepareCard(
 function drawArtworkBackgroundFrame(ctx, plan, image) {
   if (!plan.backgroundFrame) return;
   renderFrameLayer(ctx, image(plan.backgroundFrame.frame));
+  if (plan.backgroundFrame.showNameBox) {
+    // Keep the selected paper visible through this blank bevel. Native uses the same geometry.
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+    ctx.fillRect(49, 63, 715, 89);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+    ctx.fillRect(51, 64, 709, 84);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
+    ctx.fillRect(54, 67, 703, 78);
+  }
   renderBorderLayer(ctx, image(plan.backgroundFrame.border), 1);
 }
 
