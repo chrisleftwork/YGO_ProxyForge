@@ -21,6 +21,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageColor, ImageFilter
 
 from . import assets
 from .art_placement import (
+    BACKGROUND_NAME_STRIP_HEIGHT, BACKGROUND_NAME_STRIP_TOP,
     FRAME_REGIONS, IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS, OVERFRAME_RECT,
     anchor_for, draw_layer, frame_is_opaque, frame_planning_opacity,
     is_background_frame, is_frame_region_opacity, is_image_source, is_layer_values, is_mode_values, is_opacity,
@@ -607,9 +608,16 @@ def _ensure_frame_transparency(img: Image.Image) -> Image.Image:
     return rgba
 
 
-def prepare_source(kind: str, native: Image.Image) -> Image.Image:
+def prepare_source(kind: str, native: Image.Image, *, asset_id: str = "") -> Image.Image:
     """A pack image as assets.decode read it, made ready to draw: a frame at card size with its artwork
     window cleared, a back at card size, anything else as it is."""
+    if asset_id.startswith("frame:background/"):
+        if native.size != _BACKGROUND_FRAME_SIZE:
+            raise assets.SourceError(asset_id, "invalid", "wrong background frame dimensions")
+        with native.crop(OVERFRAME_RECT) as body:
+            if not assets._visible_frame(body):
+                raise assets.SourceError(asset_id, "invalid", "background frame is transparent")
+        return native
     if kind == "frame":
         return _ensure_frame_transparency(native.resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS))
     if kind == "back":
@@ -623,6 +631,7 @@ _ARTWORK_TRIM_COLORS = {
     "border:foil": ((42, 34, 10), (222, 196, 98)),
     "border:platinum": ((66, 72, 79), (228, 240, 255)),
 }
+_BACKGROUND_FRAME_SIZE = (CARD_WIDTH, CARD_HEIGHT + BACKGROUND_NAME_STRIP_HEIGHT)
 _ARTWORK_TRIM_WIDTH = 12
 _PENDULUM_TRIM_WIDTH = 8
 _ARTWORK_TRIM_CACHE = OrderedDict()
@@ -684,42 +693,44 @@ def _artwork_trim_mask(frame, top, height, width, baked_link):
     return Image.frombytes("L", (CARD_WIDTH, height), bytes(trim))
 
 
-def _finish_artwork_trim(frame, border, *, width=_ARTWORK_TRIM_WIDTH, baked_link=False):
+def _finish_artwork_trim(frame, border, *, width=_ARTWORK_TRIM_WIDTH, baked_link=False, background_body=False):
     colors = _ARTWORK_TRIM_COLORS.get(border)
-    if colors is None:
+    if colors is None and not background_body:
         return frame
     top, height = 175, 691
     mask_key = (id(frame), width, baked_link)
-    key = (mask_key, border)
+    key = (mask_key, border, background_body)
     with _ARTWORK_TRIM_LOCK:
         cached = _ARTWORK_TRIM_CACHE.get(key)
         if cached is not None:
             _ARTWORK_TRIM_CACHE.move_to_end(key)
             return cached[1]
-        cached_mask = _ARTWORK_TRIM_MASKS.get(mask_key)
-        if cached_mask is not None and cached_mask[0]() is frame:
-            _ARTWORK_TRIM_MASKS.move_to_end(mask_key)
-            mask = cached_mask[1]
-        else:
-            mask = None
-    if mask is None:
-        mask = _artwork_trim_mask(frame, top, height, width, baked_link)
+    finished = frame.crop(OVERFRAME_RECT) if background_body else frame.copy()
+    if colors is not None:
         with _ARTWORK_TRIM_LOCK:
-            _ARTWORK_TRIM_MASKS[mask_key] = (weakref.ref(frame), mask)
-            if len(_ARTWORK_TRIM_MASKS) > 16:
-                _ARTWORK_TRIM_MASKS.popitem(last=False)
+            cached_mask = _ARTWORK_TRIM_MASKS.get(mask_key)
+            if cached_mask is not None and cached_mask[0]() is frame:
+                _ARTWORK_TRIM_MASKS.move_to_end(mask_key)
+                mask = cached_mask[1]
+            else:
+                mask = None
+        if mask is None:
+            mask = _artwork_trim_mask(frame, top, height, width, baked_link)
+            with _ARTWORK_TRIM_LOCK:
+                _ARTWORK_TRIM_MASKS[mask_key] = (weakref.ref(frame), mask)
+                if len(_ARTWORK_TRIM_MASKS) > 16:
+                    _ARTWORK_TRIM_MASKS.popitem(last=False)
 
-    finished = frame.copy()
-    with ExitStack() as stack:
-        strip = stack.enter_context(frame.crop((0, top, CARD_WIDTH, top + height)))
-        light = stack.enter_context(strip.convert("RGB").convert("L", (77 / 256, 150 / 256, 29 / 256, 0)))
-        channels = [stack.enter_context(light.point(
-            [math.floor(lo + level * (hi - lo) / 255 + 0.5) for level in range(256)]))
-            for lo, hi in zip(*colors)]
-        alpha = stack.enter_context(strip.getchannel("A"))
-        tint = stack.enter_context(Image.merge("RGBA", (*channels, alpha)))
-        painted = stack.enter_context(Image.composite(tint, strip, mask))
-        finished.paste(painted, (0, top))
+        with ExitStack() as stack:
+            strip = stack.enter_context(frame.crop((0, top, CARD_WIDTH, top + height)))
+            light = stack.enter_context(strip.convert("RGB").convert("L", (77 / 256, 150 / 256, 29 / 256, 0)))
+            channels = [stack.enter_context(light.point(
+                [math.floor(lo + level * (hi - lo) / 255 + 0.5) for level in range(256)]))
+                for lo, hi in zip(*colors)]
+            alpha = stack.enter_context(strip.getchannel("A"))
+            tint = stack.enter_context(Image.merge("RGBA", (*channels, alpha)))
+            painted = stack.enter_context(Image.composite(tint, strip, mask))
+            finished.paste(painted, (0, top))
     with _ARTWORK_TRIM_LOCK:
         _ARTWORK_TRIM_CACHE[key] = (frame, finished)
         if len(_ARTWORK_TRIM_CACHE) > 4:
@@ -4368,9 +4379,10 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                 image = material["image_for"](asset_id, variant)
             except assets.SourceError as error:
                 raise source_failure(asset_id, variant, error.reason) from error
+            frame_size = _BACKGROUND_FRAME_SIZE if asset_id.startswith("frame:background/") else (CARD_WIDTH, CARD_HEIGHT)
             if (not isinstance(image, Image.Image) or image.mode != "RGBA" or min(image.size) <= 0
                     or image.width * image.height > MAX_SOURCE_PIXELS
-                    or (asset_id.startswith("frame:") and image.size != (CARD_WIDTH, CARD_HEIGHT))):
+                    or (asset_id.startswith("frame:") and image.size != frame_size)):
                 raise source_failure(asset_id, variant, "invalid")
             images[(asset_id, variant)] = image
             assert_owner()
@@ -4503,23 +4515,17 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             assert_current()
             draw_layer(stage, originals[art_by_role["background"]], dest, values["background"], anchor)
         if plan.get("backgroundFrame"):
-            frame_id = plan["backgroundFrame"]["frame"]
-            body = _finish_artwork_trim(source(frame_id), plan["backgroundFrame"]["border"],
-                                        width=_PENDULUM_TRIM_WIDTH if frame_id.startswith("frame:background/pendulum-")
-                                        else _ARTWORK_TRIM_WIDTH)
+            background = plan["backgroundFrame"]
+            frame_id = background["frame"]
+            atlas = source(frame_id)
+            trim_width = _PENDULUM_TRIM_WIDTH if frame_id.startswith("frame:background/pendulum-") else _ARTWORK_TRIM_WIDTH
+            body = _finish_artwork_trim(atlas, background["border"], width=trim_width, background_body=True)
             draw_image(body, OVERFRAME_RECT)
+            if background.get("showNameBox"):
+                with atlas.crop((0, CARD_HEIGHT, CARD_WIDTH, _BACKGROUND_FRAME_SIZE[1])) as panel:
+                    stage.alpha_composite(panel, (0, BACKGROUND_NAME_STRIP_TOP))
             complete(frame_id)
-            if plan["backgroundFrame"].get("showNameBox"):
-                # Use the same translucent bevel as drawArtworkBackgroundFrame in the browser.
-                for rect, color in (
-                    ((49, 63, 715, 89), (0, 0, 0, 97)),
-                    ((51, 64, 709, 84), (255, 255, 255, 158)),
-                    ((54, 67, 703, 78), (0, 0, 0, 77)),
-                ):
-                    x, y, width, height = rect
-                    with Image.new("RGBA", (width, height), color) as panel:
-                        stage.alpha_composite(panel, (x, y))
-            draw_source(plan["backgroundFrame"]["border"], OVERFRAME_RECT)
+            draw_source(background["border"], OVERFRAME_RECT)
         if "foreground" in art_by_role:
             assert_current()
             draw_layer(stage, originals[art_by_role["foreground"]], dest, values["foreground"], anchor)

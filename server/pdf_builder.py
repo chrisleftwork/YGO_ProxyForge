@@ -495,7 +495,7 @@ class NativeFrontMaterialLease:
                     if ident.startswith("frame:"):
                         if not assets._visible_frame(image):
                             raise assets.SourceError(ident, "invalid", "selected frame is transparent")
-                        prepared = prepare_source("frame", image)
+                        prepared = prepare_source("frame", image, asset_id=ident)
                         if prepared is not image:
                             self._scratch.append(prepared)
                             image.close()

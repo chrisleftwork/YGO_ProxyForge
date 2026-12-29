@@ -22,7 +22,7 @@ import * as assetSources from './assets.js';
 import { artRect, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
 import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isModeValues,
   checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError, frameIsOpaque,
-  framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity } from './art_placement.js';
+  BACKGROUND_NAME_STRIP_TOP, BACKGROUND_NAME_STRIP_HEIGHT, framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity } from './art_placement.js';
 import {
   defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy,
   smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE,
@@ -1095,7 +1095,7 @@ const PENDULUM_TRIM_WIDTH = 8;
 const artworkTrimCache = [];
 const artworkTrimEdges = new WeakMap();
 
-function finishArtworkTrim(frame, border, width = ARTWORK_TRIM_WIDTH, bakedLink = false) {
+function finishArtworkTrim(frame, border, width = ARTWORK_TRIM_WIDTH, bakedLink = false, backgroundBody = false) {
   const colors = ARTWORK_TRIM_COLORS[border];
   if (!frame || !colors) return frame;
   const cached = artworkTrimCache.findIndex((entry) =>
@@ -1107,7 +1107,8 @@ function finishArtworkTrim(frame, border, width = ARTWORK_TRIM_WIDTH, bakedLink 
   }
   const finished = inkCanvas(CARD_WIDTH, CARD_HEIGHT);
   const ctx = finished.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(frame, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+  if (backgroundBody) ctx.drawImage(frame, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
+  else ctx.drawImage(frame, 0, 0, CARD_WIDTH, CARD_HEIGHT);
   const top = 175;
   const height = 691;
   const pixels = ctx.getImageData(0, top, CARD_WIDTH, height);
@@ -2298,17 +2299,14 @@ function drawArtworkBackgroundFrame(ctx, plan, image) {
   if (!plan.backgroundFrame) return;
   const { frame, border } = plan.backgroundFrame;
   const trimWidth = frame.startsWith('frame:background/pendulum-') ? PENDULUM_TRIM_WIDTH : ARTWORK_TRIM_WIDTH;
-  renderFrameLayer(ctx, finishArtworkTrim(image(frame), border, trimWidth));
+  const atlas = image(frame);
+  const body = finishArtworkTrim(atlas, border, trimWidth, false, true);
+  ctx.drawImage(body, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
   if (plan.backgroundFrame.showNameBox) {
-    // Keep the selected paper visible through this blank bevel. Native uses the same geometry.
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
-    ctx.fillRect(49, 63, 715, 89);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
-    ctx.fillRect(51, 64, 709, 84);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
-    ctx.fillRect(54, 67, 703, 78);
+    ctx.drawImage(atlas, 0, CARD_HEIGHT, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT,
+      0, BACKGROUND_NAME_STRIP_TOP, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT);
   }
-  renderBorderLayer(ctx, image(plan.backgroundFrame.border), 1);
+  renderBorderLayer(ctx, image(border), 1);
 }
 
 function drawArtworkBackdrop(ctx, destination, color) {

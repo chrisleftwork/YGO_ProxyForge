@@ -1802,12 +1802,12 @@ function checkRequiredTriples(need, listed, declaration, issues) {
 const BACKGROUND_FRAME_PREFIX = 'frame:background/';
 
 export function isLegacyBackgroundFrameRequirement(req) {
-  return req.kind === 'frame' && req.version === 'background-frames-1' &&
+  return req.kind === 'frame' && ['background-frames-1', 'background-frames-2'].includes(req.version) &&
     req.id.startsWith(BACKGROUND_FRAME_PREFIX) &&
     BACKGROUND_FRAME_IDS.includes(req.id.slice(BACKGROUND_FRAME_PREFIX.length));
 }
 
-/** Only the first background frame revision used the same selection with a different trim. */
+/** The two older background revisions encode the same selections as the current frame assets. */
 async function installedBackgroundFrameRequirements(requires, ctx) {
   const legacy = requires.filter(isLegacyBackgroundFrameRequirement);
   if (legacy.length === 0) return [];
@@ -1817,7 +1817,7 @@ async function installedBackgroundFrameRequirements(requires, ctx) {
   const installed = [];
   for (const req of legacy) {
     const row = ctx.declaration?.get(requireKey(req));
-    if (row?.version !== 'background-frames-2' || row.kind !== req.kind || row.id !== req.id ||
+    if (row?.version !== 'background-frames-3' || row.kind !== req.kind || row.id !== req.id ||
         row.files.length !== 1 || row.files[0].path !== `assets/${sourcePath(req.id, VARIANT_SHARED)}`) continue;
     installed.push(Object.freeze({ kind: req.kind, id: req.id, version: row.version }));
   }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the text-free 813 × 1185 background-frame sheets from supplied SVGs.
+"""Build blank background frame sheets from supplied SVGs and stock Hi-Fi frames.
 
 Pass the directory containing Card-Xyz, Link, Pendulum and Yugioh Card Frames.
 Requires Pillow. The three finished rims are separate existing runtime assets.
@@ -18,7 +18,15 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 SIZE = (813, 1185)
 REPO = Path(__file__).resolve().parents[1]
-LINK_TRIM_SOURCE = REPO / "assets/lossless frames/link frames/Card-link-base.webp"
+HIFI_FRAMES = REPO / "assets/lossless frames"
+LINK_TRIM_SOURCE = HIFI_FRAMES / "link frames/Card-link-base.webp"
+
+# The body occupies the first 1185 rows. The optional name panel is stored
+# below it, with transparent pixels around the crop and the same x coordinate.
+NAME_STRIP_TOP = 45
+NAME_STRIP_HEIGHT = 95
+NAME_BOX = (44, 47, 769, 139)
+SKILL_NAME_BOX = (41, 45, 771, 140)
 FACE_SVGS = {
     "normal": "Card-Monster-Normal.svg",
     "effect": "Card-Monster-Effect.svg",
@@ -149,6 +157,20 @@ def restore_artwork_trim(background: Image.Image, donor: Image.Image, aperture: 
     background.paste(donor.convert("RGB"), mask=ImageChops.multiply(weights, donor.getchannel("A")))
 
 
+def save_with_name_box(background: Image.Image, name: str, output: Path) -> None:
+    donor = LINK_TRIM_SOURCE if name == "link" else HIFI_FRAMES / f"Card-{name}.webp"
+    box = SKILL_NAME_BOX if name == "skill" else NAME_BOX
+    left, top = box[:2]
+    with Image.open(donor) as hifi:
+        if hifi.size != SIZE or background.size != SIZE:
+            raise ValueError(f"Unexpected frame dimensions for {name}")
+        panel = hifi.crop(box).convert("RGBA")
+    atlas = Image.new("RGBA", (SIZE[0], SIZE[1] + NAME_STRIP_HEIGHT))
+    atlas.paste(background, (0, 0))
+    atlas.paste(panel, (left, SIZE[1] + top - NAME_STRIP_TOP))
+    atlas.save(output, lossless=True, exact=True, method=6)
+
+
 def make_frames(source: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     green = quilt_paper(donor_patches(embedded_paper(source / FRAME_SVGS["spell"]), "stock"), "pendulum:lower")
@@ -174,7 +196,7 @@ def make_frames(source: Path, output: Path) -> None:
         else:
             restore_artwork_trim(background, paper, aperture, 22, 7)
         background.putalpha(aperture)
-        background.save(output / f"Card-{name}.webp", lossless=True, method=6)
+        save_with_name_box(background, name, output / f"Card-{name}.webp")
 
 
 def main() -> None:

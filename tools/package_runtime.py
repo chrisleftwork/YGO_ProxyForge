@@ -708,35 +708,35 @@ VERSION_OVERRIDES.update({
 # Text-free paper frames are shared by standard and Hi-Fi drawing.
 # tools/gen_background_frames.py recreates them from the supplied SVG paper.
 BACKGROUND_FRAME_SHA256 = {
-    "dark-synchro": "0971e3ddb6c32b9f69b92b674e6e64a51b47002323d9da440c075a06e42e20e9",
-    "effect": "338fc0f8d27db0c0ccec7c2c6171116f042177eb2c5be7f252a5f22057ffbda2",
-    "fusion": "8c4f9179bf4fd8f43288e37d275d6991ea9bc4013ab2ea970e74d1feeb672b12",
-    "legendary": "7af6d2fc48272752a33cf0807fb6ead797c68338d1fbdfafb2f8aacbeb8ec30d",
-    "link": "0e5124ffa5f8e788235d8864d509f3aa41c806ba4222b47abc85c30da1d6fbe5",
-    "normal": "2655750df3f084e6d92dd565db4fca517b20281cab2d25d72a9c0640fe28fb43",
-    "obelisk": "1ddaef837628311c741fa463ddfe0b9cafbc938c88480ada0d85909b07ee28cc",
-    "pendulum-effect": "a11d006ac9c84ddabe74de9c4a870c1712f322b1def67fc4ac64c2a96bb7b4ee",
-    "pendulum-fusion": "a944ab7109cefaa0c4eb3d00c74fa08feb1f888189fb764273316615b662b047",
-    "pendulum-normal": "34c316ace83e12cc48a781b454cb75b5723355d3969db27d0ba9c845c2c1ee34",
-    "pendulum-ritual": "9e8a2e0de27fab22619a343b1f6142388775c9e6187f3d010785f03e13204f8e",
-    "pendulum-synchro": "1223da57eb41c0c0ca3bfb27c62128b9e5423dec2b06c240d968af50ee269eb3",
-    "pendulum-xyz": "53e78446109f2c207a8c7843458bbbd1c3dbcc3a9a80f349a82cfbb20378406a",
-    "ra": "09b2acb8ee792fbff0691a84837dd2cf1761250647731c389829a55bcf718887",
-    "ritual": "25bc495a91d7d3d38dbc189bff004262a1783470f293a97a4fbfe05bc5169b3d",
-    "skill": "6d9449c542cd8e09d7609f2126976e4287738cbef3b3019bd832e1113915b69a",
-    "slifer": "886ffe2b8b23b59179a7a65ce1917805b8552ee0980d63a1be879bf5b37e20b4",
-    "spell": "c82fa998fb8a86c966868033eb30375154b7080c465cbc3764eb945e5f9142ba",
-    "synchro": "3d90db14a973cf4b869d3224f1f11b2ecad3508873e372e8f046bedf534029b2",
-    "token": "1ae4b903f93b66cdd6f17cc2f9740e36f6cc3c9cd8f189f84d407aa0ae5b2475",
-    "trap": "33e808b0a27641430c7ba080401f7cd283b3e72d8f79c06ade2cec78a88d53ce",
-    "xyz": "12f010b081e1dfc1f04bcd91a7f29896b02468e59c9d290a579822ec1ab0fbff",
+    "dark-synchro": "bd841201d4cbf3ef4460c830b0ede3cf3cf217cf882390fd65bb85adac4f6344",
+    "effect": "a244b62051519b095caa4d82c4fff4e4f77226243a89a2361ae52dbf524bb4e0",
+    "fusion": "f89bf5d39b9a49d7b2aefa26c84f3cb412c2ce8ea475e61bebcefdf2bc70dd1f",
+    "legendary": "0e07483bb8d1a8d03ac836dfdfbee60b64e9f9b040ffec0e8df06c7453fd46a6",
+    "link": "23b78b7d0e72f256d67d7ca59581b5f9e282c9831bab2093b0a80a8365c37246",
+    "normal": "f49344ef4f74fa012e3cac13c36d8baaaf16bbbaf942cfbbba78108e73e8d1ee",
+    "obelisk": "c36997898611c2cd340722d224b3a043668a4d730e1069510c256db92e6c55d1",
+    "pendulum-effect": "2c0cdccbbf216587d2a96773cab207234ea4cf5c24ce53478805e18b1072efc7",
+    "pendulum-fusion": "ffa8ced42a07af0ac6bf94cbe359168fa47f7234089e3b06b7dc6101b7822825",
+    "pendulum-normal": "663026cd1c2d63ec7c20cf96cf640925e64b89645f5c634f8fb585b0a424c117",
+    "pendulum-ritual": "2f23a5a36a77ffcd00b79ec8e1d2c5860dfd21205bc4ee38bc2143f2eaa01c06",
+    "pendulum-synchro": "8d004f39e4fa958afaa2d547125b8b1fa510a49b5db424f41d7d44ddbd9ce234",
+    "pendulum-xyz": "1f3d7b542a1f29524b07f398633008c7555d2e8d88625dcedb0c3241dfef8e45",
+    "ra": "c71525afbb8a54dec8b7da5c6a51750abb90d703a1a3ef7338a2651beab938f3",
+    "ritual": "492d9a03e12b8f8410775a2a305d8ea57bd8042ab84f05579f5ae958e15c7b67",
+    "skill": "ef0621e5ed368cc8d430266c7d44f1d9bf0f66e803c2b064074e967393fd0774",
+    "slifer": "d9f7dd13b7bab3bd3a098fe55fb421a2199d708a5f0a8790e1d09ed2236f6e22",
+    "spell": "1d1c3905406f0f808f26c089598399979ea91464fd96a04726cec856dc9a80ef",
+    "synchro": "466a49334b9200edd57a637874a4f644b1395fb0f45743d32124a7260b396dd2",
+    "token": "54abc09baa58224b4eeb72684515513ef0fe226ae6872e33a3628813e537a060",
+    "trap": "e5ccb90fd1b527858283c16944f05ada847cc492eb7ec698fb2cd419dbd17819",
+    "xyz": "d57edf849ebdc56b1d390f9f6030f0dad7a3d1b1e1cb81c396186876adce8afe",
 }
 BACKGROUND_FRAME_SOURCES = [
     (f"frame:background/{name}", f"background frames/Card-{name}.webp", digest)
     for name, digest in BACKGROUND_FRAME_SHA256.items()
 ]
 VERSION_OVERRIDES.update({
-    ("frame", aid): ("background-frames-2", {f"assets/{rel}": digest})
+    ("frame", aid): ("background-frames-3", {f"assets/{rel}": digest})
     for aid, rel, digest in BACKGROUND_FRAME_SOURCES
 })
 

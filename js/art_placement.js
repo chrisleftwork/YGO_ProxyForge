@@ -57,6 +57,9 @@ export const BACKGROUND_FRAME_IDS = Object.freeze([
   'legendary', 'obelisk', 'slifer', 'ra', 'spell', 'trap', 'skill', 'link',
   'pendulum-normal', 'pendulum-effect', 'pendulum-ritual', 'pendulum-fusion', 'pendulum-synchro', 'pendulum-xyz',
 ]);
+// The optional lossless panel occupies a separate strip under the original card-size body.
+export const BACKGROUND_NAME_STRIP_TOP = 45;
+export const BACKGROUND_NAME_STRIP_HEIGHT = 95;
 export const BACKGROUND_FRAME_BORDERS = Object.freeze(['normal', 'foil', 'platinum']);
 const GROUP_KEYS = ['foreground', 'background', 'mode', 'normal', 'overframe'];
 const SOURCE_KEYS = ['origin', 'attachmentId'];

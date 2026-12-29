@@ -308,7 +308,7 @@ def _decode_pack(root, asset_id, variant, declaration, optional):
         kind = "frame" if asset_id.startswith("frame:") else "back" if asset_id.startswith("back:") else "image"
         if kind == "frame" and not assets._visible_frame(rgba):
             raise assets.SourceError(asset_id, "invalid", "frame not visible")
-        prepared = renderer.prepare_source(kind, rgba)
+        prepared = renderer.prepare_source(kind, rgba, asset_id=asset_id)
         if prepared is not rgba:
             rgba.close()
         return prepared

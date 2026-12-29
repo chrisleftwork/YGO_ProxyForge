@@ -12,7 +12,7 @@
 
 import { buildCorsSafeImageUrls } from './api.js';
 import { ArtSourceError, captureCatalog, captureConvertedCatalog } from './art_sources.js';
-import { BACKGROUND_FRAME_IDS } from './art_placement.js';
+import { BACKGROUND_FRAME_IDS, BACKGROUND_NAME_STRIP_HEIGHT, CARD_HEIGHT, CARD_WIDTH } from './art_placement.js';
 import { checkLimit } from './project/archive.js';
 import { ATTACHMENT_ID, IMAGE_MIMES, probeImage } from './project/attachments.js';
 
@@ -644,7 +644,7 @@ function punchFrameWindow(img, canvas, ctx, imgData) {
  * Checks a decoded full frame on its own pixels, then removes its artwork window (see
  * punchFrameWindow). Throws 'invalid' (as a string) when it cannot be read or is not visible.
  */
-function checkedFrame(img) {
+function checkedFrame(img, assetId) {
   const w = img.naturalWidth || img.width;
   const h = img.naturalHeight || img.height;
   let canvas;
@@ -659,6 +659,11 @@ function checkedFrame(img) {
     imgData = ctx.getImageData(0, 0, w, h);
   } catch {
     throw 'invalid';
+  }
+  if (assetId.startsWith('frame:background/')) {
+    if (w !== CARD_WIDTH || h !== CARD_HEIGHT + BACKGROUND_NAME_STRIP_HEIGHT ||
+        !frameBandsVisible(imgData.data, CARD_WIDTH, CARD_HEIGHT)) throw 'invalid';
+    return img;
   }
   if (!frameBandsVisible(imgData.data, w, h)) throw 'invalid';
   return punchFrameWindow(img, canvas, ctx, imgData);
@@ -802,7 +807,7 @@ async function prepareRetainedImage(material, bytes, { sha256, mime, dimensions,
     if (controller.signal.aborted) throw 'timeout';
     if (!(width > 0 && height > 0) || (dimensions &&
         (width !== dimensions.widthPx || height !== dimensions.heightPx))) throw 'invalid';
-    image = assetId && isFullFrame(assetId) ? checkedFrame(original) : original;
+    image = assetId && isFullFrame(assetId) ? checkedFrame(original, assetId) : original;
     if (image !== original) {
       image.addEventListener('contextlost', invalidate);
       image.addEventListener('contextrestored', invalidate);
@@ -1419,7 +1424,7 @@ async function fetchChecked(url, rel, assetId, fresh, material = null, expectedS
     const w = img?.naturalWidth || img?.width;
     const h = img?.naturalHeight || img?.height;
     if (!(w > 0 && h > 0)) throw 'invalid';
-    return isFullFrame(assetId) ? checkedFrame(img) : img;
+    return isFullFrame(assetId) ? checkedFrame(img, assetId) : img;
   })();
   work.catch(() => {});
   try {

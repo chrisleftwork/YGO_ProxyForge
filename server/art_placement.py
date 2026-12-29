@@ -47,6 +47,9 @@ BACKGROUND_FRAME_IDS = (
     "legendary", "obelisk", "slifer", "ra", "spell", "trap", "skill", "link",
     "pendulum-normal", "pendulum-effect", "pendulum-ritual", "pendulum-fusion", "pendulum-synchro", "pendulum-xyz",
 )
+# Match the browser's atlas. The name panel strip sits below the card-size body.
+BACKGROUND_NAME_STRIP_TOP = 45
+BACKGROUND_NAME_STRIP_HEIGHT = 95
 BACKGROUND_FRAME_BORDERS = ("normal", "foil", "platinum")
 _GROUP_KEYS = ("foreground", "background", "mode", "normal", "overframe")
 _SOURCE_KEYS = ("origin", "attachmentId")
