@@ -1484,8 +1484,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     ]);
     dom.frameScope = make('fieldset', { class: 'art-ed-mode' }, [
       make('legend', { text: 'artFrameOpacity' }),
-      radio('frame-scope', 'whole', 'artFrameWhole'),
       radio('frame-scope', 'parts', 'artFrameParts'),
+      radio('frame-scope', 'whole', 'artFrameWhole'),
     ]);
     dom.wholeFrame = slider('frame', 'artWholeFrameOpacity');
     dom.frameParts = make('div', { class: 'art-ed-frame-parts', hidden: '' },
@@ -1522,6 +1522,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   const role = () => session.role;
   const mode = () => session.group.mode;
   const modeValues = () => session.group[mode()];
+  const usesFrameParts = () => !session.wholeFrameModes.has(mode());
   const editable = () => session && !session.closing &&
     (session.artSource === undefined || session.isCurrent());
   const canEditSources = () => editable() && session.artSource?.kind !== 'converted-placement';
@@ -1704,12 +1705,17 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   function changeFrameScope(parts) {
     const values = modeValues();
-    if (Boolean(values.frameRegionOpacity) === parts) return;
+    if (usesFrameParts() === parts) return;
     if (parts) {
-      values.frameRegionOpacity = session.inactiveFrameRegions.get(mode()) ?? uniformFrameRegions(values.frameOpacity);
+      session.wholeFrameModes.delete(mode());
+      const prior = session.inactiveFrameRegions.get(mode());
+      if (prior || values.frameOpacity !== 1) {
+        values.frameRegionOpacity = prior ?? uniformFrameRegions(values.frameOpacity);
+      }
       session.inactiveFrameRegions.delete(mode());
     } else {
-      session.inactiveFrameRegions.set(mode(), values.frameRegionOpacity);
+      session.wholeFrameModes.add(mode());
+      if (values.frameRegionOpacity) session.inactiveFrameRegions.set(mode(), values.frameRegionOpacity);
       delete values.frameRegionOpacity;
     }
     changed();
@@ -1724,7 +1730,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const frameRegion = FRAME_REGIONS.includes(name);
     if (name === 'frame' || frameRegion) {
       const values = modeValues();
-      if (frameRegion !== Boolean(values.frameRegionOpacity)) return;
+      if (frameRegion !== usesFrameParts()) return;
       if (!isOpacity(v)) {
         dom[`${name}Number`].value = fmt(currentPct(name));
         announceLimit('Opacity');
@@ -1732,7 +1738,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       }
       dom.limit.textContent = '';
       if (frameRegion) {
-        values.frameRegionOpacity[name] = v;
+        if (values.frameRegionOpacity || v !== 1) {
+          values.frameRegionOpacity ??= uniformFrameRegions(values.frameOpacity);
+          values.frameRegionOpacity[name] = v;
+        }
       } else {
         if (values.frameOpacity !== v) session.inactiveFrameRegions.delete(mode());
         values.frameOpacity = v;
@@ -2206,12 +2215,12 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const values = layerValues();
     const size = sizeOf(which);
     const limits = size ? panLimits(dest(), size.w, size.h, values) : { dx: [Math.min(-1, values.dx), Math.max(1, values.dx)], dy: [Math.min(-1, values.dy), Math.max(1, values.dy)] };
-    const hasRegions = Boolean(modeValues().frameRegionOpacity);
+    const partsSelected = usesFrameParts();
     for (const input of dom.frameScope.querySelectorAll('input')) {
-      input.checked = input.value === (hasRegions ? 'parts' : 'whole');
+      input.checked = input.value === (partsSelected ? 'parts' : 'whole');
     }
-    dom.wholeFrame.hidden = hasRegions;
-    dom.frameParts.hidden = !hasRegions;
+    dom.wholeFrame.hidden = partsSelected;
+    dom.frameParts.hidden = !partsSelected;
     for (const name of ['frame', ...FRAME_REGIONS]) {
       setValueControl(name, currentPct(name), [0, PCT]);
     }
@@ -2334,6 +2343,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
           Boolean(source && base === null && initial.foreground?.origin === 'upload'),
         keepPlacementWhileWaiting: Boolean(source && token.kind !== 'prospective' && context.keepPlacementWhileWaiting),
         group: initial,
+        // Neutral frames show Separate parts without adding a saved artwork edit.
+        wholeFrameModes: new Set(MODES.filter((m) => !initial[m].frameRegionOpacity && initial[m].frameOpacity !== 1)),
         inactiveFrameRegions: new Map(),
         base: base ?? null,
         legacyUrl: context.legacyUrl ?? null,
