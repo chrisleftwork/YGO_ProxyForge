@@ -1376,8 +1376,8 @@ async function drawPreview() {
         const lang = host.getLang();
         const model = draftModel(dialogBase(), lang);
         const watermark = host.getWatermark();
-        const { frameOpacity = 1, frameRegionOpacity } = model.art?.values ?? {};
-        const sources = compositionAndTitleSources(model, watermark, frameOpacity, frameRegionOpacity);
+        const { frameOpacity = 1, frameRegionOpacity, backgroundFrame } = model.art?.values ?? {};
+        const sources = compositionAndTitleSources(model, watermark, frameOpacity, frameRegionOpacity, backgroundFrame);
         const key = previewStateKey(model, watermark, assetMode, lang);
         generations = [...sources.imageEntries, ...sources.titleSharedEntries]
           .map(({ assetId }) => [assetId, sourceGeneration(assetId)]);
@@ -2147,6 +2147,7 @@ function mountArtEditor() {
   artEditor = createArtEditor({
     container,
     t: (key, params) => t(host.getLang(), key, params),
+    backgroundFrameLabel: (frame) => CUSTOM_CARD_TYPES[frame]?.label?.(host.getLang()) ?? frame,
     previewSurface: dom.preview,
     onChange() {
       if (!artOpening?.ready || !artOpening.current()) return;

@@ -211,6 +211,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
       background: layer(1.1, -0.1, 0.25, 0.6),
       frameOpacity: 0.7,
       backgroundColor: '#19b5d0',
+      backgroundFrame: { frame: 'pendulum-effect', border: 'foil' },
       frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
     },
   };
@@ -259,6 +260,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
         background: layer(1.1, -0.1, 0.25, 0.6),
         frameOpacity: 0.7,
         backgroundColor: '#19b5d0',
+        backgroundFrame: { frame: 'pendulum-effect', border: 'foil' },
         frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
       },
     },
@@ -273,6 +275,7 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
         background: layer(1.1, -0.1, 0.25, 0.6),
         frameOpacity: 0.7,
         backgroundColor: '#19b5d0',
+        backgroundFrame: { frame: 'pendulum-effect', border: 'foil' },
         frameRegionOpacity: { outline: 0, title: 0.45, effect: 1 },
       },
     },
@@ -283,10 +286,12 @@ test('checked join plan preserves physical order, per-copy bases, hidden refs, a
     { artworkId: '102', attachmentId: baseTwo.id });
   assert.equal(art.drawn('tile-a', 'group-a').values.overframe.foreground.opacity, 0);
   assert.equal(Object.isFrozen(plan.tiles[0].values.frameRegionOpacity), true);
+  assert.equal(Object.isFrozen(plan.tiles[0].values.backgroundFrame), true);
   const committed = art.captureCheckedProject(fixture.frame.rows);
   assert.deepEqual(committed.record.byEdit[0], group);
   assert.equal(Object.hasOwn(committed.record.byEdit[0].normal, 'frameRegionOpacity'), false);
   assert.equal(Object.hasOwn(committed.record.byEdit[0].normal, 'backgroundColor'), false);
+  assert.equal(Object.hasOwn(committed.record.byEdit[0].normal, 'backgroundFrame'), false);
   prepared.discard(fixture.operation);
 });
 
@@ -321,6 +326,24 @@ test('background color changes identity and rejects noncanonical or extra values
     group.normal.backgroundColor = color;
     assert.deepEqual(validateImagesRecord({ byEdit: [{ editGroupId: 'group', ...group }] }), [
       { path: 'data.byEdit[0].normal.backgroundColor', reason: 'value', editGroupId: 'group' },
+    ]);
+  }
+});
+
+test('background frame changes identity, clones independently, and restricts the recorded selection', () => {
+  const group = defaultGroupImages();
+  group.normal.backgroundFrame = { frame: 'xyz', border: 'platinum' };
+  assert.equal(isIdentity(group), false);
+  const cloned = cloneGroupImages(group);
+  assert.equal(sameGroupImages(group, cloned), true);
+  cloned.normal.backgroundFrame.border = 'normal';
+  assert.equal(group.normal.backgroundFrame.border, 'platinum');
+  assert.equal(sameGroupImages(group, cloned), false);
+  for (const invalid of [null, { frame: '../effect', border: 'foil' }, { frame: 'xyz', border: 'gold' },
+    { frame: 'xyz', border: 'normal', opacity: 0.5 }]) {
+    cloned.normal.backgroundFrame = invalid;
+    assert.deepEqual(validateImagesRecord({ byEdit: [{ editGroupId: 'group', ...cloned }] }), [
+      { path: 'data.byEdit[0].normal.backgroundFrame', reason: 'value', editGroupId: 'group' },
     ]);
   }
 });

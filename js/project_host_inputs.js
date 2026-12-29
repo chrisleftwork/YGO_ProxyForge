@@ -430,6 +430,7 @@ function checkedTilePlan(tile, art, rows, context, unverified, eligibility) {
         settings, groupSettings: group.settingsRow, language: rows.language, magicWording: settings.useMagicWording,
         frameOpacity: art.values.frameOpacity,
         frameRegionOpacity: art.values.frameRegionOpacity,
+        backgroundFrame: art.values.backgroundFrame,
         printedSource: { state: 'unavailable', reason: 'original-unavailable' },
       });
       const sources = checkedSources(editor.requirements, owner, true);
@@ -447,7 +448,7 @@ function checkedTilePlan(tile, art, rows, context, unverified, eligibility) {
     const model = immutableJson(projected.model);
     const editionPlan = immutableJson(projected.editionPlan);
     const { front, ordinary } = planCheckedOrdinaryFront(model, settings.watermark, editionPlan,
-      ordinaryFacePolicy, art.values.frameOpacity, art.values.frameRegionOpacity);
+      ordinaryFacePolicy, art.values.frameOpacity, art.values.frameRegionOpacity, art.values.backgroundFrame);
     if (!front.titlePlan) refuse('requires', 'requires', 'title-plan', owner);
     const sources = checkedFrontSources(front, ordinary, owner);
     // The final Open consumer must retain this very effective model and plan,
@@ -1135,7 +1136,7 @@ export function createCheckedFrontOwner({ jobId, deck, items, tileInputs, waterm
       }
       try {
         const { front, ordinary } = planCheckedOrdinaryFront(input.model, watermark, input.editionPlan,
-          ordinaryFacePolicy, artTile.values.frameOpacity, artTile.values.frameRegionOpacity);
+          ordinaryFacePolicy, artTile.values.frameOpacity, artTile.values.frameRegionOpacity, artTile.values.backgroundFrame);
         tileSources.set(tile.tileId, checkedFrontSources(front, ordinary, owner));
         const projection = immutablePdfValue({ ...owner, model: input.model, editionPlan: input.editionPlan,
           fit: input.fit, source: input.source, front, ordinary });

@@ -16,6 +16,8 @@
 
 import {
   ArtStateError,
+  BACKGROUND_FRAME_BORDERS,
+  BACKGROUND_FRAME_IDS,
   CONVERTED_CATALOG_PROVENANCE,
   FRAME_REGIONS,
   LAYERS,
@@ -1259,6 +1261,7 @@ const copyModeValues = (values) => ({
   frameOpacity: values.frameOpacity,
   ...(values.frameRegionOpacity ? { frameRegionOpacity: Object.freeze({ ...values.frameRegionOpacity }) } : {}),
   ...(values.backgroundColor === undefined ? {} : { backgroundColor: values.backgroundColor }),
+  ...(values.backgroundFrame === undefined ? {} : { backgroundFrame: Object.freeze({ ...values.backgroundFrame }) }),
 });
 
 /**
@@ -1266,7 +1269,8 @@ const copyModeValues = (values) => ({
  * { mode, identity, values, foreground, background }. foreground and background are
  * { url, w, h, attachmentId } or null; a null foreground means the tile's base is not captured,
  * so the model's own artwork address stays. values are the active mode's
- * { foreground, background, frameOpacity, frameRegionOpacity?, backgroundColor? }; identity says the legacy cover draw applies.
+ * { foreground, background, frameOpacity, frameRegionOpacity?, backgroundColor?, backgroundFrame? };
+ * identity says the legacy cover draw applies.
  */
 export function artForModel(docArt, tileId, editGroupId) {
   const drawn = docArt.drawn(tileId, editGroupId);
@@ -1378,6 +1382,7 @@ let editorIds = 0;
  *   getDocument()    the corresponding legacy createDocumentArt owner
  *   onChange()       the draft changed: redraw the dialog's preview
  *   previewSurface   the dialog's card preview canvas (pointer drags on it pan the active layer)
+ *   backgroundFrameLabel(frame) names a stock frame in the current editor language
  *   linkOptions      extra options for captureLink (none in a shipped build)
  * }
  * start(context) starts a draft: context = { binding, isCurrent(), tileId, editGroupId, model,
@@ -1388,7 +1393,8 @@ let editorIds = 0;
  * transaction and subsequent prepareLiveDocumentArt. A source-bound draft never mutates
  * the old root. Legacy commit(docArt) and discard() retain their established roles.
  */
-export function createArtEditor({ container, t, store, getDocument, onChange = () => {}, previewSurface = null, linkOptions = {} }) {
+export function createArtEditor({ container, t, store, getDocument, onChange = () => {}, previewSurface = null,
+  backgroundFrameLabel = (frame) => frame, linkOptions = {} }) {
   const uid = `art-ed-${(editorIds += 1)}`;
   const dom = {};
   const images = new Map(); // url -> Promise<HTMLImageElement>
@@ -1477,6 +1483,24 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       ]),
       dom.backgroundFields,
     ]);
+    dom.backgroundFrameLabels = BACKGROUND_FRAME_IDS.map((value) => make('option', { value }));
+    dom.backgroundFrameSelect = make('select', { id: `${uid}-background-frame` }, [
+      make('option', { value: '', text: 'artBackgroundFrameNone' }),
+      ...dom.backgroundFrameLabels,
+    ]);
+    const borderLabels = { normal: 'editBorderNormal', foil: 'editBorderFoil', platinum: 'editBorderPlatinum' };
+    dom.backgroundBorderSelect = make('select', { id: `${uid}-background-border`, disabled: '' },
+      BACKGROUND_FRAME_BORDERS.map((value) => make('option', { value, text: borderLabels[value] })));
+    dom.backgroundFrameHint = make('p', { class: 'art-ed-scope', text: 'artBackgroundFrameHint', hidden: '' });
+    dom.backgroundFrame = make('div', { class: 'art-ed-background-frame', hidden: '' }, [
+      make('label', { class: 'form-group', for: dom.backgroundFrameSelect.id }, [
+        make('span', { text: 'artBackgroundFrame' }), dom.backgroundFrameSelect,
+      ]),
+      make('label', { class: 'form-group', for: dom.backgroundBorderSelect.id }, [
+        make('span', { text: 'editBorderLabel' }), dom.backgroundBorderSelect,
+      ]),
+      dom.backgroundFrameHint,
+    ]);
     dom.mode = make('fieldset', { class: 'art-ed-mode' }, [
       make('legend', { text: 'artModeLabel' }),
       radio('mode', 'normal', 'artModeNormal'),
@@ -1505,7 +1529,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.view = make('canvas', { class: 'art-ed-view', width: '320', height: '320', 'aria-hidden': 'true' });
     dom.crop = make('p', { role: 'status', 'aria-live': 'polite', class: 'art-ed-crop' });
     dom.limit = make('p', { role: 'status', 'aria-live': 'assertive', class: 'art-ed-limit' });
-    container.replaceChildren(dom.heading, dom.scope, dom.layer, dom.source, dom.mode, dom.backgroundColor,
+    container.replaceChildren(dom.heading, dom.scope, dom.layer, dom.source, dom.mode, dom.backgroundColor, dom.backgroundFrame,
       dom.placement, dom.view, dom.crop, dom.limit);
     container.setAttribute('aria-labelledby', dom.heading.id);
     wire();
@@ -1515,6 +1539,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   function translate() {
     for (const node of container.querySelectorAll('[data-i18n]')) node.textContent = t(node.dataset.i18n);
     for (const node of container.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', t(node.dataset.i18nAria));
+    for (const option of dom.backgroundFrameLabels) {
+      const label = backgroundFrameLabel(option.value);
+      if (option.textContent !== label) option.textContent = label;
+    }
   }
 
   // ----- Draft values
@@ -2016,6 +2044,39 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     });
   }
 
+  function renderBackgroundFrame() {
+    const selection = modeValues().backgroundFrame;
+    dom.backgroundFrame.hidden = role() !== 'background';
+    dom.backgroundFrameSelect.value = selection?.frame ?? '';
+    dom.backgroundBorderSelect.value = selection?.border ?? 'normal';
+    dom.backgroundBorderSelect.disabled = selection === undefined;
+    dom.backgroundFrameHint.hidden = selection === undefined;
+  }
+
+  function setBackgroundFrame(input) {
+    if (!canAdjustPlacement() || role() !== 'background' || input.selectedIndex < 0) {
+      if (session && !session.closing) renderBackgroundFrame();
+      return;
+    }
+    const values = modeValues();
+    const current = values.backgroundFrame;
+    if (input === dom.backgroundFrameSelect) {
+      if (input.value === '') {
+        if (!current) return;
+        delete values.backgroundFrame;
+      } else {
+        if (!BACKGROUND_FRAME_IDS.includes(input.value)) return renderBackgroundFrame();
+        if (current?.frame === input.value) return;
+        values.backgroundFrame = { frame: input.value, border: current?.border ?? 'normal' };
+      }
+    } else {
+      if (!current || !BACKGROUND_FRAME_BORDERS.includes(input.value)) return renderBackgroundFrame();
+      if (current.border === input.value) return;
+      values.backgroundFrame = { frame: current.frame, border: input.value };
+    }
+    changed();
+  }
+
   function wire() {
     dom.backgroundEnabled.addEventListener('change', () => {
       if (!canAdjustPlacement() || role() !== 'background') return;
@@ -2031,6 +2092,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     });
     dom.backgroundPicker.addEventListener('input', (event) => setBackgroundColor(event.target));
     dom.backgroundPicker.addEventListener('change', (event) => setBackgroundColor(event.target));
+    for (const input of [dom.backgroundFrameSelect, dom.backgroundBorderSelect]) {
+      input.addEventListener('change', () => setBackgroundFrame(input));
+    }
     for (const input of [dom.backgroundHex, ...dom.backgroundRGB]) {
       input.addEventListener('input', () => setBackgroundColor(input));
       const finishInput = () => {
@@ -2208,6 +2272,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.useCardBtn.hidden = which !== 'foreground';
     dom.useCardBtn.disabled = !s.group.foreground && !s.intake.pending('foreground') && !s.intake.failure('foreground');
     renderBackgroundColor();
+    renderBackgroundFrame();
     dom.removeBgBtn.hidden = which !== 'background';
     dom.removeBgBtn.disabled = !s.group.background && !s.intake.pending('background') && !s.intake.failure('background');
     dom.override.hidden = !(which === 'foreground' && s.group.foreground && s.base);

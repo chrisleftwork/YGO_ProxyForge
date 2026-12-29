@@ -14,6 +14,7 @@ import math
 import re
 import struct
 from contextlib import closing
+from types import MappingProxyType
 from typing import Any
 
 from PIL import Image, ImageCms, ImageOps
@@ -39,7 +40,14 @@ MAX_SOURCE_PIXELS = 40_000_000
 
 _LAYER_KEYS = ("zoom", "dx", "dy", "opacity")
 _MODE_KEYS = frozenset(("foreground", "background", "frameOpacity"))
-_ALLOWED_MODE_KEYS = _MODE_KEYS | {"frameRegionOpacity", "backgroundColor"}
+_ALLOWED_MODE_KEYS = _MODE_KEYS | {"frameRegionOpacity", "backgroundColor", "backgroundFrame"}
+
+BACKGROUND_FRAME_IDS = (
+    "normal", "effect", "ritual", "fusion", "synchro", "xyz", "token", "dark-synchro",
+    "legendary", "obelisk", "slifer", "ra", "spell", "trap", "skill", "link",
+    "pendulum-normal", "pendulum-effect", "pendulum-ritual", "pendulum-fusion", "pendulum-synchro", "pendulum-xyz",
+)
+BACKGROUND_FRAME_BORDERS = ("normal", "foil", "platinum")
 _GROUP_KEYS = ("foreground", "background", "mode", "normal", "overframe")
 _SOURCE_KEYS = ("origin", "attachmentId")
 
@@ -111,6 +119,15 @@ def is_frame_region_opacity(value: Any) -> bool:
     return _exact(value, FRAME_REGIONS) and all(is_opacity(value[region]) for region in FRAME_REGIONS)
 
 
+def is_background_frame(value: Any) -> bool:
+    return (
+        isinstance(value, (dict, MappingProxyType))
+        and value.keys() == {"frame", "border"}
+        and value["frame"] in BACKGROUND_FRAME_IDS
+        and value["border"] in BACKGROUND_FRAME_BORDERS
+    )
+
+
 def is_mode_values(value: Any) -> bool:
     return (
         _has_mode_keys(value)
@@ -119,6 +136,7 @@ def is_mode_values(value: Any) -> bool:
         and is_opacity(value["frameOpacity"])
         and ("frameRegionOpacity" not in value or is_frame_region_opacity(value["frameRegionOpacity"]))
         and ("backgroundColor" not in value or is_background_color(value["backgroundColor"]))
+        and ("backgroundFrame" not in value or is_background_frame(value["backgroundFrame"]))
     )
 
 
@@ -170,6 +188,7 @@ def is_identity(group: dict[str, Any] | None) -> bool:
         group["background"] is None
         and group["mode"] == "normal"
         and "backgroundColor" not in normal
+        and "backgroundFrame" not in normal
         and frame_is_opaque(normal)
         and fg["zoom"] == 1
         and fg["dx"] == 0
@@ -197,6 +216,8 @@ def validate_group(group: Any) -> list[str]:
             problems.append(f"{mode}.frameRegionOpacity")
         if "backgroundColor" in values and not is_background_color(values["backgroundColor"]):
             problems.append(f"{mode}.backgroundColor")
+        if "backgroundFrame" in values and not is_background_frame(values["backgroundFrame"]):
+            problems.append(f"{mode}.backgroundFrame")
     return problems
 
 

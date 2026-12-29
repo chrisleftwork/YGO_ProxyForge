@@ -3793,7 +3793,7 @@ function usesRetrySource(item, ids) {
   if ((item.quality?.sources ?? []).some(({ assetId }) => ids.has(assetId))) return true;
   const group = committedArtGroups.get(item.editKey)?.group;
   const values = group?.[group.mode];
-  return item.model && compositionSources(item.model, state.watermark, values?.frameOpacity, values?.frameRegionOpacity)
+  return item.model && compositionSources(item.model, state.watermark, values?.frameOpacity, values?.frameRegionOpacity, values?.backgroundFrame)
     .some((id) => ids.has(id));
 }
 
@@ -11156,12 +11156,12 @@ function checkedCatalogTextUpdate(owner, response, view) {
   const edits = state.textOverrides.get(item.editKey);
   const edition = resolveAppEdition(edits, view);
   const group = committedArtGroups.get(item.editKey)?.group;
-  const { frameOpacity = 1, frameRegionOpacity } = group?.[group.mode] ?? {};
+  const { frameOpacity = 1, frameRegionOpacity, backgroundFrame } = group?.[group.mode] ?? {};
   // Prepare both visible text and the generated text the editor can reveal on Reset.
   try {
-    planCheckedOrdinaryFront({ ...item.model, ...text }, view.watermark, edition, ordinaryFacePolicy, frameOpacity, frameRegionOpacity);
+    planCheckedOrdinaryFront({ ...item.model, ...text }, view.watermark, edition, ordinaryFacePolicy, frameOpacity, frameRegionOpacity, backgroundFrame);
     const display = Object.fromEntries(Object.keys(text).map((field) => [field, edits?.[field] ?? text[field]]));
-    planCheckedOrdinaryFront({ ...item.model, ...display }, view.watermark, edition, ordinaryFacePolicy, frameOpacity, frameRegionOpacity);
+    planCheckedOrdinaryFront({ ...item.model, ...display }, view.watermark, edition, ordinaryFacePolicy, frameOpacity, frameRegionOpacity, backgroundFrame);
   } catch (error) {
     if (error instanceof OrdinaryTextUnavailable || error instanceof CompositionError) return null;
     throw error;

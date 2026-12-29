@@ -50,7 +50,14 @@ export const OVERFRAME_RECT = Object.freeze([0, 0, CARD_WIDTH, CARD_HEIGHT]);
 const ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/;
 const LAYER_KEYS = ['zoom', 'dx', 'dy', 'opacity'];
 const MODE_KEYS = ['foreground', 'background', 'frameOpacity'];
-const OPTIONAL_MODE_KEYS = ['frameRegionOpacity', 'backgroundColor'];
+const OPTIONAL_MODE_KEYS = ['frameRegionOpacity', 'backgroundColor', 'backgroundFrame'];
+
+export const BACKGROUND_FRAME_IDS = Object.freeze([
+  'normal', 'effect', 'ritual', 'fusion', 'synchro', 'xyz', 'token', 'dark-synchro',
+  'legendary', 'obelisk', 'slifer', 'ra', 'spell', 'trap', 'skill', 'link',
+  'pendulum-normal', 'pendulum-effect', 'pendulum-ritual', 'pendulum-fusion', 'pendulum-synchro', 'pendulum-xyz',
+]);
+export const BACKGROUND_FRAME_BORDERS = Object.freeze(['normal', 'foil', 'platinum']);
 const GROUP_KEYS = ['foreground', 'background', 'mode', 'normal', 'overframe'];
 const SOURCE_KEYS = ['origin', 'attachmentId'];
 const BASE_KEYS = ['artworkId', 'attachmentId'];
@@ -121,11 +128,21 @@ export function isFrameRegionOpacity(value) {
   return hasExactly(value, FRAME_REGIONS) && FRAME_REGIONS.every((region) => isOpacity(value[region]));
 }
 
+export function isBackgroundFrame(value) {
+  return hasExactly(value, ['frame', 'border']) && BACKGROUND_FRAME_IDS.includes(value.frame) &&
+    BACKGROUND_FRAME_BORDERS.includes(value.border);
+}
+
+export function sameBackgroundFrame(a, b) {
+  return a === b || (a !== undefined && b !== undefined && a.frame === b.frame && a.border === b.border);
+}
+
 export function isModeValues(value) {
   return hasModeKeys(value) && isLayerValues(value.foreground) && isLayerValues(value.background) &&
     isOpacity(value.frameOpacity) &&
     (!Object.hasOwn(value, 'frameRegionOpacity') || isFrameRegionOpacity(value.frameRegionOpacity)) &&
-    (!Object.hasOwn(value, 'backgroundColor') || isBackgroundColor(value.backgroundColor));
+    (!Object.hasOwn(value, 'backgroundColor') || isBackgroundColor(value.backgroundColor)) &&
+    (!Object.hasOwn(value, 'backgroundFrame') || isBackgroundFrame(value.backgroundFrame));
 }
 
 /** The least opaque visible frame region selects the protected composition sources. */
@@ -174,6 +191,7 @@ const copyMode = (mode) => ({
   frameOpacity: mode.frameOpacity,
   ...(Object.hasOwn(mode, 'frameRegionOpacity') ? { frameRegionOpacity: { ...mode.frameRegionOpacity } } : {}),
   ...(Object.hasOwn(mode, 'backgroundColor') ? { backgroundColor: mode.backgroundColor } : {}),
+  ...(Object.hasOwn(mode, 'backgroundFrame') ? { backgroundFrame: { ...mode.backgroundFrame } } : {}),
 });
 
 /** An independent copy of a group's values (a split copy, a draft, a frozen job) */
@@ -193,7 +211,7 @@ export function sameGroupImages(a, b) {
   const sameLayer = (x, y) => LAYER_KEYS.every((key) => Object.is(x[key], y[key]));
   const sameMode = (x, y) =>
     sameLayer(x.foreground, y.foreground) && sameLayer(x.background, y.background) &&
-    x.backgroundColor === y.backgroundColor && sameFrameOpacity(x, y);
+    x.backgroundColor === y.backgroundColor && sameBackgroundFrame(x.backgroundFrame, y.backgroundFrame) && sameFrameOpacity(x, y);
   return (
     sameSource(a.foreground, b.foreground) &&
     sameSource(a.background, b.background) &&
@@ -214,7 +232,7 @@ export function isIdentity(group) {
   return (
     group.background === null &&
     group.mode === 'normal' &&
-    normal.backgroundColor === undefined &&
+    normal.backgroundColor === undefined && normal.backgroundFrame === undefined &&
     frameIsOpaque(normal) &&
     normal.foreground.zoom === 1 &&
     normal.foreground.dx === 0 &&
@@ -458,6 +476,9 @@ export function validateImagesRecord(data, { projectVersion, settingsRevision } 
       if (Object.hasOwn(values, 'backgroundColor') && !isBackgroundColor(values.backgroundColor)) {
         bad(`${path}.${mode}.backgroundColor`, editGroupId);
       }
+      if (Object.hasOwn(values, 'backgroundFrame') && !isBackgroundFrame(values.backgroundFrame)) {
+        bad(`${path}.${mode}.backgroundFrame`, editGroupId);
+      }
     }
   });
   return problems;
@@ -518,6 +539,7 @@ function frozenMode(values) {
   Object.freeze(copy.foreground);
   Object.freeze(copy.background);
   if (copy.frameRegionOpacity) Object.freeze(copy.frameRegionOpacity);
+  if (copy.backgroundFrame) Object.freeze(copy.backgroundFrame);
   return Object.freeze(copy);
 }
 

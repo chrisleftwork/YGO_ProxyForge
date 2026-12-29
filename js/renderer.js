@@ -22,7 +22,7 @@ import * as assetSources from './assets.js';
 import { artRect, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
 import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isModeValues,
   checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError, frameIsOpaque,
-  framePlanningOpacity, sameFrameOpacity } from './art_placement.js';
+  framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity } from './art_placement.js';
 import {
   defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy,
   smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE,
@@ -2188,6 +2188,12 @@ export async function prepareCard(
   return prepareCardPaint(model, watermark, assetMode, options);
 }
 
+function drawArtworkBackgroundFrame(ctx, plan, image) {
+  if (!plan.backgroundFrame) return;
+  renderFrameLayer(ctx, image(plan.backgroundFrame.frame));
+  renderBorderLayer(ctx, image(plan.backgroundFrame.border), 1);
+}
+
 function drawArtworkBackdrop(ctx, destination, color) {
   ctx.fillStyle = color ?? '#121212';
   ctx.fillRect(...(color === undefined ? destination : OVERFRAME_RECT));
@@ -2237,7 +2243,7 @@ async function prepareCardPaint(
   if (foreground !== null && !capturedForeground && foreground.url !== artworkUrl &&
       foreground.url !== artworkFallbackUrl) throw new ArtworkUnavailableError('foreground');
   const identityArt = art === null || (art.mode === 'normal' && background === null &&
-    art.values.backgroundColor === undefined && frameOpacity === 1 &&
+    art.values.backgroundColor === undefined && art.values.backgroundFrame === undefined && frameOpacity === 1 &&
     art.values.foreground.zoom === 1 && art.values.foreground.dx === 0 &&
     art.values.foreground.dy === 0 && art.values.foreground.opacity === 1);
   if (art !== null && art.identity !== identityArt) throw new ArtworkUnavailableError('placement');
@@ -2405,6 +2411,7 @@ async function prepareCardPaint(
       }
       drawArtworkBackdrop(ctx, dest, art.values.backgroundColor);
       if (backgroundArtwork) drawLayer(ctx, backgroundArtwork.image, dest, art.values.background, anchor);
+      drawArtworkBackgroundFrame(ctx, plan, (id) => images.get(id));
       if (artwork.image) {
         const layer = art.values.foreground;
         const visible = converted !== null && layer.opacity > 0 &&
@@ -2923,7 +2930,7 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
   let planned;
   try {
     planned = planCheckedOrdinaryFront(effective, watermark, editionPlan, ordinaryFacePolicy,
-      effective.art?.values.frameOpacity ?? 1, effective.art?.values.frameRegionOpacity);
+      effective.art?.values.frameOpacity ?? 1, effective.art?.values.frameRegionOpacity, effective.art?.values.backgroundFrame);
   } catch (error) {
     // A planning refusal has no supported checked paint to match. Keep the
     // existing view-only draft route so that the user can edit it.
@@ -4067,6 +4074,7 @@ function assertOrdinaryCheckedArtRecord(record, artPlan, art, rows, pdfPicturesO
   if (art.mode !== group.mode || !sameFields(art.base, base) ||
       !sameFields(art.foreground, group.foreground ?? base) || !sameFields(art.background, group.background) ||
       !sameFrameOpacity(art.values, values) || art.values.backgroundColor !== values.backgroundColor ||
+      !sameBackgroundFrame(art.values.backgroundFrame, values.backgroundFrame) ||
       !sameFields(art.values.foreground, values.foreground) || !sameFields(art.values.background, values.background)) {
     throw invalid();
   }
@@ -4187,6 +4195,7 @@ async function composeOwnedCheckedFront(front, material, {
       !Object.isFrozen(art.values.foreground) || !Object.isFrozen(art.values.background) ||
       !isModeValues(art.values) ||
       (art.values.frameRegionOpacity !== undefined && !Object.isFrozen(art.values.frameRegionOpacity)) ||
+      (art.values.backgroundFrame !== undefined && !Object.isFrozen(art.values.backgroundFrame)) ||
       [art.base, art.foreground, art.background].some((ref) => ref !== null &&
         (!ordinaryRecord(ref) || !Object.isFrozen(ref) || typeof ref.attachmentId !== 'string' ||
           !/^sha256:[0-9a-f]{64}$/.test(ref.attachmentId))) ||
@@ -4208,7 +4217,7 @@ async function composeOwnedCheckedFront(front, material, {
     }
   }
   const expected = planCheckedOrdinaryFront(model, { mode, effectLogo: sourcePlan.drawPlan.logo !== null },
-    front.editionPlan, ordinaryFacePolicy, art.values.frameOpacity, art.values.frameRegionOpacity);
+    front.editionPlan, ordinaryFacePolicy, art.values.frameOpacity, art.values.frameRegionOpacity, art.values.backgroundFrame);
   const frameOpacity = framePlanningOpacity(art.values);
   if (model.frameType === 'link' && frameOpacity !== 1 &&
       (!sourcePlan.drawPlan.linkProtection ||
@@ -4604,8 +4613,9 @@ async function composeOwnedCheckedFront(front, material, {
       }
       return use.group.handle.image;
     };
+    const image = (id) => images.get(id)?.image;
     const identityArt = art.mode === 'normal' && art.background === null &&
-      art.values.backgroundColor === undefined && frameIsOpaque(art.values) &&
+      art.values.backgroundColor === undefined && art.values.backgroundFrame === undefined && frameIsOpaque(art.values) &&
       art.values.foreground.zoom === 1 && art.values.foreground.dx === 0 &&
       art.values.foreground.dy === 0 && art.values.foreground.opacity === 1;
     if (art.identity !== identityArt) throw new OrdinaryTextUnavailable('art', 'invalid-owner-material');
@@ -4617,6 +4627,7 @@ async function composeOwnedCheckedFront(front, material, {
       const anchor = anchorFor(model, art.mode);
       drawArtworkBackdrop(ctx, dest, art.values.backgroundColor);
       if (art.background !== null) drawLayer(ctx, artImage('background', art.background), dest, art.values.background, anchor);
+      drawArtworkBackgroundFrame(ctx, plan, image);
       if (art.foreground !== null) drawLayer(ctx, artImage('foreground', art.foreground), dest, art.values.foreground, anchor);
     }
     assertCurrent();
@@ -4630,7 +4641,8 @@ async function composeOwnedCheckedFront(front, material, {
         drawnImages.set(id, checkedSourceResult(id, handle.variant));
       }
     };
-    const image = (id) => images.get(id)?.image;
+    completeImage(plan.backgroundFrame?.frame);
+    completeImage(plan.backgroundFrame?.border);
     renderFrameAndBorder(ctx, model, plan, image, frameOpacity, makeCanvas);
     completeImage(plan.frame);
     completeImage(plan.border);

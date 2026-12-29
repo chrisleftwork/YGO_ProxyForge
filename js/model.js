@@ -11,7 +11,7 @@ import {
 } from './i18n.js';
 import { buildCorsSafeImageUrls } from './api.js';
 import { assignSetCodeWithReceipt, formatSetCode } from './catalog.js';
-import { FRAME_REGIONS, framePlanningOpacity, isFrameRegionOpacity, isOpacity } from './art_placement.js';
+import { FRAME_REGIONS, framePlanningOpacity, isBackgroundFrame, isFrameRegionOpacity, isOpacity } from './art_placement.js';
 import { baseTextOf, effectiveTextOf, literalTextOf } from './history_controls.js';
 import {
   OrdinaryTextUnavailable, ordinaryFacePolicy, parseEffectText, planOrdinaryRoles, resolveEdition,
@@ -1760,11 +1760,15 @@ function frameOpacityProtection(model, frameOpacity, regionMode) {
  */
 export function compositionDrawPlan(model, watermark = null,
   frameOpacity = model?.art == null ? 1 : model.art.values?.frameOpacity,
-  frameRegionOpacity = model?.art?.values?.frameRegionOpacity) {
+  frameRegionOpacity = model?.art?.values?.frameRegionOpacity,
+  backgroundFrame = model?.art?.values?.backgroundFrame) {
   validateCompositionModel(model);
   if (!isOpacity(frameOpacity)) throw new CompositionError('frameOpacity', 'range');
   if (frameRegionOpacity !== undefined && !isFrameRegionOpacity(frameRegionOpacity)) {
     throw new CompositionError('frameRegionOpacity', 'range');
+  }
+  if (backgroundFrame !== undefined && !isBackgroundFrame(backgroundFrame)) {
+    throw new CompositionError('backgroundFrame', 'invalid');
   }
   const planningOpacity = framePlanningOpacity({ frameOpacity, frameRegionOpacity });
   const regionMode = frameRegionOpacity !== undefined && planningOpacity < 1;
@@ -1791,6 +1795,9 @@ export function compositionDrawPlan(model, watermark = null,
     frame: protectedLink
       ? style === 'auto' ? 'frame:link/protected-base' : `frame:style/${style}/monster`
       : frameSourceId(model),
+    ...(backgroundFrame ? { backgroundFrame: {
+      frame: `frame:background/${backgroundFrame.frame}`, border: `border:${backgroundFrame.border}`,
+    } } : {}),
     donor: donorCodes ? { assetId: `frame:link/${donorCodes.join('-')}`, rect: [...LINK_RATING_RECT] } : null,
     markers,
     digit: rating === null ? null : {
@@ -1832,14 +1839,16 @@ export function compositionDrawPlan(model, watermark = null,
  * tile warning and the PDF disclosure name the part from the role.
  * @returns {{ assetId: string, role: string }[]}
  */
-export function compositionSourceEntries(model, watermark = null, frameOpacity, frameRegionOpacity) {
-  const plan = compositionDrawPlan(model, watermark, frameOpacity, frameRegionOpacity);
+export function compositionSourceEntries(model, watermark = null, frameOpacity, frameRegionOpacity, backgroundFrame) {
+  const plan = compositionDrawPlan(model, watermark, frameOpacity, frameRegionOpacity, backgroundFrame);
   return compositionImageEntries(plan, selectedTitlePlan(model)?.patternId);
 }
 
 function compositionImageEntries(plan, patternId) {
   const entries = [
     [plan.frame, 'frame'],
+    [plan.backgroundFrame?.frame, 'frame'],
+    [plan.backgroundFrame?.border, 'border'],
     [plan.donor?.assetId, 'donor'],
     ...plan.markers.map((m) => [m.assetId, 'marker']),
     [plan.digit?.assetId, 'digit'],
@@ -1866,8 +1875,8 @@ function compositionImageEntries(plan, patternId) {
  * attribute, stars, Spell/Trap icon, logo), each once. Mirrors composition_sources in
  * server/renderer.py.
  */
-export function compositionSources(model, watermark = null, frameOpacity, frameRegionOpacity) {
-  return compositionSourceEntries(model, watermark, frameOpacity, frameRegionOpacity).map((e) => e.assetId);
+export function compositionSources(model, watermark = null, frameOpacity, frameRegionOpacity, backgroundFrame) {
+  return compositionSourceEntries(model, watermark, frameOpacity, frameRegionOpacity, backgroundFrame).map((e) => e.assetId);
 }
 
 
@@ -1876,8 +1885,8 @@ export function compositionSources(model, watermark = null, frameOpacity, frameR
  * P02/P04/P06 owner plan must append the complete ordinary face plan before acceptance.
  * The calling operation owns and freezes the returned plan with its exact effective model.
  */
-export function compositionAndTitleSources(model, watermark, frameOpacity = 1, frameRegionOpacity) {
-  const drawPlan = compositionDrawPlan(model, watermark, frameOpacity, frameRegionOpacity);
+export function compositionAndTitleSources(model, watermark, frameOpacity = 1, frameRegionOpacity, backgroundFrame) {
+  const drawPlan = compositionDrawPlan(model, watermark, frameOpacity, frameRegionOpacity, backgroundFrame);
   const titlePlan = selectedTitlePlan(model);
   return {
     drawPlan,
@@ -2352,8 +2361,8 @@ function planCheckedOrdinaryRoles(roles, policy) {
  * The checked renderer measures each accepted style before using the same run to paint.
  * The independent C07 attachment/back/data closure and paint authority belong to the owner.
  */
-export function planCheckedOrdinaryFront(model, watermark, editionPlan, policy, frameOpacity = 1, frameRegionOpacity) {
-  const front = compositionAndTitleSources(model, watermark, frameOpacity, frameRegionOpacity);
+export function planCheckedOrdinaryFront(model, watermark, editionPlan, policy, frameOpacity = 1, frameRegionOpacity, backgroundFrame) {
+  const front = compositionAndTitleSources(model, watermark, frameOpacity, frameRegionOpacity, backgroundFrame);
   const roles = projectOrdinaryRoles(model, watermark, editionPlan, front.drawPlan, front.titlePlan);
   return { front, ordinary: planCheckedOrdinaryRoles(roles, policy) };
 }
@@ -2397,7 +2406,7 @@ function savedEditorOrdinaryFaces(ordinary, unavailableFooterSlots) {
  * This description grants only resource requirements. The host separately binds staged custody.
  */
 export function planCheckedSavedEditor(input) {
-  const { printedSource, tileSettings, frameOpacity, frameRegionOpacity, settings, groupSettings } = input;
+  const { printedSource, tileSettings, frameOpacity, frameRegionOpacity, backgroundFrame, settings, groupSettings } = input;
   if (!exactRecordKeys(printedSource, ['state', 'reason']) || printedSource.state !== 'unavailable' ||
       printedSource.reason !== 'original-unavailable' || tileSettings?.sourcePrintedOriginal != null ||
       tileSettings?.unresolvedCatalogSource != null) {
@@ -2418,7 +2427,7 @@ export function planCheckedSavedEditor(input) {
     setCode: savedFooterChoice('setCode', groupSettings.setCode, settings.setCode, setNumber !== null),
   };
   const { drawPlan, titlePlan, imageEntries, providerRequirement } =
-    compositionAndTitleSources(model, settings.watermark, frameOpacity, frameRegionOpacity);
+    compositionAndTitleSources(model, settings.watermark, frameOpacity, frameRegionOpacity, backgroundFrame);
   if (!titlePlan) throw new CompositionError('name', 'unavailable');
   const { roles, unavailableFooterSlots } =
     buildOrdinaryRoles(model, settings.watermark, editionPlan, drawPlan, titlePlan, footer);

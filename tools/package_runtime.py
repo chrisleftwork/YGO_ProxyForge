@@ -705,6 +705,41 @@ VERSION_OVERRIDES.update({
     for aid, (rel, standard_sha, master_sha) in PROTECTED_LINK_VARIANT_SOURCES.items()
 })
 
+# Text-free paper frames are shared by standard and Hi-Fi drawing.
+# tools/gen_background_frames.py recreates them from the supplied SVG paper.
+BACKGROUND_FRAME_SHA256 = {
+    "dark-synchro": "834d3c02cb7a874422a14adf5bfeb5c6d2720dc4b2a55d709ca92b37620f206c",
+    "effect": "5949d80ce209f10fd7411c4599e5adb6f1dacc7a5b43104f1716496127a4a701",
+    "fusion": "fd61f35c9a7f74aa663f358dc0bf4fd0baa8c0c9377f0d6dae2e066b3cc1e9b9",
+    "legendary": "a1b72ebe543b283716092215ba43f89c4969ae369edb3f7381ce1c0b4bf56c10",
+    "link": "59f7f205f6b1b73e845f1b765b9c7f9a8da21a47b00221bd0e822c18950f70d5",
+    "normal": "d1f9e09999ba91cfcc8d76bd0f8f8474ba3a1860b2073fcbc95d8dff3541bc86",
+    "obelisk": "685bc82a417c2a1da5164ff59c5bc030a74e293aed5d0b330aa53be582483083",
+    "pendulum-effect": "0baee5fae787d7b450e2b48a4efd5c7f4a8fe8ff84fa2c4efdb8f34924387750",
+    "pendulum-fusion": "1eba18b69c0a8e4cb02c65ddb4956fbf8fff7dce61eaee9955e751b0e8460de1",
+    "pendulum-normal": "2761c19606773f76c1c9db5691b51d7a9132318f348ee481059754d6176dc1d6",
+    "pendulum-ritual": "964f31986bbb1fc3fcd64ebdda3642a84e5b2c6336bff16b19dcf96b41e03f56",
+    "pendulum-synchro": "614577558f777088c632a17efa1b23ee1888a3ebfadbfbb0f14d7881570dc200",
+    "pendulum-xyz": "bc7cc7909c420db93f2db149781ee79cebdae887772f96846b98d76ce348ada5",
+    "ra": "7a701e3984c75287ca14e1404403be24a128063b01c72636794a3c1a78f8070c",
+    "ritual": "3e30e37a66ae7cebfb9f5a9d6ba3eefed4caff074679106fde34b42d2158fe31",
+    "skill": "2fb3edf97eaa61aa074a33a3fdb55b0862fc9b488b44ad2809c3d5fbd58db288",
+    "slifer": "919379f4183ce0bc20bec90959241faf6144a42012b102efb968ab82559b5ef8",
+    "spell": "5ade154c17fa65185c710733da187633b777c2aa75d11cb326bc2538f33deb24",
+    "synchro": "29953748177cd4fffa628257e701b4fdecbdfb55ae8482092b2376d4ed296157",
+    "token": "9eb0445820125de9c129abaa63f883b5a89b87110c7cd99fc13a1195a13c4037",
+    "trap": "9ebeed72f457761c61b1ce76cda0d4b049db628a1299e80195ff555d06649055",
+    "xyz": "919009c0a5b76cadc981a0b508cd3bb9739e1780d484168276049186ef8c9ac8",
+}
+BACKGROUND_FRAME_SOURCES = [
+    (f"frame:background/{name}", f"background frames/Card-{name}.webp", digest)
+    for name, digest in BACKGROUND_FRAME_SHA256.items()
+]
+VERSION_OVERRIDES.update({
+    ("frame", aid): ("background-frames-1", {f"assets/{rel}": digest})
+    for aid, rel, digest in BACKGROUND_FRAME_SOURCES
+})
+
 # P06's exact ten D24-cleared source files; independently reviewed raw copies.
 # Manifest cba2103cbf66… and P06 canonical ID note 3191889824fd… pin this version.
 P06_RESOURCE_VERSION = "p06-resources-cba2103cbf66"
@@ -1020,6 +1055,7 @@ def version_of(kind: str, rid: str) -> str:
 def c04_sources() -> list[tuple[str, str, bool]]:
     """(assetId, assets-relative standard path, paired) for every approved C04 source."""
     out = [(f"frame:{k}", rel, True) for k, rel in FRAME_FILES.items()]
+    out += [(aid, rel, False) for aid, rel, _digest in BACKGROUND_FRAME_SOURCES]
     out += [(f"frame:link/{'-'.join(c)}", link_frame_path(c), True) for c in link_combinations()]
     out += [(f"attribute:{k}", rel, True) for k, rel in ATTRIBUTE_FILES.items()]
     out += [(f"icon:{k}", rel, True) for k, rel in ICON_FILES.items()]

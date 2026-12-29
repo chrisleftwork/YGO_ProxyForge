@@ -12,6 +12,7 @@
 
 import { buildCorsSafeImageUrls } from './api.js';
 import { ArtSourceError, captureCatalog, captureConvertedCatalog } from './art_sources.js';
+import { BACKGROUND_FRAME_IDS } from './art_placement.js';
 import { checkLimit } from './project/archive.js';
 import { ATTACHMENT_ID, IMAGE_MIMES, probeImage } from './project/attachments.js';
 
@@ -209,6 +210,13 @@ export const VARIANT_SHARED = 'shared';
 
 /** Every named source: assetId -> { rel (Lo-Fi or only file), paired } */
 const SOURCES = new Map();
+for (const id of BACKGROUND_FRAME_IDS) {
+  SOURCES.set(`frame:background/${id}`, { rel: backgroundFramePath(id), paired: false });
+}
+
+export function backgroundFramePath(id) {
+  return `background frames/Card-${id}.webp`;
+}
 for (const [key, rel] of Object.entries(FRAME_FILES)) SOURCES.set(`frame:${key}`, { rel, paired: true });
 for (let mask = 1; mask < 1 << LINK_ARROW_ORDER.length; mask++) {
   const codes = LINK_ARROW_ORDER.filter((_, i) => mask & (1 << i));

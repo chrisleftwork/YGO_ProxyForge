@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Build the text-free 813 × 1185 background-frame sheets from supplied SVGs.
+
+Pass the directory containing Card-Xyz, Link, Pendulum and Yugioh Card Frames.
+Requires Pillow. The three finished rims are separate existing runtime assets.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import random
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageOps
+
+
+SIZE = (813, 1185)
+REPO = Path(__file__).resolve().parents[1]
+FACE_SVGS = {
+    "normal": "Card-Monster-Normal.svg",
+    "effect": "Card-Monster-Effect.svg",
+    "ritual": "Card-Monster-Ritual.svg",
+    "fusion": "Card-Monster-Fusion.svg",
+    "synchro": "Card-Monster-Synchro.svg",
+    "token": "Card-Monster-Token.svg",
+    "dark-synchro": "Card-Monster-Dark Synchro.svg",
+    "legendary": "Card-Legendary.svg",
+    "obelisk": "Card-Monster-Obelisk.svg",
+    "slifer": "Card-Monster-Slifer.svg",
+    "ra": "Card-Monster-Ra.svg",
+    "spell": "Card-Magic-Spell.svg",
+    "trap": "Card-Trap.svg",
+    "skill": "Card-Skill.svg",
+}
+FRAME_SVGS = {
+    **{name: f"Yugioh Card Frames/{file}" for name, file in FACE_SVGS.items()},
+    "xyz": "Card-Xyz/Card-Xyz_v2.svg",
+    "link": "Link/Card.svg",
+    **{
+        f"pendulum-{name}": f"Pendulum/Card-Pendulum_{name.title()}.svg"
+        for name in ("normal", "effect", "ritual", "fusion", "synchro", "xyz")
+    },
+}
+
+SAMPLE_SIZE = 28
+PATCH_SIZE = 96
+PATCH_OVERLAP = 38
+STRIPS = {
+    # Plain paper between the name box and art, and along the side rails.
+    "stock": ((45, 151, 765, 184), (49, 235, 79, 797), (736, 235, 767, 797)),
+    # The outer rails are clear of the baked-in Link markers.
+    "link": ((45, 143, 765, 174), (39, 263, 70, 437), (742, 263, 773, 437),
+             (39, 620, 70, 777), (742, 620, 773, 777)),
+    # Skill's effect panel includes lettering. Sample only its blue paper.
+    "skill": ((47, 138, 766, 173), (47, 245, 78, 792), (735, 245, 766, 792)),
+}
+
+
+def embedded_paper(svg: Path) -> Image.Image:
+    """Use only the frame paper raster, leaving SVG text and ornament layers out."""
+    root = ET.parse(svg).getroot()
+    elements = {node.get("id"): node for node in root.iter() if "id" in node.attrib}
+    paper = elements["Card Background"]
+    pattern = elements[paper.attrib["fill"].removeprefix("url(#").removesuffix(")")]
+    ref = next(value for key, value in pattern[0].attrib.items() if key.split("}")[-1] == "href")
+    raster = elements[ref.removeprefix("#")]
+    url = next(value for key, value in raster.attrib.items() if key.split("}")[-1] == "href")
+    prefix, data = url.split(",", 1)
+    if prefix != "data:image/png;base64":
+        raise ValueError(f"Expected embedded PNG paper in {svg.name}")
+    with Image.open(io.BytesIO(base64.b64decode(data))) as image:
+        if image.size != SIZE:
+            raise ValueError(f"Unexpected frame dimensions in {svg.name}")
+        return image.convert("RGBA")
+
+
+def donor_patches(image: Image.Image, family: str) -> list[Image.Image]:
+    patches = []
+    for left, top, right, bottom in STRIPS[family]:
+        for y in range(top, bottom - SAMPLE_SIZE + 1, 8):
+            for x in range(left, right - SAMPLE_SIZE + 1, 8):
+                area = image.crop((x, y, x + SAMPLE_SIZE, y + SAMPLE_SIZE))
+                if area.getchannel("A").getextrema() == (255, 255):
+                    patches.append(area.convert("RGB"))
+    if not patches:
+        raise ValueError(f"No opaque paper patches for {family}")
+    return patches
+
+
+def quilt_paper(patches: list[Image.Image], seed: str) -> Image.Image:
+    randomizer = random.Random(seed)
+    # Soft overlapping patches continue the original paper texture through both
+    # box areas without carrying the baked edges or the marks printed over them.
+    feather = Image.new("L", (PATCH_SIZE, PATCH_SIZE))
+    feather.putdata([
+        round(255 * min(x, y, PATCH_SIZE - 1 - x, PATCH_SIZE - 1 - y, PATCH_OVERLAP) / PATCH_OVERLAP)
+        for y in range(PATCH_SIZE) for x in range(PATCH_SIZE)
+    ])
+    step = PATCH_SIZE - PATCH_OVERLAP
+    texture = Image.new("RGB", SIZE, patches[0].resize((1, 1)).getpixel((0, 0)))
+    for y in range(-PATCH_OVERLAP, SIZE[1], step):
+        for x in range(-PATCH_OVERLAP, SIZE[0], step):
+            tile = randomizer.choice(patches)
+            if randomizer.randrange(2):
+                tile = ImageOps.mirror(tile)
+            angle = randomizer.randrange(4) * 90
+            if angle:
+                tile = tile.rotate(angle)
+            tile = tile.resize((PATCH_SIZE, PATCH_SIZE), Image.Resampling.BICUBIC)
+            texture.paste(tile, (x, y), feather)
+    return texture
+
+
+def artwork_mask(paper: Image.Image, pendulum: bool) -> Image.Image:
+    mask = Image.new("L", SIZE, 255)
+    if pendulum:
+        # The supplied Pendulum raster overlays this stepped bottom of the
+        # opening. Without the overlay the embedded stock paper has a smaller
+        # square window, so use the window from the SVG's Pendulum path.
+        draw = ImageDraw.Draw(mask)
+        draw.rectangle((55, 212, 756, 731), fill=0)
+        draw.rectangle((62, 732, 749, 732), fill=0)
+        draw.rectangle((63, 733, 748, 733), fill=0)
+        draw.rectangle((64, 734, 748, 736), fill=0)
+    else:
+        # Ignore outer edge alpha; the selected finish owns the rim.
+        artwork = (95, 210, 717, 840)
+        mask.paste(paper.getchannel("A").crop(artwork), artwork[:2])
+    return mask
+
+
+def make_frames(source: Path, output: Path) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    green = quilt_paper(donor_patches(embedded_paper(source / FRAME_SVGS["spell"]), "stock"), "pendulum:lower")
+    gradient = Image.new("L", SIZE)
+    ramp = [round(255 * max(0, min(1, (y - 550) / 348))) for y in range(SIZE[1])]
+    gradient.putdata([value for value in ramp for _ in range(SIZE[0])])
+    for name, svg in FRAME_SVGS.items():
+        paper = embedded_paper(source / svg)
+        family = name if name in ("link", "skill") else "stock"
+        background = quilt_paper(donor_patches(paper, family), name)
+        pendulum = name.startswith("pendulum-")
+        if pendulum:
+            background.paste(green, (0, 0), gradient)
+        background.putalpha(artwork_mask(paper, pendulum))
+        background.save(output / f"Card-{name}.webp", lossless=True, method=6)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="Directory containing the four sets of source SVGs")
+    parser.add_argument("--out", type=Path, default=REPO / "assets/background frames")
+    args = parser.parse_args()
+    make_frames(args.source, args.out)
+
+
+if __name__ == "__main__":
+    main()

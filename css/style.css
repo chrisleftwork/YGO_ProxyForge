@@ -1358,6 +1358,21 @@ select:focus {
   min-height: 2rem;
 }
 
+.art-ed-background-frame:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 8px;
+}
+
+.art-ed-background-frame label {
+  min-width: 0;
+  font-size: 0.78rem;
+}
+
+.art-ed-background-frame p {
+  grid-column: 1 / -1;
+}
+
 .art-ed-source {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

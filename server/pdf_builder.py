@@ -302,7 +302,7 @@ class NativeFrontMaterialLease:
             raise PdfRequestError("The checked artwork owner is not valid.")
         values = art_value["values"]
         identity = (art_value["mode"] == "normal" and art_value["background"] is None
-                    and "backgroundColor" not in values and frame_is_opaque(values)
+                    and "backgroundColor" not in values and "backgroundFrame" not in values and frame_is_opaque(values)
                     and values["foreground"] == {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1})
         if art_value["identity"] != identity:
             raise PdfRequestError("The checked artwork owner is not valid.")
@@ -363,7 +363,7 @@ class NativeFrontMaterialLease:
                     or type(declaration["resources"]) is not list):
                 raise PdfRequestError("The checked resource declaration is not valid.")
             source_ids = composition_sources(snapshot["model"], snapshot["watermark"], values["frameOpacity"],
-                                             values.get("frameRegionOpacity"))
+                                             values.get("frameRegionOpacity"), values.get("backgroundFrame"))
             optional = {}
             if asset_mode == "lossless" and any(assets.is_paired(asset_id) for asset_id in source_ids):
                 if hashlib.sha256(raw).hexdigest() != NATIVE_OPTIONAL_DECLARATION_SHA256:
@@ -707,7 +707,7 @@ def _native_verified_source_facts(front, material, source_results):
 
     for asset_id, role in composition_source_entries(snapshot["model"], snapshot["watermark"],
                                                       art["values"]["frameOpacity"],
-                                                      art["values"].get("frameRegionOpacity")):
+                                                      art["values"].get("frameRegionOpacity"), art["values"].get("backgroundFrame")):
         entry = images.get(asset_id)
         if entry is None:
             raise PdfRequestError("A checked native image identity is unavailable.")

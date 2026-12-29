@@ -115,7 +115,7 @@ def parse_plan(metadata):
                 raise PdfRequestError("The PDF artwork is not valid.")
             values = art["values"]
             identity = (art["mode"] == "normal" and art["background"] is None
-                        and "backgroundColor" not in values and frame_is_opaque(values)
+                        and "backgroundColor" not in values and "backgroundFrame" not in values and frame_is_opaque(values)
                         and values["foreground"] == {"zoom":1,"dx":0,"dy":0,"opacity":1})
             if art["identity"] != identity:
                 raise PdfRequestError("The PDF artwork is not valid.")
@@ -128,7 +128,8 @@ def parse_plan(metadata):
                 renderer.validate_composition_model(value["model"])
                 expected = renderer.plan_checked_ordinary_front(value["model"], options["watermark"], value["editionPlan"],
                     assets.ordinary_face_policy, title_plan=renderer.selected_title_plan(value["model"]),
-                    frame_opacity=values["frameOpacity"], frame_region_opacity=values.get("frameRegionOpacity"))
+                    frame_opacity=values["frameOpacity"], frame_region_opacity=values.get("frameRegionOpacity"),
+                    background_frame=values.get("backgroundFrame"))
             except renderer.OrdinaryTextUnavailable as error:
                 refusal = title_refusal(error, value)
                 if refusal is not None:
@@ -326,7 +327,7 @@ def prepare_pack(plan, check_cancelled):
         art = plan["art"][front["tileId"]]
         images = list(renderer.composition_sources(_checked_plain(front["model"]),
             _checked_plain(front["watermark"]), art["values"]["frameOpacity"],
-            art["values"].get("frameRegionOpacity")))
+            art["values"].get("frameRegionOpacity"), art["values"].get("backgroundFrame")))
         title = front["titlePlan"]
         if title is not None and title["patternId"] is not None:
             images.append(title["patternId"])
@@ -451,7 +452,8 @@ def prepare_pack(plan, check_cancelled):
             art = plan["art"][front["tileId"]]
             source_ids = renderer.composition_sources(_checked_plain(front["model"]), _checked_plain(front["watermark"]),
                                                        art["values"]["frameOpacity"],
-                                                       art["values"].get("frameRegionOpacity"))
+                                                       art["values"].get("frameRegionOpacity"),
+                                                       art["values"].get("backgroundFrame"))
             variants[front["tileId"]] = {source:selected_variant(source) for source in source_ids}
         return images, fonts, variants
     except BaseException:

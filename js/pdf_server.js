@@ -298,8 +298,8 @@ const MAX_NATIVE_CONTROL_BYTES = 64 * 1024;
 const NATIVE_CAPABILITY = Object.freeze({
   version: 2,
   cookieRecovery: true,
-  declarationSha256: 'a0bdff063f94ab77ad6df1306c2375d80306d0fbc65d1865a48b21c4e2e88ded',
-  optionalAuthoritySha256: '99456581b2e47d1c3eef50dbf0a2d9db21651824905f5aecfc39bd2511f6e81e',
+  declarationSha256: '15c3a6b4eef66fc3c08fa764d72140aa2243493aaee97b13ca4f579190ffe8c3',
+  optionalAuthoritySha256: '348cab46700385f481ae987b71475b22ed7b6df14cb66f89b4a80e3b5b641bcb',
 });
 const NATIVE_PRINT_CAPABILITY = Object.freeze({
   version: 1,
@@ -590,14 +590,14 @@ async function prepareNativeRequest(job, items, options, input, transport, asser
     requireNative(art && Object.isFrozen(art) && art.tileId === front.tileId && art.editGroupId === front.editGroupId &&
       ['normal', 'overframe'].includes(art.mode) && typeof art.identity === 'boolean' && values && Object.isFrozen(values) &&
       isModeValues(values) && Object.isFrozen(values.foreground) && Object.isFrozen(values.background) &&
-      Object.isFrozen(values.frameRegionOpacity) &&
+      Object.isFrozen(values.frameRegionOpacity) && Object.isFrozen(values.backgroundFrame) &&
       [art.base, art.foreground, art.background].every((ref) => ref === null ||
         (ref && typeof ref === 'object' && !Array.isArray(ref) && Object.isFrozen(ref) &&
           typeof ref.attachmentId === 'string' && ATTACHMENT_ID.test(ref.attachmentId))),
     'Checked native artwork owner differs');
     artByTile.set(front.tileId, art);
     const expected = planCheckedOrdinaryFront(front.model, options.watermark, front.editionPlan, ordinaryFacePolicy,
-      values.frameOpacity, values.frameRegionOpacity);
+      values.frameOpacity, values.frameRegionOpacity, values.backgroundFrame);
     requireNative(sameWireValue(expected.front, front.front) && sameWireValue(expected.ordinary, front.ordinary),
       'Checked native front or watermark differs from its accepted plan');
     const effectRoles = expected.ordinary.roles.filter((row) => row.geometry.kind === 'effect');

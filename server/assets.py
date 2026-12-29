@@ -26,6 +26,7 @@ from typing import Any, Callable
 from PIL import Image, ImageFont
 
 from . import config
+from .art_placement import BACKGROUND_FRAME_IDS
 from .typography import ordinary_face_policy
 from .config import (
     ATTRIBUTE_FILES,
@@ -90,6 +91,9 @@ def source_rel(asset_id: str) -> str | None:
         return protected_variant[0]
     family, _, key = asset_id.partition(":")
     if family == "frame":
+        if key.startswith("background/"):
+            frame = key.removeprefix("background/")
+            return f"background frames/Card-{frame}.webp" if frame in BACKGROUND_FRAME_IDS else None
         if key == "link/base":
             return LINK_BASE_FILE
         if key.startswith("link/"):

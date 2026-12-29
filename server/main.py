@@ -2282,7 +2282,7 @@ def _native_wire_owners(request_body):
                 raise PdfRequestError("The checked native artwork owner is not valid.")
             values = art["values"]
             identity = (art["mode"] == "normal" and art["background"] is None
-                        and "backgroundColor" not in values and frame_is_opaque(values)
+                        and "backgroundColor" not in values and "backgroundFrame" not in values and frame_is_opaque(values)
                         and values["foreground"] == {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1})
             if art["identity"] != identity:
                 raise PdfRequestError("The checked native artwork owner is not valid.")
@@ -2295,7 +2295,8 @@ def _native_wire_owners(request_body):
             expected = plan_checked_ordinary_front(model, watermark, edition, assets.ordinary_face_policy,
                                                    title_plan=selected_title_plan(model),
                                                    frame_opacity=values["frameOpacity"],
-                                                   frame_region_opacity=values.get("frameRegionOpacity"))
+                                                   frame_region_opacity=values.get("frameRegionOpacity"),
+                                                   background_frame=values.get("backgroundFrame"))
             # Each run and its front must share this exact frozen model object.
             front = MappingProxyType({"tileId": supplied["tileId"], "editGroupId": supplied["editGroupId"],
                 "copyIds": _checked_freeze(supplied["copyIds"]), "model": _checked_freeze(model),
