@@ -109,7 +109,8 @@ def source_rel(asset_id: str) -> str | None:
     if family == "marker":
         return MARKER_FILES.get(key)
     if family == "border":
-        return BORDER_FILES.get(key)
+        shared_border = config.SHARED_BORDER_SOURCES.get(asset_id)
+        return shared_border[0] if shared_border is not None else BORDER_FILES.get(key)
     if family == "name-pattern":
         return NAME_PATTERN_FILES.get(key)
     if family == "back":
@@ -664,7 +665,10 @@ def load(asset_id: str, variant: str, prepare: Prepare) -> Image.Image:
         raise SourceError(asset_id, "invalid", "unsupported protected source variant")
     resolved = resolve_asset_path(rel, "lossless" if variant == "lossless" else "standard")
     kind = _kind(asset_id)
-    if protected is not None:
+    shared_border = config.SHARED_BORDER_SOURCES.get(asset_id)
+    if shared_border is not None:
+        native = decode(resolved, kind, expected_sha256=shared_border[1])
+    elif protected is not None:
         native = decode(resolved, kind, expected_sha256=protected[1])
     elif protected_variant is not None:
         native = decode(resolved, kind, expected_sha256=protected_variant[1 if variant == "standard" else 2])

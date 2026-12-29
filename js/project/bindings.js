@@ -32,7 +32,7 @@ import { rebuildProjectSelection } from '../selection.js';
 import { olderProjectReference } from './reference_lineage.js';
 import {
   isKnownSource, sourcePath, variantFor, VARIANT_LOSSLESS, VARIANT_STANDARD, VARIANT_SHARED,
-  loadCheckedLosslessAuthority,
+  appearanceSourceIdentity, loadCheckedLosslessAuthority,
 } from '../assets.js';
 
 export const PROJECT_FORMAT = 'ProxyForge.Project';
@@ -1734,7 +1734,8 @@ function deriveAssetRequirements(records, owners, ctx, checked) {
       if (item.kind === 'font' || requireKey(item) === requireKey(NAME_RECIPE_RESOURCE)) {
         add(pinnedMaterialOf(item, ctx.nameRecipeProviderMatches));
       } else {
-        add({ kind: item.kind, id: item.id, version: null });
+        const appearance = item.kind === 'render' ? appearanceSourceIdentity(item.id) : null;
+        add({ kind: item.kind, id: item.id, version: appearance?.version ?? null, appearance });
       }
     }
   }
@@ -1775,7 +1776,7 @@ function checkRequiredTriples(need, listed, declaration, issues) {
       else if (n.version !== null && r.version !== n.version) {
         issues.add('requires', { reason: 'inconsistent', kind: n.kind, id: n.id, version: r.version });
       }
-      if (n.path !== undefined) checkMaterialExpectation(n, declaration?.get(key), issues);
+      if (n.path !== undefined || n.appearance) checkMaterialExpectation(n.appearance ?? n, declaration?.get(key), issues);
     }
     for (const [key, r] of byKey) {
       if (!need.has(key)) issues.add('requires', { reason: 'extra-triple', kind: r.kind, id: r.id });
@@ -1785,8 +1786,8 @@ function checkRequiredTriples(need, listed, declaration, issues) {
   const requires = [];
   for (const n of need.values()) {
     const installed = declaration?.get(requireKey(n));
-    if (n.path !== undefined) {
-      if (checkMaterialExpectation(n, installed, issues)) {
+    if (n.path !== undefined || n.appearance) {
+      if (checkMaterialExpectation(n.appearance ?? n, installed, issues)) {
         requires.push({ kind: n.kind, id: n.id, version: n.version });
       }
       continue;
@@ -1800,6 +1801,23 @@ function checkRequiredTriples(need, listed, declaration, issues) {
 }
 
 const BACKGROUND_FRAME_PREFIX = 'frame:background/';
+
+// Earlier writers list the finish but predate one or more shared surfaces.
+// Add only a complete trailing appearance revision. A partial revision or
+// an unrelated missing or extra item still fails the exact triple check.
+async function installedAppearanceRequirements(need, listed, ctx) {
+  if (listed === null) return [];
+  const listedKeys = new Set(listed.map(requireKey));
+  const appearances = [...need.values()].filter((item) => item.appearance);
+  const lastListed = appearances.reduce((revision, item) => listedKeys.has(requireKey(item))
+    ? Math.max(revision, item.appearance.revision) : revision, 0);
+  const added = appearances.filter(({ appearance }) => appearance.revision > lastListed);
+  if (added.length === 0) return [];
+  const authority = await loadCheckedLosslessAuthority();
+  if (ctx.signal?.aborted) throw new ProjectError('cancelled');
+  if (!authority || authority.declarationSha256 !== ctx.declarationSha256) return [];
+  return Object.freeze(added.map(({ kind, id, version }) => Object.freeze({ kind, id, version })));
+}
 
 export function isLegacyBackgroundFrameRequirement(req) {
   return req.kind === 'frame' && ['background-frames-1', 'background-frames-2'].includes(req.version) &&
@@ -2283,8 +2301,11 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   if (detachedOpen || projectVersion === CONVERTED_PROJECT_VERSION) Object.freeze(assetContext);
   const assetNeed = deriveAssetRequirements(records, owners, ctx, assetContext);
   const listedAssets = mode === 'open' ? parts.requires.filter((r) => r.kind !== 'data') : null;
+  const installedAppearances = detachedOpen
+    ? await installedAppearanceRequirements(assetNeed, listedAssets, ctx) : [];
   const assetIssues = new Issues(mode);
-  let assetRequires = checkRequiredTriples(assetNeed, listedAssets, ctx.declaration, assetIssues);
+  let assetRequires = checkRequiredTriples(assetNeed,
+    installedAppearances.length ? [...listedAssets, ...installedAppearances] : listedAssets, ctx.declaration, assetIssues);
   assetIssues.finish();
   // Compare the archive against the derived set before resolving installed material.
   const installedBackgroundFrames = detachedOpen && mode === 'open'
@@ -2337,6 +2358,7 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   const checked = { owners, requires, reference, unverified, datasets, language, projectVersion,
     verifiedMaterials, nameRecipeMaterial,
     ...(installedBackgroundFrames.length ? { installedBackgroundFrames } : {}),
+    ...(installedAppearances.length ? { installedAppearances } : {}),
     ...(rebasedSelection === null ? {} : { rebasedSelection }),
     ...(mode === 'save' || projectVersion === CONVERTED_PROJECT_VERSION ? { settingsRevision } : {}) };
   return detachedOpen ? Object.freeze({ ...checked, editorEligibility: assetContext.editorEligibility }) : checked;

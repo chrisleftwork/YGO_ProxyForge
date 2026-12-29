@@ -740,6 +740,40 @@ VERSION_OVERRIDES.update({
     for aid, rel, digest in BACKGROUND_FRAME_SOURCES
 })
 
+# Shared samples from the reviewed ygocarder revision, packed by gen_artwork_trims.py.
+ARTWORK_TRIM_VERSION = "artwork-trims-c6e7c8fa6709"
+ARTWORK_TRIM_SOURCES = {
+    "border:artwork-foil": (
+        "artwork trims/artwork-foil.png",
+        "5c0bb5b341dc8a18fb8f9a295d9953aad66851d30e0814f27d0830c8262bedcc",
+    ),
+    "border:artwork-platinum": (
+        "artwork trims/artwork-platinum.png",
+        "4691e7daee7b91295d8216bc03826c12c3c704506cdcc0230935bbd51583785b",
+    ),
+}
+VERSION_OVERRIDES.update({
+    ("render", aid): (ARTWORK_TRIM_VERSION, {f"assets/{rel}": digest})
+    for aid, (rel, digest) in ARTWORK_TRIM_SOURCES.items()
+})
+
+# Shared reference foil overlays packed by gen_effect_borders.py.
+EFFECT_BORDER_VERSION = "effect-borders-c6e7c8fa6709"
+EFFECT_BORDER_SOURCES = {
+    "border:effect-foil": (
+        "effect borders/foil.png",
+        "e2815861851a90f97723eaba4ed3b5f6a16c9a68ddd8114f94085d80a25f144c",
+    ),
+    "border:effect-platinum": (
+        "effect borders/platinum.png",
+        "5e7a621337d32ecc769ced9de7ad7997a13f64ee1081c1a9ca3a58662481d4f4",
+    ),
+}
+VERSION_OVERRIDES.update({
+    ("render", aid): (EFFECT_BORDER_VERSION, {f"assets/{rel}": digest})
+    for aid, (rel, digest) in EFFECT_BORDER_SOURCES.items()
+})
+
 # P06's exact ten D24-cleared source files; independently reviewed raw copies.
 # Manifest cba2103cbf66… and P06 canonical ID note 3191889824fd… pin this version.
 P06_RESOURCE_VERSION = "p06-resources-cba2103cbf66"
@@ -1065,6 +1099,8 @@ def c04_sources() -> list[tuple[str, str, bool]]:
     out += [(aid, rel, True) for aid, (rel, _standard_sha, _master_sha) in ADDITIONAL_COMPOSITION_SOURCES.items()]
     out += [(aid, rel, True) for aid, (rel, _digest) in PROTECTED_LINK_SOURCES.items()]
     out += [(aid, rel, True) for aid, (rel, _standard_sha, _master_sha) in PROTECTED_LINK_VARIANT_SOURCES.items()]
+    out += [(aid, rel, False) for aid, (rel, _digest) in ARTWORK_TRIM_SOURCES.items()]
+    out += [(aid, rel, False) for aid, (rel, _digest) in EFFECT_BORDER_SOURCES.items()]
     out += [(aid, rel, False) for aid, (rel, _digest) in NAME_PATTERN_SOURCES.items()]
     return out
 

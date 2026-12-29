@@ -28,7 +28,7 @@ import {
 import { pdfPictureOwners } from './art_placement.js';
 import { CARD_WIDTH, CARD_HEIGHT, prepareCard } from './renderer.js';
 import * as checkedRenderer from './renderer.js';
-import { compositionDrawPlan, nameRecipeProviderMatches } from './model.js';
+import { artworkTrimSourceId, compositionDrawPlan, nameRecipeProviderMatches } from './model.js';
 import { checkedMixedMatches, checkedQualityIssues, checkedQualityVariants } from './pdf_job.js';
 import { createRasterPdf, encodePdfRaster } from './pdf_raster.js';
 import { normalizePdfImageFormat } from './settings.js';
@@ -49,6 +49,8 @@ function frontSources(model, watermark) {
   for (const m of plan.markers) add(m.assetId, 'marker');
   add(plan.digit?.assetId, 'digit');
   add(plan.border, 'border');
+  add(artworkTrimSourceId(plan.border), 'border');
+  add(plan.effectBorder, 'border');
   add(plan.attribute?.assetId, 'attribute');
   add(plan.stars?.assetId, 'stars');
   add(plan.spellTrapIcon, 'icon');

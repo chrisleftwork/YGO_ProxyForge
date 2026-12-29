@@ -107,6 +107,37 @@ BORDER_FILES = {
     "platinum": "frames/borders/Card-border-platinum.webp",
 }
 
+ARTWORK_TRIM_VERSION = "artwork-trims-c6e7c8fa6709"
+ARTWORK_TRIM_SOURCES = {
+    "border:artwork-foil": (
+        "artwork trims/artwork-foil.png",
+        "5c0bb5b341dc8a18fb8f9a295d9953aad66851d30e0814f27d0830c8262bedcc",
+    ),
+    "border:artwork-platinum": (
+        "artwork trims/artwork-platinum.png",
+        "4691e7daee7b91295d8216bc03826c12c3c704506cdcc0230935bbd51583785b",
+    ),
+}
+
+EFFECT_BORDER_VERSION = "effect-borders-c6e7c8fa6709"
+EFFECT_BORDER_SOURCES = {
+    "border:effect-foil": (
+        "effect borders/foil.png",
+        "e2815861851a90f97723eaba4ed3b5f6a16c9a68ddd8114f94085d80a25f144c",
+    ),
+    "border:effect-platinum": (
+        "effect borders/platinum.png",
+        "5e7a621337d32ecc769ced9de7ad7997a13f64ee1081c1a9ca3a58662481d4f4",
+    ),
+}
+
+SHARED_BORDER_SOURCES = {
+    **{asset_id: (path, digest, ARTWORK_TRIM_VERSION)
+       for asset_id, (path, digest) in ARTWORK_TRIM_SOURCES.items()},
+    **{asset_id: (path, digest, EFFECT_BORDER_VERSION)
+       for asset_id, (path, digest) in EFFECT_BORDER_SOURCES.items()},
+}
+
 # P05's reviewed protected Link sources have distinct paired paths containing
 # the same pinned bytes. These IDs do not imply a supported faded composition.
 PROTECTED_LINK_VERSION = "p05-assets-b3f48d5f378e"
@@ -138,8 +169,8 @@ PROTECTED_LINK_SOURCES = {
 PROTECTED_LINK_VARIANT_VERSION = "p05-assets-19e2e9e4508d"
 # Reviewed P08 generated pair. A future regeneration requires an explicit
 # native rebind before optional masters can be admitted.
-NATIVE_OPTIONAL_DECLARATION_SHA256 = "1467b6503343fad80ab737d09613cb0fc7762eb68e8682be354b5c904c55358f"
-NATIVE_OPTIONAL_EXPECTATION_SHA256 = "d56c46e683bce3298af9f0d7f90efdf6c85132019abed6850eb1d6d86fef4530"
+NATIVE_OPTIONAL_DECLARATION_SHA256 = "b91b0819d46e3542592793a735895da278588d2b8c88834af4dc37ce8534d81e"
+NATIVE_OPTIONAL_EXPECTATION_SHA256 = "05e0aca55660018b57c117ddcbcf1b43ae0a002e92aa5c83600a47e4a535e85f"
 PROTECTED_LINK_VARIANT_SOURCES = {
     "frame:link/protected-base": ("frames/link frames/Card-link-protected-base.webp", "2f99a0beaf520b618ea1d4d8419eee146c2220036971525583dfe224db58ba77", "45ee88345e8bd1b647d564ca1bd1c57c699cf58ba14e820dd0eebb7910482372"),
     "icon:link-protected/atk-label": ("icons/link protected/Link-atk-label.webp", "e92d950b3697f359b18f6f436bfb0cf82ecf0c53db283c7fcad27f08168bc8a6", "140220cc39e350e2b9bcea6dbd06f39a788ffd114325b60648d98ab7804955db"),

@@ -72,6 +72,7 @@
  * }
  */
 
+import { artworkTrimSourceId } from '../model.js';
 import { LIMITS, ProjectError, archiveParts, archiveSize, checkLimit, openArchive, parseStrictJson } from './archive.js';
 import {
   defaultDecode, describe, discardStagedCustody, isTrustedStage, stageAttachments,
@@ -1040,7 +1041,8 @@ export function createProjectController(host, {
         staged = await stageAttachments(input.attachments, archive, { signal, operation, decode });
         checkPreparation();
         const identifyDeclaration = input.records.quality?.assetMode === 'lossless' ||
-          input.requires.some(isLegacyBackgroundFrameRequirement);
+          input.requires.some((requirement) => isLegacyBackgroundFrameRequirement(requirement) ||
+            (requirement.kind === 'render' && artworkTrimSourceId(requirement.id) !== null));
         const { declaration, declarationSha256 } = input.requires.length > 0
           ? await loadDeclaration(readCurrent ?? readFile(), identifyDeclaration)
           : { declaration: null, declarationSha256: null };

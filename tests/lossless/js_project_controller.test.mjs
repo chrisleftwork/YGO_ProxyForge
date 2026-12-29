@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 
 import { archiveParts, openArchive, ProjectError } from '../../js/project/archive.js';
 import { createProjectController } from '../../js/project/controller.js';
@@ -11,6 +12,7 @@ import {
   SETTINGS_SLOT_VERSION,
   SLOTS,
   buildManifest,
+  checkDocument,
   checkOpenDocument,
   readDeclaration,
   settingsDataOf,
@@ -301,6 +303,86 @@ test('installed material version, path, declaration digest, and actual bytes mus
     await assert.rejects(checkOpenDocument(f.parts, f.context), (error) =>
       error instanceof ProjectError && error.code === 'requires' && error.details.reason === reason);
   }
+});
+
+test('Open verifies artwork trim material for a pre-trim archive and Save writes its full requirement profile', async () => {
+  const root = new URL('../../', import.meta.url);
+  const raw = await readFile(new URL('assets/runtime-resources.json', root));
+  const declaration = readDeclaration(JSON.parse(raw));
+  const records = currentSourcedCustomRecords({ original: { state: 'digits', digits: '0089631139' } });
+  const ids = ['border:foil', 'border:platinum', 'border:artwork-foil', 'border:artwork-platinum'];
+  const plan = ids.map((id) => ({ kind: 'render', id }));
+  const requires = plan.map(({ kind, id }) => ({ kind, id, version: declaration.get(`${kind}\0${id}`).version }));
+  const savedBeforeTrim = requires.slice(0, 2);
+  const installedReader = async (path) => Uint8Array.from(await readFile(new URL(path, root)));
+  const context = {
+    declaration,
+    declarationSha256: createHash('sha256').update(raw).digest('hex'),
+    readFile: installedReader,
+    validators: validators(),
+    assetRequirements: () => plan,
+  };
+  const open = async (listed, ctx = context, assetMode = 'standard') => {
+    const manifest = buildManifest({ records: { ...records, quality: { assetMode } }, attachments: [], requires: listed });
+    const archive = await openArchive(new Blob(archiveParts({ manifest, images: [] })));
+    return checkOpenDocument(validateManifest(archive.manifest), ctx);
+  };
+  const restored = await open(savedBeforeTrim);
+  assert.deepEqual(restored.checked.requires.map((item) => ({ ...item })), savedBeforeTrim);
+  assert.deepEqual(restored.checked.installedAppearances, requires.slice(2));
+  for (const id of ids) {
+    const identity = restored.checked.verifiedMaterials.imageEntries.find((entry) => entry.id === id);
+    assert.ok(identity, id);
+    assert.equal(identity.sha256, createHash('sha256').update(await installedReader(identity.path)).digest('hex'));
+  }
+
+  const manifest = buildManifest({ records, attachments: [], requires: savedBeforeTrim });
+  const file = new Blob(archiveParts({ manifest, images: [] }));
+  const reads = [];
+  let installed = null;
+  const f = fixture({
+    host: {
+      env: {
+        validators: context.validators,
+        assetRequirements: context.assetRequirements,
+        readFile: (path) => {
+          reads.push(path);
+          return installedReader(path);
+        },
+      },
+      prepare: async (candidate) => {
+        const { installedAppearances, verifiedMaterials } = candidate.checked;
+        assert.deepEqual(installedAppearances, requires.slice(2));
+        for (const { id } of installedAppearances) {
+          const identity = verifiedMaterials.imageEntries.find((entry) => entry.id === id);
+          assert.deepEqual(verifiedMaterials.copyBytes(identity), await installedReader(identity.path));
+        }
+        return candidate;
+      },
+      install: (candidate) => { installed = candidate; },
+    },
+    ui: { dialog: async () => 'replace' },
+  });
+  assert.equal(await f.controller.open(file), true);
+  assert.deepEqual(installed.checked.installedAppearances, requires.slice(2));
+  assert.equal(reads.filter((path) => path === 'assets/runtime-resources.json').length, 1);
+
+  const saved = await checkDocument({ ...restored.parts, requires: null }, { ...context, mode: 'save' });
+  assert.deepEqual(saved.requires, requires.toSorted((a, b) => a.id.localeCompare(b.id)));
+  assert.equal((await open(saved.requires)).checked.installedAppearances, undefined);
+
+  const hiFi = await open(savedBeforeTrim, context, 'lossless');
+  const trimReads = hiFi.checked.verifiedMaterials.restore.sourceReads.filter(({ assetId }) => ids.slice(2).includes(assetId));
+  assert.deepEqual(trimReads.map(({ assetId, variant, reason }) => [assetId, variant, reason]),
+    ids.slice(2).map((id) => [id, 'shared', null]));
+
+  const rejection = (reason) => (error) => error instanceof ProjectError && error.code === 'requires' &&
+    error.details.reason === reason;
+  await assert.rejects(open(savedBeforeTrim.slice(1)), rejection('missing-triple'));
+  await assert.rejects(open(requires.slice(0, 3)), rejection('missing-triple'));
+  await assert.rejects(open(savedBeforeTrim, { ...context, declarationSha256: '0'.repeat(64) }), rejection('missing-triple'));
+  await assert.rejects(open(savedBeforeTrim, { ...context, readFile: (path) => path.startsWith('assets/artwork trims/')
+    ? Uint8Array.of(17) : installedReader(path) }), rejection('hash'));
 });
 
 test('Save clears its artwork pending notice and a fresh click downloads after settlement', async () => {

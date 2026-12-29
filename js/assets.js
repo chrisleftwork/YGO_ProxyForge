@@ -245,6 +245,24 @@ for (let rating = 0; rating <= 8; rating++) {
 for (const border of ['foil', 'platinum']) {
   SOURCES.set(`border:${border}`, { rel: `frames/borders/Card-border-${border}.webp`, paired: true });
 }
+const ARTWORK_TRIM_VERSION = 'artwork-trims-c6e7c8fa6709';
+for (const [finish, sha256] of [
+  ['foil', '5c0bb5b341dc8a18fb8f9a295d9953aad66851d30e0814f27d0830c8262bedcc'],
+  ['platinum', '4691e7daee7b91295d8216bc03826c12c3c704506cdcc0230935bbd51583785b'],
+]) {
+  SOURCES.set(`border:artwork-${finish}`, { rel: `artwork trims/artwork-${finish}.png`, paired: false,
+    version: ARTWORK_TRIM_VERSION, digests: { shared: sha256 }, appearanceRevision: 1 });
+}
+
+const EFFECT_BORDER_VERSION = 'effect-borders-c6e7c8fa6709';
+for (const [finish, sha256] of [
+  ['foil', 'e2815861851a90f97723eaba4ed3b5f6a16c9a68ddd8114f94085d80a25f144c'],
+  ['platinum', '5e7a621337d32ecc769ced9de7ad7997a13f64ee1081c1a9ca3a58662481d4f4'],
+]) {
+  SOURCES.set(`border:effect-${finish}`, { rel: `effect borders/${finish}.png`, paired: false,
+    version: EFFECT_BORDER_VERSION, appearanceRevision: 2, digests: { shared: sha256 } });
+}
+
 for (let n = 1; n <= 9; n++) {
   SOURCES.set(`name-pattern:type${n}`, { rel: `typography/finish-name-type${n}.png`, paired: false });
 }
@@ -348,6 +366,14 @@ export function isKnownSource(assetId) {
 export function sourceVariants(assetId) {
   const src = SOURCES.get(assetId);
   return src ? (src.paired ? 'paired' : 'shared') : null;
+}
+
+/** First-party shared surfaces introduced after the saved finish selection. */
+export function appearanceSourceIdentity(assetId) {
+  const src = SOURCES.get(assetId);
+  if (!src?.appearanceRevision) return null;
+  return Object.freeze({ kind: 'render', id: assetId, version: src.version, path: `assets/${src.rel}`,
+    sha256: src.digests.shared, revision: src.appearanceRevision });
 }
 
 /** Whether a source's pixels must pass the full-frame check (frames and Link rating donors). */
@@ -1459,7 +1485,8 @@ export function loadSource(assetId, variant) {
       new AssetSourceError(assetId, [{ variant, reason: 'missing' }], { message: `Unknown asset source: ${assetId}` })
     );
   }
-  if (src.version && variant !== VARIANT_STANDARD && variant !== VARIANT_LOSSLESS) {
+  if (src.version && (src.paired ? variant !== VARIANT_STANDARD && variant !== VARIANT_LOSSLESS :
+    variant !== VARIANT_SHARED)) {
     return Promise.reject(sourceError(assetId, variant, 'invalid'));
   }
   const expectedSha256 = src.version ? src.digests?.[variant] ?? null : null;

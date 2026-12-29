@@ -1808,6 +1808,7 @@ export function compositionDrawPlan(model, watermark = null,
     },
     border: protectedLink || frameProtection ? `border:${model.border ?? 'normal'}`
       : model.border && model.border !== 'normal' ? `border:${model.border}` : null,
+    ...(model.border && model.border !== 'normal' ? { effectBorder: `border:effect-${model.border}` } : {}),
     attribute: ATTRIBUTE_KEYS.includes(attribute)
       ? {
           assetId: `attribute:${attribute}`,
@@ -1846,15 +1847,22 @@ export function compositionSourceEntries(model, watermark = null, frameOpacity, 
   return compositionImageEntries(plan, selectedTitlePlan(model)?.patternId);
 }
 
+export function artworkTrimSourceId(border) {
+  return border === 'border:foil' || border === 'border:platinum' ? border.replace(':', ':artwork-') : null;
+}
+
 function compositionImageEntries(plan, patternId) {
   const entries = [
     [plan.frame, 'frame'],
     [plan.backgroundFrame?.frame, 'frame'],
     [plan.backgroundFrame?.border, 'border'],
+    [artworkTrimSourceId(plan.backgroundFrame?.border), 'border'],
     [plan.donor?.assetId, 'donor'],
     ...plan.markers.map((m) => [m.assetId, 'marker']),
     [plan.digit?.assetId, 'digit'],
     [plan.border, 'border'],
+    [artworkTrimSourceId(plan.border), 'border'],
+    [plan.effectBorder, 'border'],
     ...(plan.linkProtection?.ink ?? []).map(({ assetId }) => [assetId, 'icon']),
     [plan.attribute?.assetId, 'attribute'],
     [plan.stars?.assetId, 'stars'],

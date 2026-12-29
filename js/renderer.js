@@ -19,7 +19,7 @@ import {
   sourcesError,
 } from './assets.js';
 import * as assetSources from './assets.js';
-import { artRect, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
+import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
 import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isModeValues,
   checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError, frameIsOpaque,
   BACKGROUND_NAME_STRIP_TOP, BACKGROUND_NAME_STRIP_HEIGHT, framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity } from './art_placement.js';
@@ -1033,10 +1033,7 @@ const EFFECT_PANEL_RECTS = Object.freeze({
   styledPendulum: [[40, 876, 732, 3], [39, 879, 734, 245], [42, 1124, 728, 3]],
 });
 
-function frameRegionPasses(model, regions, frameClip, artworkTrimWidth) {
-  const [left, top, width, height] = frameClip ?? OVERFRAME_RECT;
-  const right = left + width;
-  const titleRects = [[44, 47, 726, 91]];
+function effectPanelRects(model, artworkTrimWidth) {
   const style = model.frameStyle ?? 'auto';
   const styled = style !== 'auto';
   let mainPanel = EFFECT_PANEL_RECTS.stock;
@@ -1055,6 +1052,14 @@ function frameRegionPasses(model, regions, frameClip, artworkTrimWidth) {
     effectRects = [[x, position, w, mainPanel[0][1] - position], ...mainPanel];
   }
 
+  return effectRects;
+}
+
+function frameRegionPasses(model, regions, frameClip, artworkTrimWidth) {
+  const [left, top, width, height] = frameClip ?? OVERFRAME_RECT;
+  const right = left + width;
+  const titleRects = [[44, 47, 726, 91]];
+  const effectRects = effectPanelRects(model, artworkTrimWidth);
   // Tile the remainder around the two panel masks. Each native pixel belongs
   // to one pass, so equal opacities cannot stack or leave a gap.
   const outlineRects = [];
@@ -1084,27 +1089,30 @@ function paintFrameRegions(ctx, frame, model, regions, frameClip, artworkTrimWid
   }
 }
 
-// Keep this sampled bevel treatment in sync with _finish_artwork_trim in the
-// native renderer. It follows prepared alpha, including Link corners.
-const ARTWORK_TRIM_COLORS = {
-  'border:foil': [[42, 34, 10], [222, 196, 98]],
-  'border:platinum': [[66, 72, 79], [228, 240, 255]],
-};
+// The atlas holds 12 rows of samples for each side, ordered left, right, top,
+// bottom. Its four groups are ordinary, then large, medium and small Pendulum.
+const ARTWORK_TRIM_LENGTH = 720;
+const ARTWORK_TRIM_EDGE_ROWS = 12;
 const ARTWORK_TRIM_WIDTH = 12;
 const PENDULUM_TRIM_WIDTH = 8;
+const ARTWORK_TRIM_GROUPS = { large: 1, medium: 2, small: 3 };
 const artworkTrimCache = [];
 const artworkTrimEdges = new WeakMap();
+const artworkTrimTextures = new WeakMap();
 
-function finishArtworkTrim(frame, border, width = ARTWORK_TRIM_WIDTH, bakedLink = false, backgroundBody = false) {
-  const colors = ARTWORK_TRIM_COLORS[border];
-  if (!frame || !colors) return frame;
+function finishArtworkTrim(frame, texture, pendulumSize, bakedLink = false, backgroundBody = false) {
+  if (!frame || !texture) return frame;
+  const group = ARTWORK_TRIM_GROUPS[pendulumSize] ?? 0;
+  const width = group ? PENDULUM_TRIM_WIDTH : ARTWORK_TRIM_WIDTH;
   const cached = artworkTrimCache.findIndex((entry) =>
-    entry.frame === frame && entry.border === border && entry.width === width && entry.bakedLink === bakedLink);
+    entry.frame === frame && entry.texture === texture && entry.group === group &&
+    entry.bakedLink === bakedLink && entry.backgroundBody === backgroundBody);
   if (cached >= 0) {
     const [entry] = artworkTrimCache.splice(cached, 1);
     artworkTrimCache.push(entry);
     return entry.finished;
   }
+
   const finished = inkCanvas(CARD_WIDTH, CARD_HEIGHT);
   const ctx = finished.getContext('2d', { willReadFrequently: true });
   if (backgroundBody) ctx.drawImage(frame, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
@@ -1120,18 +1128,25 @@ function finishArtworkTrim(frame, border, width = ARTWORK_TRIM_WIDTH, bakedLink 
     edges = artworkTrimEdgePixels(pixels.data, top, height, width, bakedLink);
     byGeometry.set(geometry, edges);
   }
-  for (const edge of edges) {
-    const offset = (edge >>> 4) * 4;
-    const light = Math.round((77 * pixels.data[offset] + 150 * pixels.data[offset + 1] +
-      29 * pixels.data[offset + 2]) / 256) / 255;
-    const strength = Math.min(1, (edge & 15) / 3);
+  let samples = artworkTrimTextures.get(texture);
+  if (!samples) {
+    const sampleCtx = inkCanvas(ARTWORK_TRIM_LENGTH, 16 * ARTWORK_TRIM_EDGE_ROWS).getContext('2d');
+    sampleCtx.drawImage(texture, 0, 0);
+    samples = sampleCtx.getImageData(0, 0, ARTWORK_TRIM_LENGTH, 16 * ARTWORK_TRIM_EDGE_ROWS).data;
+    artworkTrimTextures.set(texture, samples);
+  }
+  const groupOffset = group * 4 * ARTWORK_TRIM_EDGE_ROWS * ARTWORK_TRIM_LENGTH;
+  for (let index = 0; index < edges.length; index += 3) {
+    const target = edges[index] * 4;
+    const sample = (groupOffset + edges[index + 1]) * 4;
+    const weight = Math.min(3, edges[index + 2]) * samples[sample + 3];
     for (let channel = 0; channel < 3; channel++) {
-      const tint = colors[0][channel] + light * (colors[1][channel] - colors[0][channel]);
-      pixels.data[offset + channel] = Math.round(pixels.data[offset + channel] * (1 - strength) + tint * strength);
+      pixels.data[target + channel] = Math.round(
+        (pixels.data[target + channel] * (765 - weight) + samples[sample + channel] * weight) / 765);
     }
   }
   ctx.putImageData(pixels, 0, top);
-  artworkTrimCache.push({ frame, border, width, bakedLink, finished });
+  artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, finished });
   if (artworkTrimCache.length > 4) artworkTrimCache.shift();
   return finished;
 }
@@ -1140,23 +1155,27 @@ function artworkTrimEdgePixels(pixels, top, height, width, bakedLink) {
   const stride = CARD_WIDTH * 4;
   const alpha = (x, y) => pixels[y * stride + x * 4 + 3];
   const trim = new Uint8Array(CARD_WIDTH * height);
-  const markEdge = (start, step, count) => {
-    for (let index = 0; index < count; index++) {
-      const pixel = start + step * index;
+  const markEdge = (start, step, side) => {
+    for (let depth = 0; depth < width; depth++) {
+      const pixel = start + step * depth;
       if (pixel < 0 || pixel >= trim.length) break;
-      trim[pixel] = Math.max(trim[pixel], count - index);
+      const weight = width - depth;
+      if (weight > (trim[pixel] & 15)) trim[pixel] = (side << 4) | weight;
     }
   };
   const middleX = 406;
   const middleY = 525 - top;
+  if (alpha(middleX, middleY) >= 128) return new Uint32Array();
+  let openingLeft, openingRight, openingTop, openingBottom;
   for (let y = 0; y < height; y++) {
     if (alpha(middleX, y) >= 128) continue;
     let left = middleX;
     let right = middleX;
     while (left > 40 && alpha(left, y) < 128) left--;
     while (right < 772 && alpha(right, y) < 128) right++;
-    if (left > 40) markEdge(y * CARD_WIDTH + left, -1, width);
-    if (right < 772) markEdge(y * CARD_WIDTH + right, 1, width);
+    if (y === middleY) [openingLeft, openingRight] = [left + 1, right - 1];
+    if (left > 40) markEdge(y * CARD_WIDTH + left, -1, 0);
+    if (right < 772) markEdge(y * CARD_WIDTH + right, 1, 1);
   }
   for (let x = 41; x < 772; x++) {
     if (alpha(x, middleY) >= 128) continue;
@@ -1164,17 +1183,25 @@ function artworkTrimEdgePixels(pixels, top, height, width, bakedLink) {
     let lower = middleY;
     while (upper > 7 && alpha(x, upper) < 128) upper--;
     while (lower < height - 8 && alpha(x, lower) < 128) lower++;
-    if (upper > 7) markEdge(upper * CARD_WIDTH + x, -CARD_WIDTH, width);
-    if (lower < height - 8) markEdge(lower * CARD_WIDTH + x, CARD_WIDTH, width);
+    if (x === middleX) [openingTop, openingBottom] = [upper + 1, lower - 1];
+    if (upper > 7) markEdge(upper * CARD_WIDTH + x, -CARD_WIDTH, 2);
+    if (lower < height - 8) markEdge(lower * CARD_WIDTH + x, CARD_WIDTH, 3);
   }
+
   const edges = [];
   for (let index = 0; index < trim.length; index++) {
     if (!trim[index] || pixels[index * 4 + 3] === 0) continue;
     const x = index % CARD_WIDTH;
-    const y = Math.floor(index / CARD_WIDTH) + top;
-    if (bakedLink && bakedLinkArrowAt(x, y)) continue;
-    // Store the pixel index and its 1–12 edge weight in one integer.
-    edges.push(index * 16 + trim[index]);
+    const y = Math.floor(index / CARD_WIDTH);
+    if (bakedLink && bakedLinkArrowAt(x, y + top)) continue;
+    const side = trim[index] >>> 4;
+    const weight = trim[index] & 15;
+    const along = side < 2 ? y - openingTop : x - openingLeft;
+    const length = side < 2 ? openingBottom - openingTop : openingRight - openingLeft;
+    const tangent = Math.max(0, Math.min(ARTWORK_TRIM_LENGTH - 1,
+      Math.round(along * (ARTWORK_TRIM_LENGTH - 1) / Math.max(1, length))));
+    const row = side * ARTWORK_TRIM_EDGE_ROWS + width - weight;
+    edges.push(index, row * ARTWORK_TRIM_LENGTH + tangent, weight);
   }
   return Uint32Array.from(edges);
 }
@@ -1188,17 +1215,47 @@ function bakedLinkArrowAt(x, y) {
     (x >= 334 && x < 480 && (y >= 174 && y < 220 || y >= 831 && y < 877));
 }
 
+function finishEffectBorder(frame, atlas, model, artworkTrimWidth, makeCanvas) {
+  if (!frame || !atlas) return frame;
+  const style = model.frameStyle ?? 'auto';
+  const styled = style !== 'auto';
+  // tools/gen_effect_borders.py orders the three ordinary panels, then
+  // stock and styled Pendulum panels in large, medium, small order.
+  const slot = model.isPendulum
+    ? (styled ? 6 : 3) + ({ large: 0, medium: 1, small: 2 })[model.pendulumSize ?? 'large']
+    : model.frameType === 'skill' || !styled ? 0 : style === 'rebirth' ? 2 : 1;
+  const finished = makeCanvas(CARD_WIDTH, CARD_HEIGHT);
+  const ctx = finished.getContext('2d');
+  renderFrameLayer(ctx, frame);
+  ctx.save();
+  try {
+    ctx.beginPath();
+    for (const rect of effectPanelRects(model, artworkTrimWidth)) ctx.rect(...rect);
+    ctx.clip();
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.drawImage(atlas, 0, slot * 400, 743, 400, 35, 730, 743, 400);
+  } finally {
+    ctx.restore();
+  }
+  return finished;
+}
+
 function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = inkCanvas) {
-  const trimWidth = model.isPendulum ? PENDULUM_TRIM_WIDTH : ARTWORK_TRIM_WIDTH;
-  const frame = finishArtworkTrim(image(plan.frame), plan.border, trimWidth,
+  const trim = artworkTrimSourceId(plan.border);
+  const texture = trim ? image(trim) : null;
+  const frame = finishArtworkTrim(image(plan.frame), texture, model.isPendulum ? model.pendulumSize ?? 'large' : null,
     plan.frame.startsWith('frame:link/') && plan.frame !== 'frame:link/base' && !plan.linkProtection);
+  const effectTrimWidth = texture ? PENDULUM_TRIM_WIDTH : 0;
+  const finished = plan.effectBorder && (plan.frameRegions?.effect ?? opacity) > 0
+    ? finishEffectBorder(frame, image(plan.effectBorder), model, effectTrimWidth, makeCanvas)
+    : frame;
   const protection = plan.frameProtection;
-  const stats = protection?.inkBands.length ? splitFrameStatInk(frame, protection, makeCanvas) : null;
+  const stats = protection?.inkBands.length ? splitFrameStatInk(finished, protection, makeCanvas) : null;
   const frameClip = (protection ?? plan.linkProtection)?.frameClip;
-  const body = stats?.body ?? frame;
+  const body = stats?.body ?? finished;
   const regions = plan.frameRegions;
   if (regions && Object.values(regions).some((value) => value !== opacity)) {
-    paintFrameRegions(ctx, body, model, regions, frameClip, ARTWORK_TRIM_COLORS[plan.border] ? trimWidth : 0);
+    paintFrameRegions(ctx, body, model, regions, frameClip, effectTrimWidth);
   } else {
     ctx.save();
     try {
@@ -2301,9 +2358,10 @@ function drawArtworkBackgroundFrame(ctx, plan, image, makeCanvas = inkCanvas) {
   if (opacity === 0) return;
   const layer = opacity === 1 ? null : makeCanvas(CARD_WIDTH, CARD_HEIGHT);
   const target = layer ? layer.getContext('2d') : ctx;
-  const trimWidth = frame.startsWith('frame:background/pendulum-') ? PENDULUM_TRIM_WIDTH : ARTWORK_TRIM_WIDTH;
+  const trim = artworkTrimSourceId(border);
   const atlas = image(frame);
-  const body = finishArtworkTrim(atlas, border, trimWidth, false, true);
+  const pendulumSize = frame.startsWith('frame:background/pendulum-') ? 'large' : null;
+  const body = finishArtworkTrim(atlas, trim ? image(trim) : null, pendulumSize, false, true);
   target.drawImage(body, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
   if (showNameBox) {
     target.drawImage(atlas, 0, CARD_HEIGHT, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT,
@@ -4777,9 +4835,12 @@ async function composeOwnedCheckedFront(front, material, {
     };
     completeImage(plan.backgroundFrame?.frame);
     completeImage(plan.backgroundFrame?.border);
+    completeImage(artworkTrimSourceId(plan.backgroundFrame?.border));
     renderFrameAndBorder(ctx, model, plan, image, frameOpacity, makeCanvas);
     completeImage(plan.frame);
     completeImage(plan.border);
+    completeImage(artworkTrimSourceId(plan.border));
+    completeImage(plan.effectBorder);
     assertCurrent();
     renderLinkLayer(ctx, plan, new Map([...images].map(([id, handle]) => [id, handle.image])), makeCanvas);
     completeImage(plan.donor?.assetId);

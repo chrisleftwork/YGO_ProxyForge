@@ -25,6 +25,7 @@ from .art_placement import (IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS, Or
                             frame_is_opaque, is_image_source, is_mode_values, open_original)
 from .config import (
     BACK_FILES,
+    SHARED_BORDER_SOURCES,
     BASE_CARD_H_MM,
     BASE_CARD_W_MM,
     BLEED_MM,
@@ -441,6 +442,11 @@ class NativeFrontMaterialLease:
                             or master["version"] != rows[0]["version"] or master["path"] != path):
                         raise assets.SourceError(asset_id, "missing", "selected master is not authorized")
                     selected_digest = master["sha256"]
+                shared_border = SHARED_BORDER_SOURCES.get(asset_id)
+                if shared_border is not None:
+                    _, digest, version = shared_border
+                    if rows[0]["version"] != version or selected_digest != digest:
+                        raise assets.SourceError(asset_id, "invalid", "shared border source identity does not match")
                 protected = PROTECTED_LINK_SOURCES.get(asset_id)
                 if protected is not None and (rows[0]["version"] != PROTECTED_LINK_VERSION
                                               or selected_digest != protected[1]):
