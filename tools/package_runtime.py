@@ -745,16 +745,16 @@ VERSION_OVERRIDES.update({
     for aid, rel, digest in BACKGROUND_FRAME_SOURCES
 })
 
-# Shared samples from the reviewed ygocarder revision, packed by gen_artwork_trims.py.
-ARTWORK_TRIM_VERSION = "artwork-trims-c6e7c8fa6709"
+# Shared artwork rails from the reviewed ygocarder revision, packed by gen_artwork_trims.py.
+ARTWORK_TRIM_VERSION = "artwork-trims-c6e7c8fa6709-v2"
 ARTWORK_TRIM_SOURCES = {
     "border:artwork-foil": (
         "artwork trims/artwork-foil.png",
-        "5c0bb5b341dc8a18fb8f9a295d9953aad66851d30e0814f27d0830c8262bedcc",
+        "3709262b06203524058bb5940a34c5640594c04b8829a1275c3f39bf5db560ae",
     ),
     "border:artwork-platinum": (
         "artwork trims/artwork-platinum.png",
-        "4691e7daee7b91295d8216bc03826c12c3c704506cdcc0230935bbd51583785b",
+        "89e65115dacedad22b47a7d9d9b8a2f95ef0f3f472228f56f788232fea550873",
     ),
 }
 VERSION_OVERRIDES.update({

@@ -305,7 +305,7 @@ test('installed material version, path, declaration digest, and actual bytes mus
   }
 });
 
-test('Open verifies artwork trim material for a pre-trim archive and Save writes its full requirement profile', async () => {
+test('Open verifies and upgrades artwork trims and Save writes the current material profile', async () => {
   const root = new URL('../../', import.meta.url);
   const raw = await readFile(new URL('assets/runtime-resources.json', root));
   const declaration = readDeclaration(JSON.parse(raw));
@@ -371,6 +371,14 @@ test('Open verifies artwork trim material for a pre-trim archive and Save writes
   assert.deepEqual(saved.requires, requires.toSorted((a, b) => a.id.localeCompare(b.id)));
   assert.equal((await open(saved.requires)).checked.installedAppearances, undefined);
 
+  const firstTrim = requires.map((item) => item.id.startsWith('border:artwork-')
+    ? { ...item, version: 'artwork-trims-c6e7c8fa6709' } : item);
+  const upgraded = await open(firstTrim);
+  assert.deepEqual(upgraded.checked.requires.map((item) => ({ ...item })), firstTrim);
+  assert.deepEqual(upgraded.checked.installedAppearances, requires.slice(2));
+  assert.deepEqual((await checkDocument({ ...upgraded.parts, requires: null }, { ...context, mode: 'save' })).requires,
+    saved.requires);
+
   const hiFi = await open(savedBeforeTrim, context, 'lossless');
   const trimReads = hiFi.checked.verifiedMaterials.restore.sourceReads.filter(({ assetId }) => ids.slice(2).includes(assetId));
   assert.deepEqual(trimReads.map(({ assetId, variant, reason }) => [assetId, variant, reason]),
@@ -380,6 +388,9 @@ test('Open verifies artwork trim material for a pre-trim archive and Save writes
     error.details.reason === reason;
   await assert.rejects(open(savedBeforeTrim.slice(1)), rejection('missing-triple'));
   await assert.rejects(open(requires.slice(0, 3)), rejection('missing-triple'));
+  await assert.rejects(open(firstTrim, { ...context, declarationSha256: '0'.repeat(64) }), rejection('inconsistent'));
+  await assert.rejects(open(firstTrim, { ...context, readFile: (path) => path.startsWith('assets/artwork trims/')
+    ? Uint8Array.of(17) : installedReader(path) }), rejection('hash'));
   await assert.rejects(open(savedBeforeTrim, { ...context, declarationSha256: '0'.repeat(64) }), rejection('missing-triple'));
   await assert.rejects(open(savedBeforeTrim, { ...context, readFile: (path) => path.startsWith('assets/artwork trims/')
     ? Uint8Array.of(17) : installedReader(path) }), rejection('hash'));

@@ -245,10 +245,10 @@ for (let rating = 0; rating <= 8; rating++) {
 for (const border of ['foil', 'platinum']) {
   SOURCES.set(`border:${border}`, { rel: `frames/borders/Card-border-${border}.webp`, paired: true });
 }
-const ARTWORK_TRIM_VERSION = 'artwork-trims-c6e7c8fa6709';
+const ARTWORK_TRIM_VERSION = 'artwork-trims-c6e7c8fa6709-v2';
 for (const [finish, sha256] of [
-  ['foil', '5c0bb5b341dc8a18fb8f9a295d9953aad66851d30e0814f27d0830c8262bedcc'],
-  ['platinum', '4691e7daee7b91295d8216bc03826c12c3c704506cdcc0230935bbd51583785b'],
+  ['foil', '3709262b06203524058bb5940a34c5640594c04b8829a1275c3f39bf5db560ae'],
+  ['platinum', '89e65115dacedad22b47a7d9d9b8a2f95ef0f3f472228f56f788232fea550873'],
 ]) {
   SOURCES.set(`border:artwork-${finish}`, { rel: `artwork trims/artwork-${finish}.png`, paired: false,
     version: ARTWORK_TRIM_VERSION, digests: { shared: sha256 }, appearanceRevision: 1 });

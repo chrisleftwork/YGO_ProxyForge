@@ -8,8 +8,6 @@ import logging
 import math
 import threading
 import unicodedata
-import weakref
-from array import array
 from collections import OrderedDict, deque
 from contextlib import ExitStack, closing
 from functools import lru_cache
@@ -638,132 +636,113 @@ def prepare_source(kind: str, native: Image.Image, *, asset_id: str = "") -> Ima
     return native
 
 
-# Mirrors the browser atlas order and mask. The texture supplies RGB only;
-# the prepared frame's alpha remains authoritative for the artwork opening.
-_ARTWORK_TRIM_LENGTH = 720
-_ARTWORK_TRIM_EDGE_ROWS = 12
+# Source aperture coordinates within each 700-row slot in gen_artwork_trims.py.
+_ARTWORK_TRIM_SLOT_HEIGHT = 700
+_ARTWORK_TRIM_TOP = 160
+_ARTWORK_TRIM_SAMPLE_HEIGHT = _ARTWORK_TRIM_SLOT_HEIGHT + 24
+_ARTWORK_TRIM_APERTURES = (
+    (40, 49, 654, 663),
+    (26, 28, 728, 553),
+    (26, 28, 728, 553),
+    (26, 28, 728, 594),
+)
 _ARTWORK_TRIM_GROUPS = {"large": 1, "medium": 2, "small": 3}
 _BACKGROUND_FRAME_SIZE = (CARD_WIDTH, CARD_HEIGHT + BACKGROUND_NAME_STRIP_HEIGHT)
-_ARTWORK_TRIM_WIDTH = 12
 _PENDULUM_TRIM_WIDTH = 8
 _ARTWORK_TRIM_CACHE = OrderedDict()
-_ARTWORK_TRIM_MASKS = OrderedDict()
 _ARTWORK_TRIM_LOCK = threading.Lock()
 
 
-def _baked_link_arrow_at(x, y):
-    return (((69 <= x < 146 or 672 <= x < 745) and (188 <= y < 262 or 789 <= y < 864))
-            or ((56 <= x < 101 or 714 <= x < 759) and 453 <= y < 599)
-            or (334 <= x < 480 and (174 <= y < 220 or 831 <= y < 877)))
+def _artwork_trim_coordinate(position, start, end, source_start, source_end):
+    corner = 24
+    if position < start + corner:
+        return source_start + position - start
+    if position >= end - corner:
+        return source_end + position - end
+    return source_start + corner + math.floor(
+        (position - start - corner) * (source_end - source_start - 2 * corner) / (end - start - 2 * corner) + 0.5
+    )
 
 
-def _artwork_trim_mask(frame, top, height, width, baked_link):
-    middle_x, middle_y = 406, 525 - top
-    with frame.getchannel("A") as channel, channel.crop((0, top, CARD_WIDTH, top + height)) as window:
-        alpha = window.tobytes()
-    edges = array("I")
-    if alpha[middle_y * CARD_WIDTH + middle_x] >= 128:
-        return edges
-    trim = bytearray(CARD_WIDTH * height)
+def _paint_artwork_trim(pixels, samples, group, baked_link, repair_lip):
+    stride = 4 * CARD_WIDTH
+    middle_x, middle_y = 406, 525 - _ARTWORK_TRIM_TOP
+    if pixels[middle_y * stride + middle_x * 4 + 3] >= 128:
+        return False
+    left = right = middle_x
+    top = bottom = middle_y
+    while left > 40 and pixels[middle_y * stride + (left - 1) * 4 + 3] < 128:
+        left -= 1
+    while right < 772 and pixels[middle_y * stride + right * 4 + 3] < 128:
+        right += 1
+    while top > 24 and pixels[(top - 1) * stride + middle_x * 4 + 3] < 128:
+        top -= 1
+    while bottom < _ARTWORK_TRIM_SLOT_HEIGHT - 8 and pixels[bottom * stride + middle_x * 4 + 3] < 128:
+        bottom += 1
+    if left <= 40 or right >= 772 or top <= 24 or bottom >= _ARTWORK_TRIM_SLOT_HEIGHT - 8:
+        return False
 
-    def mark_edge(start, step, side):
-        for depth in range(width):
-            pixel = start + step * depth
-            if not 0 <= pixel < len(trim):
-                break
-            weight = width - depth
-            if weight > (trim[pixel] & 15):
-                trim[pixel] = (side << 4) | weight
-
-    for y in range(height):
-        line = y * CARD_WIDTH
-        if alpha[line + middle_x] >= 128:
-            continue
-        left = right = middle_x
-        while left > 40 and alpha[line + left] < 128:
-            left -= 1
-        while right < 772 and alpha[line + right] < 128:
-            right += 1
-        if y == middle_y:
-            opening_left, opening_right = left + 1, right - 1
-        if left > 40:
-            mark_edge(line + left, -1, 0)
-        if right < 772:
-            mark_edge(line + right, 1, 1)
-    for x in range(41, 772):
-        if alpha[middle_y * CARD_WIDTH + x] >= 128:
-            continue
-        upper = lower = middle_y
-        while upper > 7 and alpha[upper * CARD_WIDTH + x] < 128:
-            upper -= 1
-        while lower < height - 8 and alpha[lower * CARD_WIDTH + x] < 128:
-            lower += 1
-        if x == middle_x:
-            opening_top, opening_bottom = upper + 1, lower - 1
-        if upper > 7:
-            mark_edge(upper * CARD_WIDTH + x, -CARD_WIDTH, 2)
-        if lower < height - 8:
-            mark_edge(lower * CARD_WIDTH + x, CARD_WIDTH, 3)
-
-    for index, marked in enumerate(trim):
-        if not marked or not alpha[index]:
-            continue
-        y, x = divmod(index, CARD_WIDTH)
-        if baked_link and _baked_link_arrow_at(x, y + top):
-            continue
-        side, weight = marked >> 4, marked & 15
-        along = y - opening_top if side < 2 else x - opening_left
-        length = opening_bottom - opening_top if side < 2 else opening_right - opening_left
-        tangent = max(0, min(_ARTWORK_TRIM_LENGTH - 1,
-                             math.floor(along * (_ARTWORK_TRIM_LENGTH - 1) / max(1, length) + 0.5)))
-        row = side * _ARTWORK_TRIM_EDGE_ROWS + width - weight
-        edges.extend((index, row * _ARTWORK_TRIM_LENGTH + tangent, weight))
-    return edges
+    source_left, source_top, source_right, source_bottom = _ARTWORK_TRIM_APERTURES[group]
+    origin = group * _ARTWORK_TRIM_SLOT_HEIGHT
+    marker_offset = 4 * _ARTWORK_TRIM_SLOT_HEIGHT * stride
+    shadow_offset = 5 * _ARTWORK_TRIM_SLOT_HEIGHT * stride
+    columns = [4 * _artwork_trim_coordinate(x, left, right, source_left, source_right)
+               for x in range(left - 24, right + 24)]
+    for y in range(top - 24, min(bottom + 24, _ARTWORK_TRIM_SLOT_HEIGHT)):
+        row = (origin + _artwork_trim_coordinate(y, top, bottom, source_top, source_bottom)) * stride
+        for x, column in zip(range(left - 24, right + 24), columns):
+            target = y * stride + x * 4
+            sample = row + column
+            coverage = samples[sample + 3]
+            shadow = samples[sample + shadow_offset + 3] if repair_lip else 0
+            if (not (coverage or shadow) or not pixels[target + 3]
+                    or (baked_link and samples[marker_offset + target + 3])):
+                continue
+            underlay = target
+            if not coverage:
+                dx = int(x >= right) - int(x < left)
+                dy = int(y >= bottom) - int(y < top)
+                step = dx * 4 + dy * stride
+                distance = 9 if group else 22
+                paper_x, paper_y = x + distance * dx, y + distance * dy
+                if not (0 <= paper_x < CARD_WIDTH and 0 <= paper_y < _ARTWORK_TRIM_SAMPLE_HEIGHT):
+                    continue
+                rgb = pixels[target:target + 3]
+                peak = max(rgb)
+                fringe = target + 3 * step
+                underlay = target + distance * step
+                if (peak > 50 or peak - min(rgb) > 20 or max(pixels[fringe:fringe + 3]) < peak + 22
+                        or max(pixels[underlay:underlay + 3]) < 90):
+                    continue
+                sample += shadow_offset
+                coverage = shadow
+            for channel in range(3):
+                pixels[target + channel] = (
+                    pixels[underlay + channel] * (255 - coverage) + samples[sample + channel] * coverage + 127
+                ) // 255
+    return True
 
 
-def _finish_artwork_trim(frame, texture, *, pendulum_size=None, baked_link=False, background_body=False):
-    if texture is None and not background_body:
-        return frame
-    top, height = 175, 691
+def _finish_artwork_trim(frame, texture, *, pendulum_size=None, baked_link=False, background_body=False,
+                         repair_lip=True):
+    if texture is None:
+        return frame.crop(OVERFRAME_RECT) if background_body else frame
     group = _ARTWORK_TRIM_GROUPS.get(pendulum_size, 0)
-    width = _PENDULUM_TRIM_WIDTH if group else _ARTWORK_TRIM_WIDTH
-    mask_key = (id(frame), width, baked_link)
-    key = (mask_key, id(texture), group, background_body)
+    key = (id(frame), id(texture), group, baked_link, background_body, repair_lip)
     with _ARTWORK_TRIM_LOCK:
         cached = _ARTWORK_TRIM_CACHE.get(key)
         if cached is not None:
             _ARTWORK_TRIM_CACHE.move_to_end(key)
             return cached[2]
-    finished = frame.crop(OVERFRAME_RECT) if background_body else frame.copy()
-    if texture is not None:
-        with _ARTWORK_TRIM_LOCK:
-            cached_mask = _ARTWORK_TRIM_MASKS.get(mask_key)
-            if cached_mask is not None and cached_mask[0]() is frame:
-                _ARTWORK_TRIM_MASKS.move_to_end(mask_key)
-                edges = cached_mask[1]
-            else:
-                edges = None
-        if edges is None:
-            edges = _artwork_trim_mask(frame, top, height, width, baked_link)
-            with _ARTWORK_TRIM_LOCK:
-                _ARTWORK_TRIM_MASKS[mask_key] = (weakref.ref(frame), edges)
-                if len(_ARTWORK_TRIM_MASKS) > 16:
-                    _ARTWORK_TRIM_MASKS.popitem(last=False)
+    bounds = (0, _ARTWORK_TRIM_TOP, CARD_WIDTH, _ARTWORK_TRIM_TOP + _ARTWORK_TRIM_SAMPLE_HEIGHT)
+    with frame.crop(bounds) as strip:
+        pixels = bytearray(strip.tobytes())
+    if not _paint_artwork_trim(pixels, texture.tobytes(), group, baked_link, repair_lip):
+        return frame.crop(OVERFRAME_RECT) if background_body else frame
 
-        group_offset = group * 4 * _ARTWORK_TRIM_EDGE_ROWS * _ARTWORK_TRIM_LENGTH
-        samples = texture.tobytes()
-        with finished.crop((0, top, CARD_WIDTH, top + height)) as strip:
-            pixels = bytearray(strip.tobytes())
-        for index in range(0, len(edges), 3):
-            target = edges[index] * 4
-            sample = (group_offset + edges[index + 1]) * 4
-            weight = min(3, edges[index + 2]) * samples[sample + 3]
-            for channel in range(3):
-                pixels[target + channel] = (
-                    pixels[target + channel] * (765 - weight) + samples[sample + channel] * weight + 382
-                ) // 765
-        with Image.frombytes("RGBA", (CARD_WIDTH, height), bytes(pixels)) as painted:
-            finished.paste(painted, (0, top))
+    finished = frame.crop(OVERFRAME_RECT) if background_body else frame.copy()
+    with Image.frombytes("RGBA", (CARD_WIDTH, _ARTWORK_TRIM_SAMPLE_HEIGHT), bytes(pixels)) as painted:
+        finished.paste(painted, bounds[:2])
     with _ARTWORK_TRIM_LOCK:
         _ARTWORK_TRIM_CACHE[key] = (frame, texture, finished)
         if len(_ARTWORK_TRIM_CACHE) > 4:
@@ -777,6 +756,7 @@ def _ordinary_frame_with_trim(frame, texture, plan, model):
         frame, texture, pendulum_size=(model.get("pendulumSize") or "large") if model.get("isPendulum") else None,
         baked_link=(asset_id.startswith("frame:link/") and
                     asset_id != "frame:link/base" and not plan.get("linkProtection")),
+        repair_lip=not asset_id.startswith("frame:style/"),
     )
 
 
@@ -4660,7 +4640,9 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                 atlas = source(frame_id)
                 pendulum_size = "large" if frame_id.startswith("frame:background/pendulum-") else None
                 body = _finish_artwork_trim(atlas, source(trim_id) if trim_id else None,
-                                            pendulum_size=pendulum_size, background_body=True)
+                                            pendulum_size=pendulum_size, background_body=True,
+                                            repair_lip=frame_id.removeprefix("frame:background/")
+                                            not in _COMPOSITION_TITLE_COLORS)
                 draw_image(body, OVERFRAME_RECT, target_image=target)
                 if background.get("showNameBox"):
                     with atlas.crop((0, CARD_HEIGHT, CARD_WIDTH, _BACKGROUND_FRAME_SIZE[1])) as panel:

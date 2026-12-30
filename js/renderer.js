@@ -19,7 +19,7 @@ import {
   sourcesError,
 } from './assets.js';
 import * as assetSources from './assets.js';
-import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError } from './model.js';
+import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError, FRAME_STYLE_KEYS } from './model.js';
 import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isModeValues,
   checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError, frameIsOpaque,
   BACKGROUND_NAME_STRIP_TOP, BACKGROUND_NAME_STRIP_HEIGHT, framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity } from './art_placement.js';
@@ -1084,24 +1084,37 @@ function paintFrameRegions(ctx, frame, model, regions, frameClip, artworkTrimWid
   }
 }
 
-// The atlas holds 12 rows of samples for each side, ordered left, right, top,
-// bottom. Its four groups are ordinary, then large, medium and small Pendulum.
-const ARTWORK_TRIM_LENGTH = 720;
-const ARTWORK_TRIM_EDGE_ROWS = 12;
-const ARTWORK_TRIM_WIDTH = 12;
+// Source aperture coordinates within each 700-row slot in gen_artwork_trims.py.
+const ARTWORK_TRIM_SLOT_HEIGHT = 700;
+const ARTWORK_TRIM_TOP = 160;
+const ARTWORK_TRIM_SAMPLE_HEIGHT = ARTWORK_TRIM_SLOT_HEIGHT + 24;
+const ARTWORK_TRIM_APERTURES = [
+  [40, 49, 654, 663],  // ordinary
+  [26, 28, 728, 553],  // large and medium have separate artwork
+  [26, 28, 728, 553],
+  [26, 28, 728, 594],  // small
+];
 const PENDULUM_TRIM_WIDTH = 8;
 const ARTWORK_TRIM_GROUPS = { large: 1, medium: 2, small: 3 };
 const artworkTrimCache = [];
-const artworkTrimEdges = new WeakMap();
 const artworkTrimTextures = new WeakMap();
 
-function finishArtworkTrim(frame, texture, pendulumSize, bakedLink = false, backgroundBody = false) {
+// Keep the bevel depth and corners at native scale when the opening changes
+// size. Only the middle of each rail stretches to meet the opposite corner.
+function artworkTrimCoordinate(position, start, end, sourceStart, sourceEnd) {
+  const corner = 24;
+  if (position < start + corner) return sourceStart + position - start;
+  if (position >= end - corner) return sourceEnd + position - end;
+  return sourceStart + corner + Math.round(
+    (position - start - corner) * (sourceEnd - sourceStart - 2 * corner) / (end - start - 2 * corner));
+}
+
+function finishArtworkTrim(frame, texture, pendulumSize, { bakedLink = false, backgroundBody = false, repairLip = true } = {}) {
   if (!frame || !texture) return frame;
   const group = ARTWORK_TRIM_GROUPS[pendulumSize] ?? 0;
-  const width = group ? PENDULUM_TRIM_WIDTH : ARTWORK_TRIM_WIDTH;
   const cached = artworkTrimCache.findIndex((entry) =>
     entry.frame === frame && entry.texture === texture && entry.group === group &&
-    entry.bakedLink === bakedLink && entry.backgroundBody === backgroundBody);
+    entry.bakedLink === bakedLink && entry.backgroundBody === backgroundBody && entry.repairLip === repairLip);
   if (cached >= 0) {
     const [entry] = artworkTrimCache.splice(cached, 1);
     artworkTrimCache.push(entry);
@@ -1112,102 +1125,85 @@ function finishArtworkTrim(frame, texture, pendulumSize, bakedLink = false, back
   const ctx = finished.getContext('2d', { willReadFrequently: true });
   if (backgroundBody) ctx.drawImage(frame, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
   else ctx.drawImage(frame, 0, 0, CARD_WIDTH, CARD_HEIGHT);
-  const top = 175;
-  const height = 691;
-  const pixels = ctx.getImageData(0, top, CARD_WIDTH, height);
-  let byGeometry = artworkTrimEdges.get(frame);
-  if (!byGeometry) artworkTrimEdges.set(frame, byGeometry = new Map());
-  const geometry = `${width}:${bakedLink}`;
-  let edges = byGeometry.get(geometry);
-  if (!edges) {
-    edges = artworkTrimEdgePixels(pixels.data, top, height, width, bakedLink);
-    byGeometry.set(geometry, edges);
-  }
+  const pixels = ctx.getImageData(0, ARTWORK_TRIM_TOP, CARD_WIDTH, ARTWORK_TRIM_SAMPLE_HEIGHT);
   let samples = artworkTrimTextures.get(texture);
   if (!samples) {
-    const sampleCtx = inkCanvas(ARTWORK_TRIM_LENGTH, 16 * ARTWORK_TRIM_EDGE_ROWS).getContext('2d');
+    const sampleCtx = inkCanvas(CARD_WIDTH, 9 * ARTWORK_TRIM_SLOT_HEIGHT).getContext('2d');
     sampleCtx.drawImage(texture, 0, 0);
-    samples = sampleCtx.getImageData(0, 0, ARTWORK_TRIM_LENGTH, 16 * ARTWORK_TRIM_EDGE_ROWS).data;
+    samples = sampleCtx.getImageData(0, 0, CARD_WIDTH, 9 * ARTWORK_TRIM_SLOT_HEIGHT).data;
     artworkTrimTextures.set(texture, samples);
   }
-  const groupOffset = group * 4 * ARTWORK_TRIM_EDGE_ROWS * ARTWORK_TRIM_LENGTH;
-  for (let index = 0; index < edges.length; index += 3) {
-    const target = edges[index] * 4;
-    const sample = (groupOffset + edges[index + 1]) * 4;
-    const weight = Math.min(3, edges[index + 2]) * samples[sample + 3];
-    for (let channel = 0; channel < 3; channel++) {
-      pixels.data[target + channel] = Math.round(
-        (pixels.data[target + channel] * (765 - weight) + samples[sample + channel] * weight) / 765);
-    }
-  }
-  ctx.putImageData(pixels, 0, top);
-  artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, finished });
+  if (!paintArtworkTrim(pixels.data, samples, group, bakedLink, repairLip)) return frame;
+  ctx.putImageData(pixels, 0, ARTWORK_TRIM_TOP);
+  artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, repairLip, finished });
   if (artworkTrimCache.length > 4) artworkTrimCache.shift();
   return finished;
 }
 
-function artworkTrimEdgePixels(pixels, top, height, width, bakedLink) {
-  const stride = CARD_WIDTH * 4;
+function paintArtworkTrim(pixels, samples, group, bakedLink, repairLip) {
+  const stride = 4 * CARD_WIDTH;
   const alpha = (x, y) => pixels[y * stride + x * 4 + 3];
-  const trim = new Uint8Array(CARD_WIDTH * height);
-  const markEdge = (start, step, side) => {
-    for (let depth = 0; depth < width; depth++) {
-      const pixel = start + step * depth;
-      if (pixel < 0 || pixel >= trim.length) break;
-      const weight = width - depth;
-      if (weight > (trim[pixel] & 15)) trim[pixel] = (side << 4) | weight;
-    }
-  };
   const middleX = 406;
-  const middleY = 525 - top;
-  if (alpha(middleX, middleY) >= 128) return new Uint32Array();
-  let openingLeft, openingRight, openingTop, openingBottom;
-  for (let y = 0; y < height; y++) {
-    if (alpha(middleX, y) >= 128) continue;
-    let left = middleX;
-    let right = middleX;
-    while (left > 40 && alpha(left, y) < 128) left--;
-    while (right < 772 && alpha(right, y) < 128) right++;
-    if (y === middleY) [openingLeft, openingRight] = [left + 1, right - 1];
-    if (left > 40) markEdge(y * CARD_WIDTH + left, -1, 0);
-    if (right < 772) markEdge(y * CARD_WIDTH + right, 1, 1);
-  }
-  for (let x = 41; x < 772; x++) {
-    if (alpha(x, middleY) >= 128) continue;
-    let upper = middleY;
-    let lower = middleY;
-    while (upper > 7 && alpha(x, upper) < 128) upper--;
-    while (lower < height - 8 && alpha(x, lower) < 128) lower++;
-    if (x === middleX) [openingTop, openingBottom] = [upper + 1, lower - 1];
-    if (upper > 7) markEdge(upper * CARD_WIDTH + x, -CARD_WIDTH, 2);
-    if (lower < height - 8) markEdge(lower * CARD_WIDTH + x, CARD_WIDTH, 3);
-  }
+  const middleY = 525 - ARTWORK_TRIM_TOP;
+  if (alpha(middleX, middleY) >= 128) return false;
+  let left = middleX;
+  let right = middleX;
+  let top = middleY;
+  let bottom = middleY;
+  while (left > 40 && alpha(left - 1, middleY) < 128) left--;
+  while (right < 772 && alpha(right, middleY) < 128) right++;
+  while (top > 24 && alpha(middleX, top - 1) < 128) top--;
+  while (bottom < ARTWORK_TRIM_SLOT_HEIGHT - 8 && alpha(middleX, bottom) < 128) bottom++;
+  if (left <= 40 || right >= 772 || top <= 24 || bottom >= ARTWORK_TRIM_SLOT_HEIGHT - 8) return false;
 
-  const edges = [];
-  for (let index = 0; index < trim.length; index++) {
-    if (!trim[index] || pixels[index * 4 + 3] === 0) continue;
-    const x = index % CARD_WIDTH;
-    const y = Math.floor(index / CARD_WIDTH);
-    if (bakedLink && bakedLinkArrowAt(x, y + top)) continue;
-    const side = trim[index] >>> 4;
-    const weight = trim[index] & 15;
-    const along = side < 2 ? y - openingTop : x - openingLeft;
-    const length = side < 2 ? openingBottom - openingTop : openingRight - openingLeft;
-    const tangent = Math.max(0, Math.min(ARTWORK_TRIM_LENGTH - 1,
-      Math.round(along * (ARTWORK_TRIM_LENGTH - 1) / Math.max(1, length))));
-    const row = side * ARTWORK_TRIM_EDGE_ROWS + width - weight;
-    edges.push(index, row * ARTWORK_TRIM_LENGTH + tangent, weight);
+  const [sourceLeft, sourceTop, sourceRight, sourceBottom] = ARTWORK_TRIM_APERTURES[group];
+  const origin = group * ARTWORK_TRIM_SLOT_HEIGHT;
+  const markerOffset = 4 * ARTWORK_TRIM_SLOT_HEIGHT * stride;
+  const shadowOffset = 5 * ARTWORK_TRIM_SLOT_HEIGHT * stride;
+  const columns = new Int32Array(right - left + 48);
+  for (let n = 0; n < columns.length; n++) {
+    columns[n] = artworkTrimCoordinate(left - 24 + n, left, right, sourceLeft, sourceRight) * 4;
   }
-  return Uint32Array.from(edges);
-}
-
-// Bounds of the eight markers in the stock flattened Link sheet. In the
-// layered draw modes, the markers already paint after the tinted frame.
-function bakedLinkArrowAt(x, y) {
-  return ((x >= 69 && x < 146 || x >= 672 && x < 745) &&
-      (y >= 188 && y < 262 || y >= 789 && y < 864)) ||
-    ((x >= 56 && x < 101 || x >= 714 && x < 759) && y >= 453 && y < 599) ||
-    (x >= 334 && x < 480 && (y >= 174 && y < 220 || y >= 831 && y < 877));
+  for (let y = top - 24; y < Math.min(bottom + 24, ARTWORK_TRIM_SLOT_HEIGHT); y++) {
+    const row = (origin + artworkTrimCoordinate(y, top, bottom, sourceTop, sourceBottom)) * stride;
+    for (let n = 0; n < columns.length; n++) {
+      const x = left - 24 + n;
+      const target = y * stride + 4 * x;
+      let sample = row + columns[n];
+      let coverage = samples[sample + 3];
+      const shadow = repairLip ? samples[sample + shadowOffset + 3] : 0;
+      if ((!coverage && !shadow) || !pixels[target + 3] || (bakedLink && samples[markerOffset + target + 3])) continue;
+      let underlay = target;
+      if (!coverage) {
+        // Some flattened frames have a dark metal lip just beyond the reference
+        // rail. Isolate that narrow trough and reuse the nearby local paper under
+        // the reference shadow. The rest of the existing soft fringe is intact.
+        const dx = Math.sign(x - Math.max(left, Math.min(right - 1, x)));
+        const dy = Math.sign(y - Math.max(top, Math.min(bottom - 1, y)));
+        const step = dx * 4 + dy * stride;
+        const distance = group ? 9 : 22;
+        const paperX = x + distance * dx;
+        const paperY = y + distance * dy;
+        if (paperX < 0 || paperX >= CARD_WIDTH || paperY < 0 || paperY >= ARTWORK_TRIM_SAMPLE_HEIGHT) continue;
+        const peak = Math.max(pixels[target], pixels[target + 1], pixels[target + 2]);
+        const low = Math.min(pixels[target], pixels[target + 1], pixels[target + 2]);
+        const fringe = target + 3 * step;
+        underlay = target + distance * step;
+        if (peak > 50 || peak - low > 20 ||
+            Math.max(pixels[fringe], pixels[fringe + 1], pixels[fringe + 2]) < peak + 22 ||
+            Math.max(pixels[underlay], pixels[underlay + 1], pixels[underlay + 2]) < 90) continue;
+        sample += shadowOffset;
+        coverage = shadow;
+      }
+      // Source-atop gives the reference material the same coverage and opacity
+      // as the host frame. Keep the original aperture alpha and its shadow fringe.
+      for (let channel = 0; channel < 3; channel++) {
+        pixels[target + channel] = Math.round(
+          (pixels[underlay + channel] * (255 - coverage) + samples[sample + channel] * coverage) / 255);
+      }
+    }
+  }
+  return true;
 }
 
 function finishEffectBorder(frame, atlas, model, artworkTrimWidth, makeCanvas) {
@@ -1238,8 +1234,10 @@ function finishEffectBorder(frame, atlas, model, artworkTrimWidth, makeCanvas) {
 function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = inkCanvas) {
   const trim = artworkTrimSourceId(plan.border);
   const texture = trim ? image(trim) : null;
-  const frame = finishArtworkTrim(image(plan.frame), texture, model.isPendulum ? model.pendulumSize ?? 'large' : null,
-    plan.frame.startsWith('frame:link/') && plan.frame !== 'frame:link/base' && !plan.linkProtection);
+  const frame = finishArtworkTrim(image(plan.frame), texture, model.isPendulum ? model.pendulumSize ?? 'large' : null, {
+    bakedLink: plan.frame.startsWith('frame:link/') && plan.frame !== 'frame:link/base' && !plan.linkProtection,
+    repairLip: !plan.frame.startsWith('frame:style/'),
+  });
   const effectTrimWidth = texture ? PENDULUM_TRIM_WIDTH : 0;
   const finished = plan.effectBorder && (plan.frameRegions?.effect ?? opacity) > 0
     ? finishEffectBorder(frame, image(plan.effectBorder), model, effectTrimWidth, makeCanvas)
@@ -2393,7 +2391,10 @@ function drawArtworkBackgroundFrame(ctx, plan, image, makeCanvas = inkCanvas) {
   const trim = artworkTrimSourceId(border);
   const atlas = image(frame);
   const pendulumSize = frame.startsWith('frame:background/pendulum-') ? 'large' : null;
-  const body = finishArtworkTrim(atlas, trim ? image(trim) : null, pendulumSize, false, true);
+  const backgroundType = frame.slice('frame:background/'.length);
+  const body = finishArtworkTrim(atlas, trim ? image(trim) : null, pendulumSize, {
+    backgroundBody: true, repairLip: !FRAME_STYLE_KEYS.includes(backgroundType),
+  });
   target.drawImage(body, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
   if (showNameBox) {
     target.drawImage(atlas, 0, CARD_HEIGHT, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT,

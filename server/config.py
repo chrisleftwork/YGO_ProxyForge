@@ -107,15 +107,15 @@ BORDER_FILES = {
     "platinum": "frames/borders/Card-border-platinum.webp",
 }
 
-ARTWORK_TRIM_VERSION = "artwork-trims-c6e7c8fa6709"
+ARTWORK_TRIM_VERSION = "artwork-trims-c6e7c8fa6709-v2"
 ARTWORK_TRIM_SOURCES = {
     "border:artwork-foil": (
         "artwork trims/artwork-foil.png",
-        "5c0bb5b341dc8a18fb8f9a295d9953aad66851d30e0814f27d0830c8262bedcc",
+        "3709262b06203524058bb5940a34c5640594c04b8829a1275c3f39bf5db560ae",
     ),
     "border:artwork-platinum": (
         "artwork trims/artwork-platinum.png",
-        "4691e7daee7b91295d8216bc03826c12c3c704506cdcc0230935bbd51583785b",
+        "89e65115dacedad22b47a7d9d9b8a2f95ef0f3f472228f56f788232fea550873",
     ),
 }
 
@@ -169,8 +169,8 @@ PROTECTED_LINK_SOURCES = {
 PROTECTED_LINK_VARIANT_VERSION = "p05-assets-19e2e9e4508d"
 # Reviewed P08 generated pair. A future regeneration requires an explicit
 # native rebind before optional masters can be admitted.
-NATIVE_OPTIONAL_DECLARATION_SHA256 = "a4697f15a175301e709c7069562c8b2791e80c2fe09c9d083e2283d579724828"
-NATIVE_OPTIONAL_EXPECTATION_SHA256 = "1f1ef8297802471b5855a05da56163b29532f81150a1ba73279786dd4bf4da1e"
+NATIVE_OPTIONAL_DECLARATION_SHA256 = "76969c1f25691d78169ead31a83373b5b60c1f0954276f1b2a3aec8c58c091e4"
+NATIVE_OPTIONAL_EXPECTATION_SHA256 = "8263780cfdb3ad98e6d140751e991b776f36c1681fb94dd525cf039fd9ccec29"
 PROTECTED_LINK_VARIANT_SOURCES = {
     "frame:link/protected-base": ("frames/link frames/Card-link-protected-base.webp", "2f99a0beaf520b618ea1d4d8419eee146c2220036971525583dfe224db58ba77", "45ee88345e8bd1b647d564ca1bd1c57c699cf58ba14e820dd0eebb7910482372"),
     "icon:link-protected/atk-label": ("icons/link protected/Link-atk-label.webp", "e92d950b3697f359b18f6f436bfb0cf82ecf0c53db283c7fcad27f08168bc8a6", "140220cc39e350e2b9bcea6dbd06f39a788ffd114325b60648d98ab7804955db"),

@@ -1802,21 +1802,22 @@ function checkRequiredTriples(need, listed, declaration, issues) {
 
 const BACKGROUND_FRAME_PREFIX = 'frame:background/';
 
-// Earlier writers list the finish but predate one or more shared surfaces.
-// Add only a complete trailing appearance revision. A partial revision or
-// an unrelated missing or extra item still fails the exact triple check.
+// Earlier writers list the finish but predate one or more shared surfaces,
+// or record the first artwork rail. Migrate only those known old triples.
 async function installedAppearanceRequirements(need, listed, ctx) {
   if (listed === null) return [];
-  const listedKeys = new Set(listed.map(requireKey));
+  const byKey = new Map(listed.map((item) => [requireKey(item), item]));
   const appearances = [...need.values()].filter((item) => item.appearance);
-  const lastListed = appearances.reduce((revision, item) => listedKeys.has(requireKey(item))
+  const lastListed = appearances.reduce((revision, item) => byKey.has(requireKey(item))
     ? Math.max(revision, item.appearance.revision) : revision, 0);
-  const added = appearances.filter(({ appearance }) => appearance.revision > lastListed);
-  if (added.length === 0) return [];
+  const changes = appearances.filter((item) => item.appearance.revision > lastListed ||
+    (['border:artwork-foil', 'border:artwork-platinum'].includes(item.id) &&
+      byKey.get(requireKey(item))?.version === 'artwork-trims-c6e7c8fa6709'));
+  if (changes.length === 0) return [];
   const authority = await loadCheckedLosslessAuthority();
   if (ctx.signal?.aborted) throw new ProjectError('cancelled');
   if (!authority || authority.declarationSha256 !== ctx.declarationSha256) return [];
-  return Object.freeze(added.map(({ kind, id, version }) => Object.freeze({ kind, id, version })));
+  return Object.freeze(changes.map(({ kind, id, version }) => Object.freeze({ kind, id, version })));
 }
 
 export function isLegacyBackgroundFrameRequirement(req) {
@@ -2304,8 +2305,13 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   const installedAppearances = detachedOpen
     ? await installedAppearanceRequirements(assetNeed, listedAssets, ctx) : [];
   const assetIssues = new Issues(mode);
-  let assetRequires = checkRequiredTriples(assetNeed,
-    installedAppearances.length ? [...listedAssets, ...installedAppearances] : listedAssets, ctx.declaration, assetIssues);
+  let checkedAssets = listedAssets;
+  if (installedAppearances.length) {
+    const installed = new Map(listedAssets.map((req) => [requireKey(req), req]));
+    for (const req of installedAppearances) installed.set(requireKey(req), req);
+    checkedAssets = [...installed.values()];
+  }
+  let assetRequires = checkRequiredTriples(assetNeed, checkedAssets, ctx.declaration, assetIssues);
   assetIssues.finish();
   // Compare the archive against the derived set before resolving installed material.
   const installedBackgroundFrames = detachedOpen && mode === 'open'
