@@ -1419,9 +1419,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const input = make('input', { type: 'radio', id, name: `${uid}-${group}`, value });
     return make('span', { class: 'art-ed-choice' }, [input, make('label', { for: id, text: key })]);
   };
-  const slider = (name, key) => {
+  const slider = (name, key, step = '1') => {
     const id = `${uid}-${name}`;
-    const range = make('input', { type: 'range', id, step: 'any', 'data-art-value': name });
+    const range = make('input', { type: 'range', id, step, 'data-art-value': name });
     const number = make('input', {
       type: 'number', step: 'any', inputmode: 'decimal', 'data-art-value': name, 'data-select-all': '', aria: key,
     });
@@ -1526,10 +1526,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       dom.wholeFrame,
       dom.frameParts,
       make('div', { class: 'art-ed-actions' }, [button('artResetFrameOpacity', 'reset-frame')]),
-      slider('zoom', 'artZoom'),
+      slider('zoom', 'artZoom', 'any'),
       make('div', { class: 'art-ed-actions' }, [button('artFit', 'fit'), button('artHalve', 'halve'), button('artDouble', 'double')]),
-      slider('panX', 'artPanX'),
-      slider('panY', 'artPanY'),
+      slider('panX', 'artPanX', 'any'),
+      slider('panY', 'artPanY', 'any'),
       slider('opacity', 'artLayerOpacity'),
       make('div', { class: 'art-ed-actions' }, [button('artResetPlacement', 'reset-placement')]),
     ]);
@@ -1804,12 +1804,12 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     return layerValues()[field] * PCT;
   }
 
-  /** Arrow ±1 percentage point, Page ±10, Home/End the range ends; zoom below 1% halves/doubles */
+  /** Arrow ±1 percentage point, Page ±10; zoom below 1% halves/doubles */
   function stepValue(name, step) {
     const now = currentPct(name);
-    if (name !== 'zoom') return now + step;
-    if (step > 0) return now < 1 ? Math.min(now * (step === 1 ? 2 : 10), 1) : now + step;
-    const next = now + step;
+    const next = Math.round(now) + step;
+    if (name !== 'zoom') return next;
+    if (step > 0) return now < 1 ? Math.min(now * (step === 1 ? 2 : 10), 1) : next;
     if (next >= 1) return next;
     return now > 1 ? 1 : now / (step === -1 ? 2 : 10);
   }
@@ -1853,7 +1853,15 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     }
     if (input.type !== 'range') return;
     const raw = Number(input.value);
-    applyValue(name, name === 'zoom' ? 10 ** raw : raw);
+    if (name === 'zoom') {
+      const pct = 10 ** raw;
+      return applyValue(name, pct < 1 ? pct : Math.round(pct));
+    }
+    if (input.step === '1') return applyValue(name, raw);
+    // Pan limits depend on the picture geometry and can be fractional.
+    const [lo, hi] = rangeEnds(name);
+    const pct = raw === lo || raw === hi ? raw : Math.max(lo, Math.min(Math.round(raw), hi));
+    applyValue(name, pct);
   }
 
   function restoreEmptyNumber(input) {
@@ -2251,6 +2259,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   function setValueControl(name, pct, [lo, hi]) {
     const range = dom[`${name}Range`];
     const number = dom[`${name}Number`];
+    const sliderPct = range.step === '1' ? Math.round(pct) : pct;
     if (name === 'zoom') {
       range.min = String(ZOOM_LOG_MIN);
       range.max = String(ZOOM_LOG_MAX);
@@ -2258,9 +2267,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     } else {
       range.min = String(lo);
       range.max = String(hi);
-      range.value = String(pct);
+      range.value = String(sliderPct);
     }
-    range.setAttribute('aria-valuetext', `${fmt(pct)} %`);
+    range.setAttribute('aria-valuetext', `${fmt(sliderPct)} %`);
     if (document.activeElement !== number && !session.pendingNumbers.has(number)) number.value = fmt(pct);
   }
 
