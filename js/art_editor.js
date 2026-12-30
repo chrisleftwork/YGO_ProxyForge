@@ -1381,6 +1381,7 @@ let editorIds = 0;
  *   store            the art store for a legacy mutable-document opening
  *   getDocument()    the corresponding legacy createDocumentArt owner
  *   onChange()       the draft changed: redraw the dialog's preview
+ *   onMainBorderChange(border) sets the composition border before a linked artwork change is published
  *   previewSurface   the dialog's card preview canvas (pointer drags on it pan the active layer)
  *   backgroundFrameLabel(frame) names a stock frame in the current editor language
  *   linkOptions      extra options for captureLink (none in a shipped build)
@@ -1394,7 +1395,7 @@ let editorIds = 0;
  * the old root. Legacy commit(docArt) and discard() retain their established roles.
  */
 export function createArtEditor({ container, t, store, getDocument, onChange = () => {}, previewSurface = null,
-  backgroundFrameLabel = (frame) => frame, linkOptions = {} }) {
+  backgroundFrameLabel = (frame) => frame, onMainBorderChange = () => {}, linkOptions = {} }) {
   const uid = `art-ed-${(editorIds += 1)}`;
   const dom = {};
   const images = new Map(); // url -> Promise<HTMLImageElement>
@@ -1495,6 +1496,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const borderLabels = { normal: 'editBorderNormal', foil: 'editBorderFoil', platinum: 'editBorderPlatinum' };
     dom.backgroundBorderSelect = make('select', { id: `${uid}-background-border`, disabled: '' },
       BACKGROUND_FRAME_BORDERS.map((value) => make('option', { value, text: borderLabels[value] })));
+    dom.backgroundBorderLinked = make('input', { id: `${uid}-background-border-linked`, type: 'checkbox', disabled: '' });
     dom.backgroundShowNameBox = make('input', { id: `${uid}-background-show-name-box`, type: 'checkbox', disabled: '' });
     dom.backgroundFrameHint = make('p', { class: 'art-ed-scope', text: 'artBackgroundFrameHint', hidden: '' });
     dom.backgroundFrame = make('div', { class: 'art-ed-background-frame', hidden: '' }, [
@@ -1503,6 +1505,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       ]),
       make('label', { class: 'form-group', for: dom.backgroundBorderSelect.id }, [
         make('span', { text: 'editBorderLabel' }), dom.backgroundBorderSelect,
+      ]),
+      make('label', { class: 'art-ed-choice art-ed-background-border-link', for: dom.backgroundBorderLinked.id }, [
+        dom.backgroundBorderLinked, make('span', { text: 'artBackgroundBorderLinked' }),
       ]),
       make('label', { class: 'art-ed-choice', for: dom.backgroundShowNameBox.id }, [
         dom.backgroundShowNameBox, make('span', { text: 'artBackgroundShowNameBox' }),
@@ -2062,12 +2067,25 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     });
   }
 
+  function applyMainBorder(border) {
+    session.mainBorder = border;
+    // The main border is shared by both modes. Only their linked frames follow it.
+    for (const mode of MODES) {
+      const values = session.group[mode];
+      if (values.backgroundBorderLinked !== false && values.backgroundFrame) {
+        values.backgroundFrame.border = border;
+      }
+    }
+  }
+
   function renderBackgroundFrame() {
-    const selection = modeValues().backgroundFrame;
+    const { backgroundFrame: selection, backgroundBorderLinked } = modeValues();
     dom.backgroundFrame.hidden = role() !== 'background';
     dom.backgroundFrameSelect.value = selection?.frame ?? '';
-    dom.backgroundBorderSelect.value = selection?.border ?? 'normal';
+    dom.backgroundBorderSelect.value = selection?.border ?? (backgroundBorderLinked === false ? 'normal' : session.mainBorder);
     dom.backgroundBorderSelect.disabled = selection === undefined;
+    dom.backgroundBorderLinked.checked = backgroundBorderLinked !== false;
+    dom.backgroundBorderLinked.disabled = selection === undefined;
     dom.backgroundShowNameBox.checked = selection?.showNameBox === true;
     dom.backgroundShowNameBox.disabled = selection === undefined;
     dom.backgroundFrameOpacityRange.disabled = selection === undefined;
@@ -2078,7 +2096,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   function setBackgroundFrame(input) {
     if (!canAdjustPlacement() || role() !== 'background' ||
-        (input !== dom.backgroundShowNameBox && input.selectedIndex < 0)) {
+        (input.tagName === 'SELECT' && input.selectedIndex < 0)) {
       if (session && !session.closing) renderBackgroundFrame();
       return;
     }
@@ -2091,7 +2109,16 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       } else {
         if (!BACKGROUND_FRAME_IDS.includes(input.value)) return renderBackgroundFrame();
         if (current?.frame === input.value) return;
-        values.backgroundFrame = { border: 'normal', ...current, frame: input.value };
+        const border = values.backgroundBorderLinked === false ? 'normal' : session.mainBorder;
+        values.backgroundFrame = { border, ...current, frame: input.value };
+      }
+    } else if (input === dom.backgroundBorderLinked) {
+      if (!current) return renderBackgroundFrame();
+      if (input.checked) {
+        delete values.backgroundBorderLinked;
+        current.border = session.mainBorder;
+      } else {
+        values.backgroundBorderLinked = false;
       }
     } else if (input === dom.backgroundShowNameBox) {
       if (!current) return renderBackgroundFrame();
@@ -2100,7 +2127,12 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     } else {
       if (!current || !BACKGROUND_FRAME_BORDERS.includes(input.value)) return renderBackgroundFrame();
       if (current.border === input.value) return;
-      values.backgroundFrame = { ...current, border: input.value };
+      if (values.backgroundBorderLinked === false) {
+        current.border = input.value;
+      } else {
+        if (onMainBorderChange(input.value) === false) return renderBackgroundFrame();
+        applyMainBorder(input.value);
+      }
     }
     changed();
   }
@@ -2120,7 +2152,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     });
     dom.backgroundPicker.addEventListener('input', (event) => setBackgroundColor(event.target));
     dom.backgroundPicker.addEventListener('change', (event) => setBackgroundColor(event.target));
-    for (const input of [dom.backgroundFrameSelect, dom.backgroundBorderSelect, dom.backgroundShowNameBox]) {
+    for (const input of [dom.backgroundFrameSelect, dom.backgroundBorderSelect, dom.backgroundBorderLinked, dom.backgroundShowNameBox]) {
       input.addEventListener('change', () => setBackgroundFrame(input));
     }
     for (const input of [dom.backgroundHex, ...dom.backgroundRGB]) {
@@ -2407,6 +2439,14 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       const activeStore = source ? source.store : store;
       const docArt = source ? null : getDocument();
       const initial = cloneGroupImages(source ? source.group : context.initial ?? docArt.groupOf(context.editGroupId));
+      const mainBorder = context.mainBorder ?? 'normal';
+      // A legacy frame with a deliberate difference keeps that border when the main border changes.
+      for (const mode of MODES) {
+        const values = initial[mode];
+        if (values.backgroundBorderLinked === undefined && values.backgroundFrame && values.backgroundFrame.border !== mainBorder) {
+          values.backgroundBorderLinked = false;
+        }
+      }
       const base = source ? copyBase(source.base) : context.base !== undefined ? context.base : docArt.baseOf(context.tileId);
       const normalRect = [...context.normalRect];
       let opening;
@@ -2463,6 +2503,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       };
       session = opening;
       try {
+        applyMainBorder(mainBorder);
         if (source) {
           // Independently retain the hidden reset base and both named layers
           // before exposing controls or waiting on a preview image.
@@ -2522,6 +2563,13 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       session.normalRect = [...normalRect];
       session.isPendulum = nextPendulum;
       render();
+    },
+    /** Sync the linked frames after a composition border choice or Reset. */
+    setMainBorder(border) {
+      if (!canAdjustPlacement() || session.mainBorder === border) return;
+      applyMainBorder(border);
+      session.revision++;
+      renderBackgroundFrame();
     },
     /** Puts the draft's images and values on a preview model (see artForModel) */
     decorate(model) {

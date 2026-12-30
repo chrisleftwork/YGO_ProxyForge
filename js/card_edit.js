@@ -773,8 +773,13 @@ function draftArtGeometry(model) {
   };
 }
 
-function syncDraftArtGeometry(model) {
+function syncDraftArtBorder(bound) {
+  if (bound?.ready && bound.current()) artEditor.setMainBorder(composition.draft.effective().border);
+}
+
+function syncDraftArtwork(model) {
   if (!artOpening?.ready || !artEditor.open) return;
+  syncDraftArtBorder(artOpening);
   const geometry = draftArtGeometry(model);
   const key = JSON.stringify(geometry);
   if (key === artOpening.geometryKey) return;
@@ -1191,6 +1196,8 @@ function ensureCurrentArtOpening() {
   checkedPreview = null;
   bound.waiting = result === 'pending';
   if (bound.waiting) {
+    // Placement controls still edit the same draft while the checked image source is pending.
+    syncDraftArtBorder(bound);
     syncSaveButton();
     return false;
   }
@@ -1262,7 +1269,7 @@ function refreshEditState() {
   if (!stillOpen(opening) || editingItem !== item) return;
   showHistoryNote(item);
   const base = dialogBase();
-  syncDraftArtGeometry(base);
+  syncDraftArtwork(base);
   const untouched = untouchedValues();
   const values = readForm(base);
   let anyEdited = Object.keys(manualDraft).length > 0 || Object.keys(typographyDraft).length > 0;
@@ -1326,7 +1333,7 @@ function draftModel(base, lang) {
   }
   if (artOpening) {
     if (!artOpening.ready || !artEditor.open) throw new ArtStateError('unavailable', { reason: 'editor-owner' });
-    syncDraftArtGeometry(model);
+    syncDraftArtwork(model);
     artEditor.decorate(model);
   }
   return model;
@@ -2158,6 +2165,12 @@ function mountArtEditor() {
       ? t(host.getLang(), FRAME_STYLE_LABELS[frame])
       : CUSTOM_CARD_TYPES[frame]?.label?.(host.getLang()) ?? frame,
     previewSurface: dom.preview,
+    onMainBorderChange(border) {
+      if (saving || !artOpening?.ready || !artOpening.current()) return false;
+      composition.draft.apply({ type: 'set', key: 'border', value: border });
+      composition.ui.render();
+      return true;
+    },
     onChange() {
       if (!artOpening?.ready || !artOpening.current()) return;
       setArtNotice(dom.artCommitNotice, null);
@@ -2229,6 +2242,7 @@ function startArtOpening(source, item, base, descriptor = null) {
         editGroupId: source.editGroupId, copyIds: source.copyIds },
       isCurrent: bound.current,
       keepPlacementWhileWaiting: !tx && !descriptor,
+      mainBorder: composition.draft.effective().border,
       ...geometry,
       copies: scope?.copies ?? source.copyIds.length,
       shared: Boolean(scope && (scope.copies > 1 || scope.tiles > 1)),
@@ -2891,6 +2905,7 @@ async function saveEdits() {
   if (artOpening) {
     let artDraft;
     try {
+      syncDraftArtwork(base);
       artDraft = artEditor.captureDraft();
       if (artDraft.source !== artOpening.source || !artDraft.isCurrent()) {
         closeDialog('dismiss');

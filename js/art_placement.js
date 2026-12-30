@@ -50,7 +50,7 @@ export const OVERFRAME_RECT = Object.freeze([0, 0, CARD_WIDTH, CARD_HEIGHT]);
 const ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/;
 const LAYER_KEYS = ['zoom', 'dx', 'dy', 'opacity'];
 const MODE_KEYS = ['foreground', 'background', 'frameOpacity'];
-const OPTIONAL_MODE_KEYS = ['frameRegionOpacity', 'backgroundColor', 'backgroundFrame'];
+const OPTIONAL_MODE_KEYS = ['frameRegionOpacity', 'backgroundColor', 'backgroundFrame', 'backgroundBorderLinked'];
 
 export const LEGACY_BACKGROUND_FRAME_IDS = Object.freeze([
   'normal', 'effect', 'ritual', 'fusion', 'synchro', 'xyz', 'token', 'dark-synchro',
@@ -158,7 +158,8 @@ export function isModeValues(value) {
     isOpacity(value.frameOpacity) &&
     (!Object.hasOwn(value, 'frameRegionOpacity') || isFrameRegionOpacity(value.frameRegionOpacity)) &&
     (!Object.hasOwn(value, 'backgroundColor') || isBackgroundColor(value.backgroundColor)) &&
-    (!Object.hasOwn(value, 'backgroundFrame') || isBackgroundFrame(value.backgroundFrame));
+    (!Object.hasOwn(value, 'backgroundFrame') || isBackgroundFrame(value.backgroundFrame)) &&
+    (!Object.hasOwn(value, 'backgroundBorderLinked') || typeof value.backgroundBorderLinked === 'boolean');
 }
 
 /** The least opaque visible frame region selects the protected composition sources. */
@@ -208,6 +209,7 @@ const copyMode = (mode) => ({
   ...(Object.hasOwn(mode, 'frameRegionOpacity') ? { frameRegionOpacity: { ...mode.frameRegionOpacity } } : {}),
   ...(Object.hasOwn(mode, 'backgroundColor') ? { backgroundColor: mode.backgroundColor } : {}),
   ...(Object.hasOwn(mode, 'backgroundFrame') ? { backgroundFrame: { ...mode.backgroundFrame } } : {}),
+  ...(Object.hasOwn(mode, 'backgroundBorderLinked') ? { backgroundBorderLinked: mode.backgroundBorderLinked } : {}),
 });
 
 /** An independent copy of a group's values (a split copy, a draft, a frozen job) */
@@ -227,7 +229,8 @@ export function sameGroupImages(a, b) {
   const sameLayer = (x, y) => LAYER_KEYS.every((key) => Object.is(x[key], y[key]));
   const sameMode = (x, y) =>
     sameLayer(x.foreground, y.foreground) && sameLayer(x.background, y.background) &&
-    x.backgroundColor === y.backgroundColor && sameBackgroundFrame(x.backgroundFrame, y.backgroundFrame) && sameFrameOpacity(x, y);
+    x.backgroundColor === y.backgroundColor && sameBackgroundFrame(x.backgroundFrame, y.backgroundFrame) &&
+    x.backgroundBorderLinked === y.backgroundBorderLinked && sameFrameOpacity(x, y);
   return (
     sameSource(a.foreground, b.foreground) &&
     sameSource(a.background, b.background) &&
@@ -494,6 +497,9 @@ export function validateImagesRecord(data, { projectVersion, settingsRevision } 
       }
       if (Object.hasOwn(values, 'backgroundFrame') && !isBackgroundFrame(values.backgroundFrame)) {
         bad(`${path}.${mode}.backgroundFrame`, editGroupId);
+      }
+      if (Object.hasOwn(values, 'backgroundBorderLinked') && typeof values.backgroundBorderLinked !== 'boolean') {
+        bad(`${path}.${mode}.backgroundBorderLinked`, editGroupId);
       }
     }
   });
