@@ -1441,7 +1441,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     ]);
     dom.fileInput = make('input', { type: 'file', accept: ART_ACCEPT, hidden: '', tabindex: '-1' });
     dom.fileBtn = button('artChooseFile', 'file');
-    dom.linkInput = make('input', { type: 'text', inputmode: 'url', id: `${uid}-link`, autocomplete: 'off', spellcheck: 'false' });
+    dom.linkInput = make('input', {
+      type: 'text', inputmode: 'url', id: `${uid}-link`, autocomplete: 'off', spellcheck: 'false', 'data-select-all': '',
+    });
     dom.loadBtn = button('artLoad', 'load');
     dom.linkLabel = make('label', { for: `${uid}-link`, text: 'artLinkLabel' });
     dom.status = make('p', { role: 'status', 'aria-live': 'polite', class: 'art-ed-status' });
