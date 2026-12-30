@@ -1364,7 +1364,7 @@ function backgroundHex(value) {
 }
 const FRAME_REGION_LABELS = { outline: 'artOutlineOpacity', title: 'artTitleBoxOpacity', effect: 'artEffectBoxOpacity' };
 const uniformFrameRegions = (opacity) => Object.fromEntries(FRAME_REGIONS.map((region) => [region, opacity]));
-const ZOOM_LOG_MIN = Math.log10(ZOOM_MIN * PCT); // 1e-10 %
+const ZOOM_LOG_MIN = -0.3; // Use a short decimal so the range input preserves this endpoint exactly.
 const ZOOM_LOG_MAX = Math.log10(ZOOM_MAX * PCT); // 3200 %
 const RANGE_KEYS = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 };
 /** Short, stable digits for text (no exponent below 1e-6 is ever needed for a crop or a percentage) */
@@ -1758,7 +1758,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   // ----- Value controls
 
-  /** Applies a control's value in percent (zoom: percent too, the range holds its logarithm) */
+  /** Applies a control's value in percent. */
   function applyValue(name, pct) {
     if (!Number.isFinite(pct)) return render();
     const v = pct / PCT;
@@ -1804,14 +1804,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     return layerValues()[field] * PCT;
   }
 
-  /** Arrow ±1 percentage point, Page ±10; zoom below 1% halves/doubles */
+  /** Arrow ±1 percentage point, Page ±10. The zoom minimum occupies the zero step. */
   function stepValue(name, step) {
-    const now = currentPct(name);
-    const next = Math.round(now) + step;
-    if (name !== 'zoom') return next;
-    if (step > 0) return now < 1 ? Math.min(now * (step === 1 ? 2 : 10), 1) : next;
-    if (next >= 1) return next;
-    return now > 1 ? 1 : now / (step === -1 ? 2 : 10);
+    const next = Math.round(currentPct(name)) + step;
+    return name === 'zoom' && next < 1 ? ZOOM_MIN * PCT : next;
   }
 
   function rangeEnds(name) {
@@ -1854,8 +1850,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (input.type !== 'range') return;
     const raw = Number(input.value);
     if (name === 'zoom') {
-      const pct = 10 ** raw;
-      return applyValue(name, pct < 1 ? pct : Math.round(pct));
+      const pct = raw === ZOOM_LOG_MIN ? ZOOM_MIN * PCT : Math.max(1, Math.round(10 ** raw));
+      return applyValue(name, pct);
     }
     if (input.step === '1') return applyValue(name, raw);
     // Pan limits depend on the picture geometry and can be fractional.
@@ -2259,11 +2255,12 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   function setValueControl(name, pct, [lo, hi]) {
     const range = dom[`${name}Range`];
     const number = dom[`${name}Number`];
-    const sliderPct = range.step === '1' ? Math.round(pct) : pct;
+    let sliderPct = range.step === '1' ? Math.round(pct) : pct;
     if (name === 'zoom') {
+      sliderPct = Math.round(pct) || ZOOM_MIN * PCT;
       range.min = String(ZOOM_LOG_MIN);
       range.max = String(ZOOM_LOG_MAX);
-      range.value = String(Math.log10(pct));
+      range.value = String(sliderPct < 1 ? ZOOM_LOG_MIN : Math.log10(sliderPct));
     } else {
       range.min = String(lo);
       range.max = String(hi);
