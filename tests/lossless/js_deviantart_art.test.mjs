@@ -38,7 +38,7 @@ test('local DeviantArt page lookup sends a stripped page and accepts checked ori
   assert.deepEqual(calls.map(({ url }) => url), [LOCAL, MEDIA]);
   assert.equal(calls[0].init.method, 'POST');
   assert.equal(calls[0].init.mode, 'same-origin');
-  assert.equal(calls[0].init.referrer, '');
+  assert.equal(calls[0].init.referrer, 'http://127.0.0.1:8000/');
   assert.equal(calls[0].init.referrerPolicy, 'same-origin');
   assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json' });
   assert.deepEqual(JSON.parse(calls[0].init.body), { url: PAGE });

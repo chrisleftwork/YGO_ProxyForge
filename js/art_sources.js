@@ -9,7 +9,7 @@
  * a source is kept in a result or an error, and nothing here writes to the console or to storage.
  *
  * Nothing starts by itself: a capture runs when its function is called, once, and a link is fetched
- * only from the hosts named below, without the user's credentials, referrer or cache.
+ * only from the hosts named below. Provider requests omit credentials, referrer and cache.
  */
 
 import { LIMITS, ProjectError } from './project/archive.js';
@@ -439,7 +439,8 @@ async function localDeviantartLookup(link, { fetch: get, signal }) {
       method: 'POST',
       mode: 'same-origin',
       credentials: 'omit',
-      referrer: '',
+      // WebKit sends Origin: null for this POST when the referrer is empty.
+      referrer: location.origin + '/',
       referrerPolicy: 'same-origin',
       redirect: 'manual',
       cache: 'no-store',
