@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from . import assets
 from .config import (CLIENT_DIR, NATIVE_OPTIONAL_DECLARATION_SHA256, NATIVE_OPTIONAL_EXPECTATION_SHA256,
                      AssetModeError, AssetPlanError, lossless_assets_available, normalize_asset_mode)
+from .deviantart import router as deviantart_router
 from .pdf_builder import (Job, NativeServerOperations, PAPER_SIZES_MM, PdfRequestError, _checked_freeze, _checked_plain,
                           _unique_json_object, build_deck_pdf, parse_job)
 from .art_placement import (IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
@@ -2567,6 +2568,8 @@ async def close_single_export_pdf():
     if not await _single_pdf_owner.shutdown():
         raise RuntimeError("single PDF cleanup remains pending")
 
+
+app.include_router(deviantart_router)
 
 if CLIENT_DIR.exists():
     app.mount("/", StaticFiles(directory=str(CLIENT_DIR), html=True), name="client")

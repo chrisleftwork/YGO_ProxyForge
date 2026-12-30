@@ -26,6 +26,7 @@ export const ART_ACCEPT = 'image/png,image/jpeg,image/webp';
 export const ATTEMPT_TIMEOUT_MS = 15000;
 
 const METADATA_MAX_BYTES = 256 * 1024;
+const LOCAL_DEVIANTART_LOOKUP = '/api/artwork/deviantart/oembed';
 
 // ---------------------------------------------------------------------------------------------
 // Errors
@@ -35,6 +36,7 @@ const METADATA_MAX_BYTES = 256 * 1024;
  * each (kind, reason) its own localized words and a recovery; nothing else is ever shown.
  *   unavailable  it could not be fetched or read. `unknown` is "retrieval failed, cause unknown",
  *                for what a browser reports without a cause (a refused cross-origin read included).
+ *                `deviantart-page` offers recovery when the browser lookup itself cannot be read.
  *   restricted   the provider said no, with evidence: refused (401/403/451), rate (429), login (a
  *                redirect to a sign-in), api-key (the provider needs a registration this build has not)
  *   unusable     what was given cannot be artwork: link, site, page (a link this build cannot read),
@@ -48,7 +50,9 @@ const METADATA_MAX_BYTES = 256 * 1024;
  *   cancelled    the caller gave up
  */
 export const ART_FAILURES = Object.freeze({
-  unavailable: Object.freeze(['timeout', 'not-found', 'removed', 'server', 'unreadable', 'unknown']),
+  unavailable: Object.freeze([
+    'timeout', 'not-found', 'removed', 'server', 'unreadable', 'deviantart-page', 'unknown',
+  ]),
   restricted: Object.freeze(['refused', 'rate', 'login', 'api-key']),
   unusable: Object.freeze([
     'link',
@@ -304,14 +308,17 @@ async function retrieve(address, { fetch: get, signal, allowed, maxBytes, header
   return readCapped(response, maxBytes);
 }
 
-/** A provider's JSON answer about one public page. */
-async function retrieveJson(address, options) {
-  const bytes = await retrieve(address, { ...options, maxBytes: METADATA_MAX_BYTES });
+function parseJson(bytes) {
   try {
     return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw unusable('no-image');
   }
+}
+
+/** A provider's JSON answer about one public page. */
+async function retrieveJson(address, options) {
+  return parseJson(await retrieve(address, { ...options, maxBytes: METADATA_MAX_BYTES }));
 }
 
 /** The picture's address as a provider's answer names it, only on its own media host. */
@@ -420,13 +427,69 @@ export function parseArtLink(text) {
   throw unusable('site');
 }
 
+async function localDeviantartLookup(link, { fetch: get, signal }) {
+  const location = globalThis.location;
+  if (location?.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) ||
+      new URL(link.url).hostname === 'fav.me') return undefined;
+
+  const address = new URL(LOCAL_DEVIANTART_LOOKUP, location.origin).href;
+  let response;
+  try {
+    response = await get(address, {
+      method: 'POST',
+      mode: 'same-origin',
+      credentials: 'omit',
+      referrer: '',
+      referrerPolicy: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: link.url }),
+    });
+  } catch {
+    throw unavailable('unknown');
+  }
+  if (response.redirected || response.type === 'opaqueredirect' ||
+      (response.url && response.url !== address) ||
+      (response.status >= 300 && response.status < 400)) {
+    response.body?.cancel().catch(() => {});
+    throw unusable('redirect');
+  }
+
+  const bytes = await readCapped(response, METADATA_MAX_BYTES);
+  if (response.status === 200) return parseJson(bytes);
+  let reason;
+  try {
+    reason = parseJson(bytes)?.detail?.reason;
+  } catch {
+    // An older local app or a static development server can return an HTML 404.
+  }
+  if ([404, 405].includes(response.status) && reason !== 'not-found') return undefined;
+  if (['page', 'no-image', 'redirect'].includes(reason)) throw unusable(reason);
+  if (['timeout', 'unknown'].includes(reason)) throw unavailable(reason);
+  checkStatus(response.status);
+  throw unusable('no-image');
+}
+
 const PAGE_LOOKUPS = {
   // The documented oEmbed request (JSON, never JSONP). Its thumbnail is never used instead.
   async deviantart(link, options) {
-    const api = new URL('https://backend.deviantart.com/oembed');
-    api.searchParams.set('url', link.url);
-    api.searchParams.set('format', 'json');
-    const data = await retrieveJson(api.href, { ...options, allowed: (host) => host === 'backend.deviantart.com' });
+    let data = await localDeviantartLookup(link, options);
+    if (data === undefined) {
+      const api = new URL('https://backend.deviantart.com/oembed');
+      api.searchParams.set('url', link.url);
+      api.searchParams.set('format', 'json');
+      try {
+        data = await retrieveJson(api.href, { ...options, allowed: (host) => host === 'backend.deviantart.com' });
+      } catch (error) {
+        if (error instanceof ArtSourceError && error.kind === 'unavailable' &&
+            error.reason === 'unknown' && error.details.status === undefined) {
+          throw unavailable('deviantart-page');
+        }
+        throw error;
+      }
+    }
     if (data?.type !== 'photo') throw unusable('no-image');
     return { address: mediaAddress(data.url, 'deviantart'), stated: statedSize(data.width, data.height) };
   },
