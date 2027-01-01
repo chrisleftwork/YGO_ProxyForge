@@ -13,6 +13,7 @@ import io
 import math
 import re
 import struct
+from collections.abc import Mapping
 from contextlib import closing
 from types import MappingProxyType
 from typing import Any
@@ -43,7 +44,7 @@ _MODE_KEYS = frozenset(("foreground", "background", "frameOpacity"))
 _LAYER_LINKS = {"zoom", "position", "opacity"}
 _ALLOWED_MODE_KEYS = _MODE_KEYS | {
     "frameRegionOpacity", "backgroundColor", "backgroundFrame", "backgroundFrameLinked",
-    "backgroundBorderLinked", "layerLinks", "extendedInitialized", "effectTextOutline",
+    "backgroundBorderLinked", "layerLinks", "extendedInitialized", "effectTextOutline", "textOutlines",
 }
 
 BACKGROUND_FRAME_IDS = (
@@ -57,6 +58,12 @@ BACKGROUND_NAME_STRIP_TOP = 45
 BACKGROUND_NAME_STRIP_HEIGHT = 95
 BACKGROUND_FRAME_BORDERS = ("normal", "foil", "platinum")
 _GROUP_KEYS = ("foreground", "background", "mode", "normal", "overframe")
+_TEXT_OUTLINE_FIELDS = {"pendScale", "edition", "setCode", "passcode", "watermarkText"}
+
+
+def _valid_text_outlines(value):
+    return (isinstance(value, Mapping) and set(value) <= _TEXT_OUTLINE_FIELDS
+            and all(type(enabled) is bool for enabled in value.values()))
 _SOURCE_KEYS = ("origin", "attachmentId")
 
 
@@ -156,6 +163,7 @@ def is_mode_values(value: Any) -> bool:
         and ("layerLinks" not in value or _is_layer_links(value["layerLinks"]))
         and ("extendedInitialized" not in value or value["extendedInitialized"] is True)
         and ("effectTextOutline" not in value or type(value["effectTextOutline"]) is bool)
+        and ("textOutlines" not in value or _valid_text_outlines(value["textOutlines"]))
     )
 
 
@@ -218,14 +226,19 @@ def is_identity(group: dict[str, Any] | None) -> bool:
 
 def validate_group(group: Any) -> list[str]:
     """The paths of every invalid value in one group's C07 values ([] when valid)."""
-    if not _exact(group, _GROUP_KEYS):
+    if not isinstance(group, Mapping):
+        return ["shape"]
+    keys = (*_GROUP_KEYS, "textOutlines") if "textOutlines" in group else _GROUP_KEYS
+    if not _exact(group, keys):
         return ["shape"]
     problems = [layer for layer in LAYERS if group[layer] is not None and not is_image_source(group[layer])]
+    if "textOutlines" in group and not _valid_text_outlines(group["textOutlines"]):
+        problems.append("textOutlines")
     if group["mode"] not in MODES:
         problems.append("mode")
     for mode in MODES:
         values = group[mode]
-        if not _has_mode_keys(values):
+        if not _has_mode_keys(values) or "textOutlines" in values:
             problems.append(mode)
             continue
         problems += [f"{mode}.{layer}" for layer in LAYERS if not is_layer_values(values[layer])]

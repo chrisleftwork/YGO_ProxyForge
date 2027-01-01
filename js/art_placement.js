@@ -53,7 +53,7 @@ const MODE_KEYS = ['foreground', 'background', 'frameOpacity'];
 export const LAYER_LINKS = Object.freeze(['zoom', 'position', 'opacity']);
 const OPTIONAL_MODE_KEYS = [
   'frameRegionOpacity', 'backgroundColor', 'backgroundFrame', 'backgroundFrameLinked',
-  'backgroundBorderLinked', 'layerLinks', 'extendedInitialized', 'effectTextOutline',
+  'backgroundBorderLinked', 'layerLinks', 'extendedInitialized', 'effectTextOutline', 'textOutlines',
 ];
 
 export const LEGACY_BACKGROUND_FRAME_IDS = Object.freeze([
@@ -72,6 +72,22 @@ const SOURCE_KEYS = ['origin', 'attachmentId'];
 const BASE_KEYS = ['artworkId', 'attachmentId'];
 const CONVERTED_BASE_KEYS = [...BASE_KEYS, 'provenance'];
 const ROW_KEYS = ['editGroupId', ...GROUP_KEYS];
+export const TEXT_OUTLINE_FIELDS = Object.freeze(['pendScale', 'edition', 'setCode', 'passcode', 'watermarkText']);
+
+const validTextOutlines = (value) => isRecord(value) && Object.keys(value).every(
+  (key) => TEXT_OUTLINE_FIELDS.includes(key) && typeof value[key] === 'boolean');
+const hasOptionalTextOutlines = (value, keys) =>
+  hasExactly(value, Object.hasOwn(value, 'textOutlines') ? [...keys, 'textOutlines'] : keys);
+export const sameTextOutlines = (a, b) =>
+  TEXT_OUTLINE_FIELDS.every((key) => a?.[key] === b?.[key]);
+
+// Outline choices are stored once per group and accompany its active mode when painting.
+export function activeModeValues(group) {
+  return {
+    ...group[group.mode],
+    ...(group.textOutlines === undefined ? {} : { textOutlines: Object.freeze({ ...group.textOutlines }) }),
+  };
+}
 
 // ---------------------------------------------------------------------------------------------
 // Values
@@ -168,7 +184,8 @@ export function isModeValues(value) {
     (!Object.hasOwn(value, 'backgroundBorderLinked') || typeof value.backgroundBorderLinked === 'boolean') &&
     (!Object.hasOwn(value, 'layerLinks') || isLayerLinks(value.layerLinks)) &&
     (!Object.hasOwn(value, 'extendedInitialized') || value.extendedInitialized === true) &&
-    (!Object.hasOwn(value, 'effectTextOutline') || typeof value.effectTextOutline === 'boolean');
+    (!Object.hasOwn(value, 'effectTextOutline') || typeof value.effectTextOutline === 'boolean') &&
+    (!Object.hasOwn(value, 'textOutlines') || validTextOutlines(value.textOutlines));
 }
 
 /** The least opaque visible frame region selects the protected composition sources. */
@@ -223,6 +240,7 @@ const copyMode = (mode) => ({
   ...(mode.layerLinks === undefined ? {} : { layerLinks: { ...mode.layerLinks } }),
   ...(mode.extendedInitialized === true ? { extendedInitialized: true } : {}),
   ...(Object.hasOwn(mode, 'effectTextOutline') ? { effectTextOutline: mode.effectTextOutline } : {}),
+  ...(Object.hasOwn(mode, 'textOutlines') ? { textOutlines: { ...mode.textOutlines } } : {}),
 });
 
 /** An independent copy of a group's values (a split copy, a draft, a frozen job) */
@@ -233,6 +251,7 @@ export function cloneGroupImages(group) {
     mode: group.mode,
     normal: copyMode(group.normal),
     overframe: copyMode(group.overframe),
+    ...(group.textOutlines === undefined ? {} : { textOutlines: { ...group.textOutlines } }),
   };
 }
 
@@ -250,7 +269,7 @@ export function sameGroupImages(a, b) {
   return (
     sameSource(a.foreground, b.foreground) &&
     sameSource(a.background, b.background) &&
-    a.mode === b.mode &&
+    a.mode === b.mode && sameTextOutlines(a.textOutlines, b.textOutlines) &&
     sameMode(a.normal, b.normal) &&
     sameMode(a.overframe, b.overframe)
   );
@@ -487,17 +506,20 @@ export function validateImagesRecord(data, { projectVersion, settingsRevision } 
   data.byEdit.forEach((row, i) => {
     const path = `data.byEdit[${i}]`;
     const editGroupId = isRecord(row) && typeof row.editGroupId === 'string' ? row.editGroupId : undefined;
-    if (!hasExactly(row, ROW_KEYS)) {
+    if (!isRecord(row) || !hasOptionalTextOutlines(row, ROW_KEYS)) {
       bad(path, editGroupId, 'shape');
       return;
     }
     for (const layer of LAYERS) {
       if (row[layer] !== null && !isImageSource(row[layer])) bad(`${path}.${layer}`, editGroupId);
     }
+    if (Object.hasOwn(row, 'textOutlines') && !validTextOutlines(row.textOutlines)) {
+      bad(`${path}.textOutlines`, editGroupId);
+    }
     if (!MODES.includes(row.mode)) bad(`${path}.mode`, editGroupId);
     for (const mode of MODES) {
       const values = row[mode];
-      if (!hasModeKeys(values)) {
+      if (!hasModeKeys(values) || Object.hasOwn(values, 'textOutlines')) {
         bad(`${path}.${mode}`, editGroupId, 'shape');
         continue;
       }
@@ -592,6 +614,7 @@ function frozenMode(values) {
   if (copy.frameRegionOpacity) Object.freeze(copy.frameRegionOpacity);
   if (copy.backgroundFrame) Object.freeze(copy.backgroundFrame);
   if (copy.layerLinks) Object.freeze(copy.layerLinks);
+  if (copy.textOutlines) Object.freeze(copy.textOutlines);
   return Object.freeze(copy);
 }
 
@@ -607,6 +630,7 @@ function frozenImagesRecord(data) {
       mode: row.mode,
       normal: frozenMode(row.normal),
       overframe: frozenMode(row.overframe),
+      ...(row.textOutlines === undefined ? {} : { textOutlines: Object.freeze({ ...row.textOutlines }) }),
     }))),
   });
 }
@@ -633,7 +657,7 @@ function artTilePlan(tile, row, groupImages) {
     background: frozenSource(groupImages.background),
     mode: groupImages.mode,
     identity: isIdentity(groupImages),
-    values: frozenMode(groupImages[groupImages.mode]),
+    values: frozenMode(activeModeValues(groupImages)),
   });
 }
 

@@ -43,6 +43,7 @@ import {
   pdfPictureOwners,
   isConvertedCatalogBase,
   isIdentity,
+  activeModeValues,
   isOpacity,
   liveArtPlan,
   panByCard,
@@ -1261,6 +1262,7 @@ const copyModeValues = (values) => ({
   background: { ...values.background },
   frameOpacity: values.frameOpacity,
   ...(values.effectTextOutline === undefined ? {} : { effectTextOutline: values.effectTextOutline }),
+  ...(values.textOutlines === undefined ? {} : { textOutlines: values.textOutlines }),
   ...(values.frameRegionOpacity ? { frameRegionOpacity: Object.freeze({ ...values.frameRegionOpacity }) } : {}),
   ...(values.backgroundColor === undefined ? {} : { backgroundColor: values.backgroundColor }),
   ...(values.backgroundFrame === undefined ? {} : { backgroundFrame: Object.freeze({ ...values.backgroundFrame }) }),
@@ -1271,7 +1273,7 @@ const copyModeValues = (values) => ({
  * { mode, identity, values, foreground, background }. foreground and background are
  * { url, w, h, attachmentId } or null; a null foreground means the tile's base is not captured,
  * so the model's own artwork address stays. values are the active mode's
- * { foreground, background, frameOpacity, frameRegionOpacity?, backgroundColor?, backgroundFrame?, effectTextOutline? };
+ * { foreground, background, frameOpacity, frameRegionOpacity?, backgroundColor?, backgroundFrame?, effectTextOutline?, textOutlines? };
  * identity says the legacy cover draw applies.
  */
 export function artForModel(docArt, tileId, editGroupId) {
@@ -1285,7 +1287,7 @@ export function artForModel(docArt, tileId, editGroupId) {
   return {
     mode: values.mode,
     identity: drawn.identity,
-    values: copyModeValues(values[values.mode]),
+    values: copyModeValues(activeModeValues(values)),
     foreground: view(drawn.foreground),
     background: view(drawn.background),
   };
@@ -1399,7 +1401,7 @@ let editorIds = 0;
 export function createArtEditor({ container, t, store, getDocument, onChange = () => {}, previewSurface = null,
   backgroundFrameLabel = (frame) => frame, onMainBorderChange = () => {}, linkOptions = {},
   canChangeMainFrame = () => false, onMainFrameChange = () => {},
-  previewControls = null, onBeforeChange = () => {} }) {
+  previewControls = null, onBeforeChange = () => {}, textOutlineControls = [] }) {
   const uid = `art-ed-${(editorIds += 1)}`;
   const dom = {};
   const images = new Map(); // url -> Promise<HTMLImageElement>
@@ -2523,6 +2525,13 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (document.activeElement !== number && !session.pendingNumbers.has(number)) number.value = fmt(pct);
   }
 
+  function syncTextOutlineControls() {
+    for (const input of textOutlineControls) {
+      input.checked = session?.group.textOutlines?.[input.dataset.textOutline] === true;
+      input.disabled = !canAdjustPlacement();
+    }
+  }
+
   function render() {
     if (!session || session.closing) return;
     translate();
@@ -2592,6 +2601,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const size = sizeOf(which);
     dom.effectTextOutlineLabel.hidden = mode() !== 'overframe';
     dom.effectTextOutline.checked = modeValues().effectTextOutline === true;
+    syncTextOutlineControls();
     const partsSelected = usesFrameParts();
     for (const input of dom.frameScope.querySelectorAll('input')) {
       input.checked = input.value === (partsSelected ? 'parts' : 'whole');
@@ -2670,9 +2680,24 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (!keepLayout) dom.previewControls.hidden = true;
     images.clear();
     dom.limit.textContent = '';
+    syncTextOutlineControls();
   }
 
   build();
+  for (const input of textOutlineControls) {
+    input.addEventListener('change', () => {
+      if (!canAdjustPlacement()) return;
+      const key = input.dataset.textOutline;
+      if (input.checked === (session.group.textOutlines?.[key] === true)) return;
+      onBeforeChange();
+      const choices = { ...session.group.textOutlines };
+      if (input.checked) choices[key] = true;
+      else delete choices[key];
+      if (Object.keys(choices).length) session.group.textOutlines = choices;
+      else delete session.group.textOutlines;
+      changed();
+    });
+  }
 
   return {
     get open() {
@@ -2837,6 +2862,16 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       session.revision++;
       renderBackgroundFrame();
     },
+    /** The Details reset already captured Undo and will refresh the preview. */
+    resetTextOutlines(field) {
+      if (!canAdjustPlacement() || !session.group.textOutlines) return;
+      const choices = session.group.textOutlines;
+      if (field !== undefined && !Object.hasOwn(choices, field)) return;
+      if (field !== undefined) delete choices[field];
+      if (field === undefined || !Object.keys(choices).length) delete session.group.textOutlines;
+      session.revision++;
+      syncTextOutlineControls();
+    },
     /** Puts the draft's images and values on a preview model (see artForModel) */
     decorate(model) {
       if (!session) return model;
@@ -2852,7 +2887,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       model.art = {
         mode: session.group.mode,
         identity: isIdentity(session.group),
-        values: copyModeValues(session.group[session.group.mode]),
+        values: copyModeValues(activeModeValues(session.group)),
         foreground: usable(fg),
         background: usable(bg),
       };

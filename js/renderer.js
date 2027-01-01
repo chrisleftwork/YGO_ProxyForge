@@ -22,7 +22,7 @@ import * as assetSources from './assets.js';
 import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError, FRAME_STYLE_KEYS, PENDULUM_SCALE_FONT_SIZE, PENDULUM_SCALE_INK_DESCENT } from './model.js';
 import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isModeValues,
   checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError, frameIsOpaque,
-  BACKGROUND_NAME_STRIP_TOP, BACKGROUND_NAME_STRIP_HEIGHT, framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity } from './art_placement.js';
+  BACKGROUND_NAME_STRIP_TOP, BACKGROUND_NAME_STRIP_HEIGHT, framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity, sameTextOutlines, activeModeValues } from './art_placement.js';
 import {
   defaultTypography, layoutPlannedEffectBox, OrdinaryTextUnavailable, ordinaryFacePolicy,
   smallCapsAccentCapital, SMALL_CAPS_ACCENT_STYLE, NAME_STYLE_FIELDS,
@@ -937,20 +937,63 @@ function protectInk(ctx, rect = [0, 0, ctx.canvas.width, ctx.canvas.height]) {
   if (rect[2] > 0 && rect[3] > 0) ctx.putImageData(inkContrastPixels(ctx, rect), rect[0], rect[1]);
 }
 
-function protectOrdinaryInk(ctx, boxes, protectedInk, effectOutline) {
+function protectOrdinaryInk(ctx, boxes) {
   // The effect rectangles own only their own ink. Protect the rest of the
   // layer independently, including Pendulum scales and the card's stats.
   let top = 0;
   for (const { x, y, width, maxHeight } of boxes) {
-    if (protectedInk) {
-      protectInk(ctx, [0, top, CARD_WIDTH, y - top]);
-      protectInk(ctx, [0, y, x, maxHeight]);
-      protectInk(ctx, [x + width, y, CARD_WIDTH - x - width, maxHeight]);
-    }
-    if (effectOutline) protectInk(ctx, [x, y, width, maxHeight]);
+    protectInk(ctx, [0, top, CARD_WIDTH, y - top]);
+    protectInk(ctx, [0, y, x, maxHeight]);
+    protectInk(ctx, [x + width, y, CARD_WIDTH - x - width, maxHeight]);
     top = y + maxHeight;
   }
-  if (protectedInk) protectInk(ctx, [0, top, CARD_WIDTH, CARD_HEIGHT - top]);
+  protectInk(ctx, [0, top, CARD_WIDTH, CARD_HEIGHT - top]);
+}
+
+// Each optional edge comes from only the glyphs in that field. A neighbor
+// within the same effect box or footer cannot acquire the field's outline.
+const TEXT_OUTLINE_ROLE_FIELDS = {
+  pendScaleLeft: 'pendScale', pendScaleRight: 'pendScale',
+  edition: 'edition', editionWide: 'edition', setCode: 'setCode', passcode: 'passcode',
+  bottomWatermark: 'watermarkText', diagonalWatermark: 'watermarkText',
+};
+
+function paintTextOutline(ctx, enabled, rect, paint) {
+  if (!enabled) return paint(ctx);
+  const radius = INK_CONTRAST_RADIUS;
+  const x = Math.max(0, Math.floor(rect[0] - radius));
+  const y = Math.max(0, Math.floor(rect[1] - radius));
+  const width = Math.min(CARD_WIDTH, Math.ceil(rect[2] + radius)) - x;
+  const height = Math.min(CARD_HEIGHT, Math.ceil(rect[3] + radius)) - y;
+  if (width <= 0 || height <= 0) return paint(ctx);
+  const ink = inkCanvas(width, height).getContext('2d');
+  if (!ink) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
+  try {
+    ink.font = ctx.font;
+    ink.fillStyle = ctx.fillStyle;
+    ink.textAlign = ctx.textAlign;
+    ink.textBaseline = ctx.textBaseline;
+    ink.direction = ctx.direction;
+    ink.translate(-x, -y);
+    const result = paint(ink);
+    protectInk(ink);
+    if (ink.isContextLost?.()) throw new OrdinaryTextUnavailable('ordinary', 'context-lost');
+    ctx.drawImage(ink.canvas, x, y);
+    return result;
+  } finally {
+    ink.canvas.width = 0;
+  }
+}
+
+function rotatedInkBounds([left, top, right, bottom], x, y, angle) {
+  const radians = angle * Math.PI / 180;
+  const cos = Math.cos(radians), sin = Math.sin(radians);
+  const corners = [[left, top], [left, bottom], [right, top], [right, bottom]].map(([px, py]) => [
+    x + (px - x) * cos - (py - y) * sin,
+    y + (px - x) * sin + (py - y) * cos,
+  ]);
+  return [Math.min(...corners.map(([px]) => px)), Math.min(...corners.map(([, py]) => py)),
+    Math.max(...corners.map(([px]) => px)), Math.max(...corners.map(([, py]) => py))];
 }
 
 function effectTextOutlineFor(art, protectedInk) {
@@ -1815,7 +1858,7 @@ function drawFittedText(ctx, box) {
 /**
  * Pendulum box: Pendulum Scales in the side columns and the Pendulum Effect in the middle.
  */
-function renderPendulumLayer(ctx, model) {
+function renderPendulumLayer(ctx, model, scaleOutline, effectOutline) {
   if (!model.isPendulum) return;
   const cfg = LAYOUT_CONFIG.pendulum;
   const { scaleBaselineY, scaleCenters } = pendulumGeometry(model.pendulumSize, model.frameStyle);
@@ -1835,7 +1878,10 @@ function renderPendulumLayer(ctx, model) {
       const bounds = ctx.measureText(text);
       const x = scaleCenters[index] + (bounds.actualBoundingBoxLeft - bounds.actualBoundingBoxRight) / 2;
       const y = scaleBaselineY + PENDULUM_SCALE_INK_DESCENT - bounds.actualBoundingBoxDescent;
-      ctx.fillText(text, x, y);
+      paintTextOutline(ctx, scaleOutline,
+        [x - bounds.actualBoundingBoxLeft, y - bounds.actualBoundingBoxAscent,
+          x + bounds.actualBoundingBoxRight, y + bounds.actualBoundingBoxDescent],
+        (ink) => ink.fillText(text, x, y));
     }
   } finally {
     ctx.restore();
@@ -1844,7 +1890,9 @@ function renderPendulumLayer(ctx, model) {
   if (model.pendDesc) {
     ctx.save();
     ctx.fillStyle = '#111111';
-    drawFittedText(ctx, fittedTextBoxes(model).find((b) => b.key === 'pendDesc'));
+    const box = fittedTextBoxes(model).find((b) => b.key === 'pendDesc');
+    paintTextOutline(ctx, effectOutline, [box.x - 3, box.y - 3, box.x + box.width + 3, box.y + box.maxHeight + 6],
+      (ink) => drawFittedText(ink, box));
     ctx.restore();
   }
 }
@@ -2324,7 +2372,7 @@ function paintSelectedTitle(ctx, title, patternImage, autoColor, makeLayer = tit
   }
 }
 
-function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, frameOpacity, protectedInk, effectOutline) {
+function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, frameOpacity, protectedInk, effectOutline, outlines) {
   const style = getModelFrameStyle(model);
   const compositionTitle = model.cardCategory === 'monster'
     ? COMPOSITION_TITLE_COLORS[model.frameStyle] : undefined;
@@ -2349,12 +2397,7 @@ function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, fram
     if (model.nameOutline === true) paintOutlinedOrdinaryName(ctx, paintName);
     else paintName(ctx);
   }
-  const target = ctx;
-  if (protectedInk || effectOutline) {
-    ctx = inkCanvas(CARD_WIDTH, CARD_HEIGHT).getContext('2d');
-    if (!ctx) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
-    renderPendulumLayer(ctx, model);
-  }
+  renderPendulumLayer(ctx, model, outlines.pendScale, effectOutline);
 
   // 2. Monster Type Line (native Small Caps Bold) + Effect/Lore Box (Justified + Auto-Scaling).
   // An empty type line leaves its row to the text box.
@@ -2362,70 +2405,74 @@ function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, fram
     const cfg = LAYOUT_CONFIG.effectBox;
     const box = fittedTextBoxes(model).find((b) => b.key === 'desc');
 
-    ctx.save();
-    ctx.fillStyle = '#111111';
+    const boxTop = model.isPendulum ? LAYOUT_CONFIG.pendulum.effectBoxY : cfg.y;
+    paintTextOutline(ctx, effectOutline, [cfg.x - 3, boxTop - 12, cfg.x + cfg.width + 3, box.y + box.maxHeight + 6], (ctx) => {
+      ctx.save();
+      ctx.fillStyle = '#111111';
 
-    if (printsTypeLine(model)) {
-      const boxTop = model.isPendulum ? LAYOUT_CONFIG.pendulum.effectBoxY : cfg.y;
-      const baselineY = boxTop + Math.round(cfg.typeLineFontSize * 0.78);
-      fillSmallCaps(
-        ctx,
-        model.typeLine,
-        cfg.x,
-        baselineY,
-        cfg.width,
-        cfg.typeLineFontSize,
-        cfg.typeLineSmallCapsRatio,
-        cfg.typeLineFontFamily,
-        cfg.typeLineStretchX,
-        'left',
-        cfg.typeLineFontWeight,
-        cfg.typeLineNativeSmallCaps && isFontLoaded('YGOSmallCapsBold')
-      );
-    }
+      if (printsTypeLine(model)) {
+        const baselineY = boxTop + Math.round(cfg.typeLineFontSize * 0.78);
+        fillSmallCaps(
+          ctx,
+          model.typeLine,
+          cfg.x,
+          baselineY,
+          cfg.width,
+          cfg.typeLineFontSize,
+          cfg.typeLineSmallCapsRatio,
+          cfg.typeLineFontFamily,
+          cfg.typeLineStretchX,
+          'left',
+          cfg.typeLineFontWeight,
+          cfg.typeLineNativeSmallCaps && isFontLoaded('YGOSmallCapsBold')
+        );
+      }
 
-    drawFittedText(ctx, box);
-    ctx.restore();
+      drawFittedText(ctx, box);
+      ctx.restore();
+    });
   }
 
   // 3. ATK / DEF (Monsters only)
   if (model.cardCategory === 'monster') {
     const cfg = LAYOUT_CONFIG.stats;
-    ctx.save();
-    const weightPrefix = cfg.fontWeight ? `${cfg.fontWeight} ` : '';
-    ctx.font = `${weightPrefix}${cfg.fontSize}px ${cfg.fontFamily}`;
-    ctx.fillStyle = '#111111';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-
-    // The styled monster/Pendulum panel is shared by the semantic types, including statless
-    // Legendary. Its stat ink is a separate pass so the disabled stats leave a clean panel.
-    // The styled Link surface already carries its own ATK and LINK- labels and separator.
-    if (compositionTitle && model.frameType !== 'link' && model.frameType !== 'legendary') {
-      ctx.fillRect(65, 1075, 684, 2);
-      ctx.textAlign = 'right';
-      ctx.fillText('ATK/', cfg.atkValueX - 4, cfg.y);
-      ctx.fillText('DEF/', cfg.defValueX - 4, cfg.y);
+    paintTextOutline(ctx, protectedInk, [61, 1073, 755, 1118], (ctx) => {
+      ctx.save();
+      const weightPrefix = cfg.fontWeight ? `${cfg.fontWeight} ` : '';
+      ctx.font = `${weightPrefix}${cfg.fontSize}px ${cfg.fontFamily}`;
+      ctx.fillStyle = '#111111';
       ctx.textAlign = 'left';
-    }
+      ctx.textBaseline = 'alphabetic';
 
-    if (model.atk !== null) {
-      if (compositionTitle) {
-        // Leave the adjacent DEF/ or LINK- label its own ink space on the styled panel.
-        const width = model.frameType === 'link' ? 84 : 75;
-        ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y, width);
-      } else {
-        ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y);
+      // The styled monster/Pendulum panel is shared by the semantic types, including statless
+      // Legendary. Its stat ink is a separate pass so the disabled stats leave a clean panel.
+      // The styled Link surface already carries its own ATK and LINK- labels and separator.
+      if (compositionTitle && model.frameType !== 'link' && model.frameType !== 'legendary') {
+        ctx.fillRect(65, 1075, 684, 2);
+        ctx.textAlign = 'right';
+        ctx.fillText('ATK/', cfg.atkValueX - 4, cfg.y);
+        ctx.fillText('DEF/', cfg.defValueX - 4, cfg.y);
+        ctx.textAlign = 'left';
       }
-    }
-    if (model.def !== null) {
-      if (compositionTitle) {
-        ctx.fillText(String(model.def), cfg.defValueX, cfg.y, 68);
-      } else {
-        ctx.fillText(String(model.def), cfg.defValueX, cfg.y);
+
+      if (model.atk !== null) {
+        if (compositionTitle) {
+          // Leave the adjacent DEF/ or LINK- label its own ink space on the styled panel.
+          const width = model.frameType === 'link' ? 84 : 75;
+          ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y, width);
+        } else {
+          ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y);
+        }
       }
-    }
-    ctx.restore();
+      if (model.def !== null) {
+        if (compositionTitle) {
+          ctx.fillText(String(model.def), cfg.defValueX, cfg.y, 68);
+        } else {
+          ctx.fillText(String(model.def), cfg.defValueX, cfg.y);
+        }
+      }
+      ctx.restore();
+    });
   }
 
   // 4. Bottom row from the left: the passcode (Skill cards have none), then on Pendulum frames the
@@ -2442,12 +2489,16 @@ function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, fram
     ctx.font = `${passcode.fontSize}px ${passcode.fontFamily}`;
     ctx.fillStyle = style.passcode;
     const maxWidth = model.isPendulum ? passcode.pendulumMaxWidth : passcode.maxWidth;
-    rowX += fillTextWithAccents(ctx, model.passcode, rowX, passcode.y, maxWidth) + passcode.gap;
+    rowX += paintTextOutline(ctx, outlines.passcode,
+      [rowX, passcode.y - 30, rowX + maxWidth, passcode.y + 8],
+      (ink) => fillTextWithAccents(ink, model.passcode, rowX, passcode.y, maxWidth)) + passcode.gap;
   }
   if (model.isPendulum && model.edition) {
     ctx.fillStyle = style.passcode;
-    rowX +=
-      drawEdition(ctx, model.edition, rowX, passcode.y, edition.pendulumMaxWidth, model.editionIsCustom) + passcode.gap;
+    rowX += paintTextOutline(ctx, outlines.edition,
+      [rowX, passcode.y - 35, rowX + edition.pendulumMaxWidth, passcode.y + 8],
+      (ink) => drawEdition(ink, model.edition, rowX, passcode.y, edition.pendulumMaxWidth, model.editionIsCustom)) +
+      passcode.gap;
   }
 
   // 5. Set code, right-aligned between the artwork and the text box (Pendulum frames: in the text
@@ -2456,34 +2507,25 @@ function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, fram
     ctx.font = `${setCode.fontSize}px ${setCode.fontFamily}`;
     ctx.fillStyle = style.setCode;
     if (model.isPendulum) {
-      fillTextWithAccents(ctx, model.setCode, setCode.pendulumX, setCode.pendulumY, setCode.maxWidth);
+      const { pendulumX: x, pendulumY: y, maxWidth } = setCode;
+      paintTextOutline(ctx, outlines.setCode, [x, y - 30, x + maxWidth, y + 8],
+        (ink) => fillTextWithAccents(ink, model.setCode, x, y, maxWidth));
     } else {
       ctx.textAlign = 'right';
-      fillTextWithAccents(
-        ctx,
-        model.setCode,
-        isLink ? setCode.linkRightX : setCode.rightX,
-        setCode.y,
-        isLink ? setCode.linkMaxWidth : setCode.maxWidth
-      );
+      const x = isLink ? setCode.linkRightX : setCode.rightX;
+      const width = isLink ? setCode.linkMaxWidth : setCode.maxWidth;
+      paintTextOutline(ctx, outlines.setCode, [x - width, setCode.y - 30, x, setCode.y + 8],
+        (ink) => fillTextWithAccents(ink, model.setCode, x, setCode.y, width));
     }
   }
   if (!model.isPendulum && model.edition) {
     ctx.fillStyle = style.setCode;
-    drawEdition(
-      ctx,
-      model.edition,
-      isLink ? edition.linkX : edition.x,
-      setCode.y,
-      isLink ? edition.linkMaxWidth : edition.maxWidth,
-      model.editionIsCustom
-    );
+    const x = isLink ? edition.linkX : edition.x;
+    const width = isLink ? edition.linkMaxWidth : edition.maxWidth;
+    paintTextOutline(ctx, outlines.edition, [x, setCode.y - 35, x + width, setCode.y + 8],
+      (ink) => drawEdition(ink, model.edition, x, setCode.y, width, model.editionIsCustom));
   }
   ctx.restore();
-  if (protectedInk || effectOutline) {
-    protectOrdinaryInk(ctx, fittedTextBoxes(model), protectedInk, effectOutline);
-    target.drawImage(ctx.canvas, 0, 0);
-  }
   return rowX;
 }
 
@@ -2491,42 +2533,38 @@ function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, fram
  * Layer 5: Customizable Proxy Watermark. The bottom one is narrowed to start no further left than
  * minX. A card's own watermark text replaces the global one, and an empty one hides it.
  */
-function renderWatermarkLayer(ctx, model, watermark, minX, protectedInk = false) {
+function renderWatermarkLayer(ctx, model, watermark, minX, outline) {
   const text = model.watermarkText ?? watermark?.text;
   if (!watermark || watermark.mode === 'none' || !text) return;
   const cfg = LAYOUT_CONFIG.watermark;
   const isDarkFrame = getModelFrameStyle(model).passcode !== '#111111';
 
   if (watermark.mode === 'bottom') {
-    const target = ctx;
-    if (protectedInk) {
-      ctx = inkCanvas(CARD_WIDTH, CARD_HEIGHT).getContext('2d');
-      if (!ctx) throw new OrdinaryTextUnavailable('bottomWatermark', 'unmeasurable');
-    }
-    ctx.save();
-    ctx.font = `${cfg.bottomFontSize}px ${cfg.bottomFontFamily}`;
-    ctx.fillStyle = isDarkFrame ? 'rgba(255,255,255,0.88)' : 'rgba(20,20,20,0.88)';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'alphabetic';
     const maxWidth = Math.min(cfg.bottomMaxWidth, cfg.bottomRightX - minX);
-    fillTextWithAccents(ctx, text, cfg.bottomRightX, cfg.bottomY, maxWidth);
-    ctx.restore();
-    if (protectedInk) {
-      protectInk(ctx);
-      target.drawImage(ctx.canvas, 0, 0);
-    }
+    const x = cfg.bottomRightX, y = cfg.bottomY;
+    paintTextOutline(ctx, outline, [x - maxWidth, y - 27, x, y + 8], (ink) => {
+      ink.save();
+      ink.font = `${cfg.bottomFontSize}px ${cfg.bottomFontFamily}`;
+      ink.fillStyle = isDarkFrame ? 'rgba(255,255,255,0.88)' : 'rgba(20,20,20,0.88)';
+      ink.textAlign = 'right';
+      ink.textBaseline = 'alphabetic';
+      fillTextWithAccents(ink, text, x, y, maxWidth);
+      ink.restore();
+    });
   } else if (watermark.mode === 'diagonal') {
-    ctx.save();
-    ctx.translate(cfg.diagonalCenterX, cfg.diagonalCenterY);
-    ctx.rotate((cfg.diagonalAngleDeg * Math.PI) / 180);
-    ctx.font = `${cfg.diagonalFontSize}px ${cfg.diagonalFontFamily}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = 4;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
-    fillTextWithAccents(ctx, text, 0, 0, 680);
-    ctx.restore();
+    const { diagonalCenterX: x, diagonalCenterY: y, diagonalAngleDeg: angle } = cfg;
+    const rect = outline ? rotatedInkBounds([x - 344, y - 30, x + 344, y + 30], x, y, angle) : null;
+    paintTextOutline(ctx, outline, rect, (ink) => {
+      ink.save();
+      ink.translate(x, y);
+      ink.rotate((cfg.diagonalAngleDeg * Math.PI) / 180);
+      ink.font = `${cfg.diagonalFontSize}px ${cfg.diagonalFontFamily}`;
+      ink.textAlign = 'center';
+      ink.textBaseline = 'middle';
+      ink.fillStyle = 'rgba(255, 255, 255, 0.48)';
+      fillTextWithAccents(ink, text, 0, 0, 680);
+      ink.restore();
+    });
   }
 }
 
@@ -2855,10 +2893,10 @@ async function prepareCardPaint(
     } else {
       const protectedInk = needsProtectedInk(plan);
       const effectOutline = effectTextOutlineFor(art, protectedInk);
-      if (!protectedInk && !effectOutline) renderPendulumLayer(ctx, model);
+      const outlines = art?.values.textOutlines ?? {};
       const bottomRowFreeX = renderTextLayer(ctx, model, selectedTitle,
-        selectedTitle ? images.get(selectedTitle.plan.patternId) : null, plan, frameOpacity, protectedInk, effectOutline);
-      renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX, protectedInk);
+        selectedTitle ? images.get(selectedTitle.plan.patternId) : null, plan, frameOpacity, protectedInk, effectOutline, outlines);
+      renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX, outlines.watermarkText);
     }
     if (!isCurrent()) throw new Error('Artwork source changed during paint');
     // Only the retained owner can copy its scratch paint onto the visible target.
@@ -3388,7 +3426,8 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
     const protectedInk = needsProtectedInk(planned.front.drawPlan);
     const { fits, headerIcon } = renderOrdinaryProjection(ctx, effective, projection,
       protectedInk, ready.faceFor, assertLayerCurrent, faceError,
-      { allowPreviewOverflow: true, measureOnly, effectOutline: effectTextOutlineFor(effective.art, protectedInk) });
+      { allowPreviewOverflow: true, measureOnly, effectOutline: effectTextOutlineFor(effective.art, protectedInk),
+        textOutlines: effective.art?.values.textOutlines });
     const layouts = textFitLayouts(effective);
     const fit = fits.map(({ fit }) => {
       const { signature } = layouts.find(({ key }) => key === fit.key);
@@ -4096,7 +4135,7 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, fr
  * lease or the current shared draft-view registrations.
  */
 function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor, assertCurrent, faceError,
-    { allowPreviewOverflow = false, measureOnly = false, effectOutline = protectedInk } = {}) {
+    { allowPreviewOverflow = false, measureOnly = false, effectOutline = protectedInk, textOutlines = {} } = {}) {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.direction = 'ltr';
@@ -4218,8 +4257,6 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
         ctx.translate(g.x, g.y);
         ctx.rotate(g.angle * Math.PI / 180);
         ctx.translate(-g.x, -g.y);
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-        ctx.shadowBlur = 4;
         ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
       }
       ctx.translate(x, baselineY);
@@ -4257,29 +4294,45 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
     ctx.fillStyle = '#111111';
     ctx.fillRect(65, 1075, 684, 2);
   }
-  const outlineInk = protectedInk || effectOutline;
-  let inkProtected = false;
-  const protectText = () => {
-    assertCurrent();
-    if (!measureOnly) {
-      const boxes = projection.roles.filter(row => row.geometry.kind === 'effect').map(row => row.geometry);
-      protectOrdinaryInk(ctx, boxes, protectedInk, effectOutline);
-    }
-    assertCurrent();
-    inkProtected = true;
+  const paintsAfterProtection = ({ result }) => {
+    const { role } = result.row.input;
+    return result.row.geometry.kind === 'effect' || role === 'typeLine' ||
+      role === 'legacyTitle' || role === 'attributeLabel' || Object.hasOwn(TEXT_OUTLINE_ROLE_FIELDS, role);
   };
-  // The title has its own outline setting, and the orb supplies its label
-  // background. Paint both after the contrast pass, before the watermark.
-  const paintsAfterProtection = ({ result }) =>
-    ['legacyTitle', 'attributeLabel', 'diagonalWatermark'].includes(result.row.input.role);
-  const paintOrder = outlineInk
-    ? [...placements.filter(placement => !paintsAfterProtection(placement)), ...placements.filter(paintsAfterProtection)]
+  const paintOrder = protectedInk
+    ? [...placements.filter((item) => !paintsAfterProtection(item)), ...placements.filter(paintsAfterProtection)]
     : placements;
+  let inkProtected = !protectedInk || measureOnly;
   for (const placement of paintOrder) {
     const { result } = placement;
-    if (outlineInk && !inkProtected && paintsAfterProtection(placement)) {
-      protectText();
+    const { role } = result.row.input;
+    const g = result.row.geometry;
+    if (!inkProtected && paintsAfterProtection(placement)) {
+      assertCurrent();
+      const boxes = projection.roles.filter((row) => row.geometry.kind === 'effect').map((row) => row.geometry);
+      protectOrdinaryInk(ctx, boxes);
+      assertCurrent();
+      inkProtected = true;
     }
+    const outlined = !measureOnly && (g.kind === 'effect' || role === 'typeLine'
+      ? effectOutline : textOutlines[TEXT_OUTLINE_ROLE_FIELDS[role]] === true);
+    const paintRun = (x, baseline, scale, gaps, runs) => {
+      const draw = (ink) => paint(result, x, baseline, scale, gaps, runs, ink);
+      if (!outlined) return draw(ctx);
+      const ink = runs.map((run) => {
+        const advance = run.offsetX + gaps.reduce((sum, gap) => gap.cut <= run.start ? sum + gap.extra : sum, 0);
+        return {
+          left: x + (advance + run.left) * scale,
+          right: x + (advance + run.right) * scale,
+          top: baseline - run.drawToken.ascent,
+          bottom: baseline + run.drawToken.descent,
+        };
+      });
+      const rect = [Math.min(...ink.map((run) => run.left)), Math.min(...ink.map((run) => run.top)),
+        Math.max(...ink.map((run) => run.right)), Math.max(...ink.map((run) => run.bottom))];
+      return paintTextOutline(ctx, true,
+        role === 'diagonalWatermark' ? rotatedInkBounds(rect, g.x, g.y, g.angle) : rect, draw);
+    };
     if (result.layout) {
       const { layout } = result;
       if (layout.fit.lost && !allowPreviewOverflow) {
@@ -4303,7 +4356,7 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
       const maxShift = y + maxHeight - bottom;
       const shift = minShift <= maxShift ? Math.min(maxShift, Math.max(minShift, 0)) : 0;
       for (const row of placement.paintRows) {
-        paint(result, row.x, row.baselineY + shift, row.scaleX, row.gapShifts, row.row.measure.paintRuns);
+        paintRun(row.x, row.baselineY + shift, row.scaleX, row.gapShifts, row.row.measure.paintRuns);
       }
     } else if (!measureOnly && result.row.input.role === 'legacyTitle' && model.nameOutline === true) {
       paintOutlinedOrdinaryName(ctx, (target) => {
@@ -4315,12 +4368,15 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
       const right = Math.max(...runs.map((run) => run.offsetX + run.right));
       const bottom = Math.max(...runs.map(({ drawToken }) => drawToken.descent));
       const { x, y } = result.row.geometry;
-      paint(result, x - (left + right) / 2, y + PENDULUM_SCALE_INK_DESCENT - bottom, 1, [], runs);
+      paintRun(x - (left + right) / 2, y + PENDULUM_SCALE_INK_DESCENT - bottom, 1, [], runs);
     } else {
-      paint(result, placement.x, placement.baselineY, placement.scaleX, placement.gapShifts, result.measure.paintRuns);
+      paintRun(placement.x, placement.baselineY, placement.scaleX, placement.gapShifts, result.measure.paintRuns);
     }
   }
-  if (outlineInk && !inkProtected) protectText();
+  if (!inkProtected) {
+    assertCurrent();
+    protectInk(ctx);
+  }
   assertCurrent();
   return { fits: Object.freeze(fits), headerIcon: headerIcon && Object.freeze(headerIcon), bottomRowX };
 }
@@ -4435,7 +4491,7 @@ export async function prepareCheckedOrdinaryText(front, material, art = null) {
     assertCurrent();
     const { fits, headerIcon, bottomRowX } = checkedRaster(material, () =>
       renderOrdinaryProjection(ctx, front.model, projection, protectedInk, (id) => faces.get(id), assertCurrent, faceError,
-        { effectOutline: effectTextOutlineFor(art, protectedInk) }));
+        { effectOutline: effectTextOutlineFor(art, protectedInk), textOutlines: art?.values.textOutlines }));
     return Object.freeze({
       front, material, fits, headerIcon, bottomRowX,
       assertCurrent, release,
@@ -4513,13 +4569,14 @@ function assertOrdinaryCheckedArtRecord(record, artPlan, art, rows, pdfPicturesO
   const group = record.byEdit.find(({ editGroupId }) => editGroupId === art.editGroupId);
   const sameFields = (projected, typed) => typed === null ? projected === null :
     ordinaryExact(projected, Object.keys(typed)) && Object.keys(typed).every((key) => projected[key] === typed[key]);
-  const values = group?.[art.mode];
   if (!tile || !group || !Object.isFrozen(tile) || !Object.isFrozen(group)) throw invalid();
+  const values = activeModeValues(group);
   const base = drawingImageBase(tile.base);
   if (art.mode !== group.mode || !sameFields(art.base, base) ||
       !sameFields(art.foreground, group.foreground ?? base) || !sameFields(art.background, group.background) ||
       !sameFrameOpacity(art.values, values) || art.values.backgroundColor !== values.backgroundColor ||
       art.values.effectTextOutline !== values.effectTextOutline ||
+      !sameTextOutlines(art.values.textOutlines, values.textOutlines) ||
       !sameBackgroundFrame(art.values.backgroundFrame, values.backgroundFrame) ||
       !sameFields(art.values.foreground, values.foreground) || !sameFields(art.values.background, values.background)) {
     throw invalid();
@@ -4642,6 +4699,7 @@ async function composeOwnedCheckedFront(front, material, {
       !isModeValues(art.values) ||
       (art.values.frameRegionOpacity !== undefined && !Object.isFrozen(art.values.frameRegionOpacity)) ||
       (art.values.backgroundFrame !== undefined && !Object.isFrozen(art.values.backgroundFrame)) ||
+      (art.values.textOutlines !== undefined && !Object.isFrozen(art.values.textOutlines)) ||
       [art.base, art.foreground, art.background].some((ref) => ref !== null &&
         (!ordinaryRecord(ref) || !Object.isFrozen(ref) || typeof ref.attachmentId !== 'string' ||
           !/^sha256:[0-9a-f]{64}$/.test(ref.attachmentId))) ||

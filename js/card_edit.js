@@ -645,7 +645,7 @@ function wireWorkspace() {
   }, true);
   dom.details.addEventListener('input', ({ target }) => {
     if (dom.nameStyle.contains(target) || dom.pendulumSize.contains(target) ||
-        target.closest('[data-effect-syntax]')) return;
+        target.closest('[data-effect-syntax], [data-text-outline]')) return;
     rememberChange(target.matches('textarea, input[type="text"], input[type="number"]') ? target : null);
   }, true);
   dom.details.addEventListener('click', ({ target }) => {
@@ -1529,9 +1529,10 @@ function refreshEditState() {
   for (const field of FIELDS) {
     const el = fieldEl(field.id);
     if (!el) continue;
-    const edited = field.applies(base) && (CHECKED_MANUAL_KEYS.includes(field.id)
+    const edited = field.applies(base) && (Boolean(el.querySelector('[data-text-outline]:checked')) ||
+      (CHECKED_MANUAL_KEYS.includes(field.id)
       ? Object.hasOwn(manualDraft, field.id)
-      : field.keys.some((k) => !sameValue(values[k], modelValue(untouched, k))));
+      : field.keys.some((k) => !sameValue(values[k], modelValue(untouched, k)))));
     el.classList.toggle('is-edited', edited);
     anyEdited ||= edited;
   }
@@ -1882,6 +1883,7 @@ function resetField(id) {
   if (!editingItem || !composition) return;
   rebaseForm();
   rememberChange();
+  artEditor?.resetTextOutlines(id);
   if (COMPOSITION_FIELD_IDS.includes(id)) {
     composition.ui.resetField(id);
   } else {
@@ -2453,6 +2455,7 @@ function mountArtEditor() {
     previewRail: dom.previewRail,
     previewControls: dom.previewControls,
     onBeforeChange: rememberChange,
+    textOutlineControls: dom.form.querySelectorAll('[data-text-outline]'),
     canChangeMainFrame: (frame) => Boolean(editingItem && composition && linkedMainFrameChoice(frame)),
     onMainFrameChange(frame) {
       if (saving || !artOpening?.ready || !artOpening.current() || artOpening.waiting ||
@@ -3268,6 +3271,7 @@ async function resetAllEdits() {
     return;
   }
   rememberChange();
+  artEditor?.resetTextOutlines();
   const base = dialogBase();
   manualDraft = {};
   for (const key of Object.keys(typographyDraft)) delete typographyDraft[key];
@@ -3465,7 +3469,8 @@ export function initCardEditDialog(options) {
     if (event.type === 'change' && event.target === dom.name && manualDraft?.name === dom.name.value &&
         checkedPreview?.current() && checkedPreviewReady(dialogBase())) return;
     const path = event.composedPath();
-    if (!isCompositionControl(event.target) && !path.includes(dom.nameStyle) &&
+    if (!event.target.hasAttribute('data-text-outline') && !isCompositionControl(event.target) &&
+        !path.includes(dom.nameStyle) &&
         !path.includes(dom.pendulumSize) && !dom.artEditorContainer?.contains(event.target)) refreshEditState();
   };
   dom.form.addEventListener('input', refreshFormEdit);

@@ -122,7 +122,7 @@ import {
 } from './art_sources.js';
 import { cloneGroupImages, defaultGroupImages, sameGroupImages, validateImagesRecord, checkedArtPlan, drawingImageBase,
   checkedUploadWithoutBase, hasUploadedForeground, pdfFrontArtLayers, pdfPictureOwners,
-  CONVERTED_CATALOG_PROVENANCE, ArtStateError, sameFrameOpacity } from './art_placement.js';
+  CONVERTED_CATALOG_PROVENANCE, ArtStateError, sameFrameOpacity, activeModeValues } from './art_placement.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, createBrowserPdfAdapter, checkedJobRequirements,
   prepareCheckedRestoreRecovery } from './pdf.js';
@@ -10062,13 +10062,14 @@ function prepareCheckedProjectTiles(frame, material, shell, oldRoot, history, co
         throw new ProjectError('binding-unavailable', { ...where, reason: 'restore-editor-choices' });
       }
       const artTile = material.art.plan.tiles[i];
+      const recordedValues = activeModeValues(row.group.imageRow);
       if (artTile?.tileId !== tile.tileId || artTile.editGroupId !== tile.editGroupId ||
           (uploadOnly ? artTile.base !== null :
             !artTile.base || artTile.base.artworkId !== tile.artworkId ||
               !sameSourceValue(artTile.base, drawingImageBase(row.imageRow.base))) ||
           artTile.mode !== row.group.imageRow.mode ||
-          !sameSourceValue(artTile.values, row.group.imageRow[row.group.imageRow.mode]) ||
-          !sameFrameOpacity(artTile.values, row.group.imageRow[row.group.imageRow.mode])) {
+          !sameSourceValue(artTile.values, recordedValues) ||
+          !sameFrameOpacity(artTile.values, recordedValues)) {
         throw new ProjectError('binding-unavailable', { ...where, slot: 'images', reason: 'restore-source-art' });
       }
       const artGroup = artGroups.get(tile.editGroupId) ?? null;

@@ -6,10 +6,11 @@ import {
   documentArtFromRecord,
   prepareCheckedDocumentArt,
 } from '../../js/art_editor.js';
-import { cloneGroupImages, defaultGroupImages, framePlanningOpacity, isIdentity, sameGroupImages,
+import { activeModeValues, checkedArtPlan, cloneGroupImages, defaultGroupImages, framePlanningOpacity, isIdentity, sameGroupImages,
   validateImagesRecord } from '../../js/art_placement.js';
 import { ArtStoreError, createArtIntake, createArtStore } from '../../js/art_sources.js';
 import { attachmentIdOf } from '../../js/project/attachments.js';
+import { prepareCheckedFront } from '../../js/renderer.js';
 
 const layer = (zoom = 1, dx = 0, dy = 0, opacity = 1) => ({ zoom, dx, dy, opacity });
 
@@ -391,6 +392,80 @@ test('Extended Art effect text outline defaults off and survives saved mode valu
   assert.deepEqual(validateImagesRecord(asRecord(restored)), [
     { path: 'data.byEdit[0].overframe.effectTextOutline', reason: 'value', editGroupId: 'group' },
   ]);
+});
+
+test('scale and printed detail outlines persist independently across artwork modes', () => {
+  const fields = ['pendScale', 'edition', 'setCode', 'passcode', 'watermarkText'];
+  const group = defaultGroupImages();
+  const asArchive = (value) => ({
+    byTile: [{ tileId: 'tile', base: null }],
+    byEdit: [{ editGroupId: 'group', ...value }],
+  });
+  const validate = (archive) => validateImagesRecord(archive, { projectVersion: 4, settingsRevision: 3 });
+  const legacy = JSON.parse(JSON.stringify(asArchive(group)));
+  const { editGroupId, ...legacyGroup } = legacy.byEdit[0];
+  assert.deepEqual(validate(legacy), []);
+  for (const mode of ['normal', 'overframe']) {
+    legacyGroup.mode = mode;
+    assert.equal(activeModeValues(legacyGroup).textOutlines, undefined);
+  }
+
+  for (const field of fields) {
+    const outlined = cloneGroupImages(group);
+    outlined.textOutlines = { [field]: true };
+    const archive = JSON.parse(JSON.stringify(asArchive(outlined)));
+    assert.deepEqual(validate(archive), []);
+    const { editGroupId, ...restored } = archive.byEdit[0];
+    assert.equal(sameGroupImages(restored, outlined), true);
+    const cloned = cloneGroupImages(restored);
+    cloned.textOutlines[field] = false;
+    assert.equal(sameGroupImages(restored, cloned), false);
+    for (const mode of ['normal', 'overframe']) {
+      restored.mode = mode;
+      assert.deepEqual(activeModeValues(restored).textOutlines, { [field]: true });
+    }
+  }
+
+  for (const textOutlines of [{ edition: 'true' }, { unrelated: true }]) {
+    assert.deepEqual(validate(asArchive({ ...group, textOutlines })), [
+      { path: 'data.byEdit[0].textOutlines', reason: 'value', editGroupId: 'group' },
+    ]);
+  }
+});
+
+test('checked front binds its outline flags to the committed group', async () => {
+  const fixture = makeCheckedFixture({
+    byTile: [{ tileId: 'tile', base: null }],
+    byEdit: [{ editGroupId: 'group', ...defaultGroupImages(), textOutlines: { edition: true } }],
+    tileGroups: { tile: 'group' },
+    originals: [],
+  });
+  const record = fixture.frame.rows.records.images;
+  for (const rows of [record.byTile, record.byEdit]) {
+    rows.forEach(Object.freeze);
+    Object.freeze(rows);
+  }
+  Object.freeze(record);
+  const plan = checkedArtPlan(fixture.frame.rows);
+  const [tile] = plan.tiles;
+  const reachedComposition = new Error('Artwork accepted; stop before loading render sources');
+  const front = Object.freeze({
+    tileId: tile.tileId, editGroupId: tile.editGroupId, copyIds: Object.freeze([plan.copies[0].copyId]),
+    model: Object.freeze({}),
+    front: Object.freeze({ get drawPlan() { throw reachedComposition; } }),
+    ordinary: Object.freeze({ roles: [] }),
+  });
+  const material = (artPlan) => Object.freeze({
+    fronts: Object.freeze([front]), entries: Object.freeze([]),
+    assertCurrent() {}, copyBytes() {}, copyOriginal() {},
+    art: Object.freeze({ plan: artPlan, record: plan.data, rows: Object.freeze([]) }),
+  });
+
+  await assert.rejects(prepareCheckedFront(front, material(plan)), (error) => error === reachedComposition);
+  const wrongValues = Object.freeze({ ...tile.values, textOutlines: Object.freeze({ setCode: true }) });
+  const changed = Object.freeze({ ...plan, tiles: Object.freeze([Object.freeze({ ...tile, values: wrongValues })]) });
+  await assert.rejects(prepareCheckedFront(front, material(changed)),
+    (error) => error.detail?.role === 'art' && error.detail.reason === 'invalid-owner-material');
 });
 
 test('accepted blank, unaccepted blank, generated named base, and uncaptured base stay distinct', async () => {

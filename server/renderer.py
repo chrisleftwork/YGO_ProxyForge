@@ -968,6 +968,11 @@ def _paste_in_rect(canvas: Image.Image, img: Image.Image, rect) -> None:
 
 
 _INK_CONTRAST_RADIUS = 2
+_TEXT_OUTLINE_ROLE_FIELDS = {
+    "pendScaleLeft": "pendScale", "pendScaleRight": "pendScale",
+    "edition": "edition", "editionWide": "edition", "setCode": "setCode", "passcode": "passcode",
+    "bottomWatermark": "watermarkText", "diagonalWatermark": "watermarkText",
+}
 
 
 def _ink_contrast_halo(image, own, close_image):
@@ -1135,8 +1140,21 @@ def _split_frame_stat_ink(image, plan, own, close_image):
     return body, layers
 
 
-def _protect_ordinary_ink(layer, boxes, own, close_image, *, protected_ink, effect_outline):
-    # Match the browser clip for ordinary text and each effect box.
+def _composite_text_ink(layer, ink, at, outlined):
+    if not outlined:
+        layer.alpha_composite(ink, at)
+        return
+    # Only this field's ink can contribute to its contrast edge.
+    radius = _INK_CONTRAST_RADIUS
+    with Image.new("RGBA", (ink.width + 2 * radius, ink.height + 2 * radius)) as padded:
+        padded.alpha_composite(ink, (radius, radius))
+        with _ink_contrast_halo(padded, lambda image: image, Image.Image.close) as halo:
+            halo.alpha_composite(padded)
+            layer.alpha_composite(halo, (at[0] - radius, at[1] - radius))
+
+
+def _protect_ordinary_ink(layer, boxes, own, close_image):
+    # The optional glyph roles are painted separately from this protection pass.
     def protect(rect):
         if rect[2] <= rect[0] or rect[3] <= rect[1]:
             return
@@ -1151,15 +1169,11 @@ def _protect_ordinary_ink(layer, boxes, own, close_image, *, protected_ink, effe
     for box in boxes:
         x, y, width, max_height = (box[key] for key in ("x", "y", "width", "maxHeight"))
         bottom = y + max_height
-        if protected_ink:
-            protect((0, top, CARD_WIDTH, y))
-            protect((0, y, x, bottom))
-            protect((x + width, y, CARD_WIDTH, bottom))
-        if effect_outline:
-            protect((x, y, x + width, bottom))
+        protect((0, top, CARD_WIDTH, y))
+        protect((0, y, x, bottom))
+        protect((x + width, y, CARD_WIDTH, bottom))
         top = bottom
-    if protected_ink:
-        protect((0, top, CARD_WIDTH, CARD_HEIGHT))
+    protect((0, top, CARD_WIDTH, CARD_HEIGHT))
 
 
 def _styled_link_rating(img: Image.Image) -> Image.Image:
@@ -1790,6 +1804,7 @@ def render_card_image(
                 or values["foreground"] != {"zoom": 1, "dx": 0, "dy": 0, "opacity": 1}):
             raise CompositionModelError("art", "checked-material-unavailable",
                                         "C07 artwork requires the checked front owner")
+    outlines = art["values"].get("textOutlines", {}) if art else {}
     plan = composition_draw_plan(model, watermark)
     sources = {
         sid: load(sid) if load else load_composition_source(sid, asset_mode)
@@ -1888,6 +1903,19 @@ def render_card_image(
             logo_resized.putalpha(alpha)
             canvas.paste(logo_resized, (int(406.5 - size / 2), int(1001 - size / 2)), logo_resized)
 
+    def paint_text(field, box, paint):
+        if outlines.get(field) is not True:
+            return paint(canvas, 0, 0)
+        left, top, right, bottom = map(round, box)
+        left, top = max(0, left), max(0, top)
+        right, bottom = min(CARD_WIDTH, right), min(CARD_HEIGHT, bottom)
+        if right <= left or bottom <= top:
+            return paint(canvas, 0, 0)
+        with Image.new("RGBA", (right - left, bottom - top)) as ink:
+            result = paint(ink, left, top)
+            _composite_text_ink(canvas, ink, (left, top), True)
+            return result
+
     # 4b. Pendulum box: scales in the side columns, Pendulum Effect in the middle
     if is_pendulum:
         # An omitted side uses the legacy shared scale; None explicitly leaves that side blank.
@@ -1899,9 +1927,11 @@ def render_card_image(
             scale = model.get(key, shared_scale)
             if scale is not None:
                 text = str(scale)
-                left, _, right, bottom = _pendulum_scale_ink_bounds(scale_font, text)
-                draw.text((sx - (left + right) / 2, ink_bottom - bottom), text,
-                          font=scale_font, fill="#111111", anchor="ls")
+                left, top, right, bottom = _pendulum_scale_ink_bounds(scale_font, text)
+                x, y = sx - (left + right) / 2, ink_bottom - bottom
+                paint_text("pendScale", (x + left - 3, y + top - 3, x + right + 3, y + bottom + 3),
+                           lambda target, ox, oy: ImageDraw.Draw(target).text(
+                               (x - ox, y - oy), text, font=scale_font, fill="#111111", anchor="ls"))
         if model.get("pendDesc"):
             _draw_fitted_text(draw, _fitted_text_boxes(model)[0])
 
@@ -1959,11 +1989,14 @@ def render_card_image(
     if model.get("passcode") and not is_skill:
         passcode_font = get_font("small_print", 23)
         passcode_w = 150 if is_pendulum else 240
-        row_x += 24 + _draw_compressed_text(
-            canvas, str(model["passcode"]), row_x, 1150, passcode_w, passcode_font, passcode_color
-        )
+        row_x += 24 + paint_text("passcode", (row_x - 3, 1118, row_x + passcode_w + 3, 1161),
+                                 lambda target, ox, oy: _draw_compressed_text(
+                                     target, str(model["passcode"]), row_x - ox, 1150 - oy,
+                                     passcode_w, passcode_font, passcode_color))
     if is_pendulum and edition:
-        row_x += 24 + _draw_edition(canvas, edition, row_x, 1150, 240, passcode_color, edition_is_custom)
+        row_x += 24 + paint_text("edition", (row_x - 3, 1112, row_x + 243, 1161),
+                                 lambda target, ox, oy: _draw_edition(
+                                     target, edition, row_x - ox, 1150 - oy, 240, passcode_color, edition_is_custom))
 
     # Set code, right-aligned between the artwork and the text box (Link frames: between the bottom
     # and bottom-right Link Arrows; Pendulum frames: in the text box, on the ATK line), and the
@@ -1971,15 +2004,19 @@ def render_card_image(
     if model.get("setCode"):
         set_font = get_font("small_print", 22)
         if is_pendulum:
-            _draw_compressed_text(canvas, str(model["setCode"]), 66, 1106, 300, set_font, set_code_color)
+            paint_text("setCode", (63, 1076, 369, 1115), lambda target, ox, oy: _draw_compressed_text(
+                target, str(model["setCode"]), 66 - ox, 1106 - oy, 300, set_font, set_code_color))
         else:
             set_x, set_w = (664, 209) if is_link else (728, 300)
-            _draw_compressed_text(
-                canvas, str(model["setCode"]), set_x, 872, set_w, set_font, set_code_color, anchor="rs"
-            )
+            paint_text("setCode", (set_x - set_w - 3, 842, set_x + 3, 881),
+                       lambda target, ox, oy: _draw_compressed_text(
+                           target, str(model["setCode"]), set_x - ox, 872 - oy, set_w, set_font, set_code_color,
+                           anchor="rs"))
     if edition and not is_pendulum:
         edition_x, edition_w = (150, 205) if is_link else (85, 300)
-        _draw_edition(canvas, edition, edition_x, 872, edition_w, set_code_color, edition_is_custom)
+        paint_text("edition", (edition_x - 3, 834, edition_x + edition_w + 3, 881),
+                   lambda target, ox, oy: _draw_edition(
+                       target, edition, edition_x - ox, 872 - oy, edition_w, set_code_color, edition_is_custom))
 
     # 6. Proxy watermark text: a card's own text replaces the global one, and an empty one hides it
     wm_text = model.get("watermarkText")
@@ -1995,14 +2032,23 @@ def render_card_image(
         overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
         _draw_compressed_text(overlay, wm_text, 772, 1150, min(460, 772 - row_x), wm_font, wm_color, anchor="rs")
         overlay.putalpha(overlay.getchannel("A").point(lambda a: int(a * 0.88)))
-        canvas = Image.alpha_composite(canvas, overlay)
+        glyph_rect = overlay.getbbox()
+        if glyph_rect:
+            with overlay.crop(glyph_rect) as glyph:
+                _composite_text_ink(canvas, glyph, glyph_rect[:2], outlines.get("watermarkText") is True)
+        overlay.close()
     elif wm_text and wm_mode == "diagonal":
         wm_font = get_font("type_bold", 34)
         # Narrowed to 680 px before it turns, as the browser does, so a long text keeps both ends
         overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
         _draw_compressed_text(overlay, wm_text, CARD_WIDTH // 2, 525, 680, wm_font, (255, 255, 255, 122), anchor="mm")
         rotated = overlay.rotate(35, center=(CARD_WIDTH // 2, 525), resample=Image.Resampling.BICUBIC)
-        canvas = Image.alpha_composite(canvas, rotated)
+        glyph_rect = rotated.getbbox()
+        if glyph_rect:
+            with rotated.crop(glyph_rect) as glyph:
+                _composite_text_ink(canvas, glyph, glyph_rect[:2], outlines.get("watermarkText") is True)
+        rotated.close()
+        overlay.close()
 
     return canvas
 
@@ -2463,7 +2509,7 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
 
 def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_current,
                                   frame_opacity, frame_region_opacity=None, background_frame=None,
-                                  effect_outline=None, pdf=None):
+                                  effect_outline=None, text_outlines=None, pdf=None):
     # pdf_builder imports this renderer. Resolve its actual producer only at
     # the checked entry point, after both modules have been initialized.
     from .pdf_builder import Job, prepare_job_face
@@ -2807,9 +2853,15 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
         except MemoryError as error:
             raise OrdinaryTextUnavailable("ordinary", "raster-budget") from error
 
+        protected_ink = _protected_frame_ink(draw_plan)
+        effect_ink = protected_ink if effect_outline is None else effect_outline
+        outlines = text_outlines or {}
+
         def paint(result, placement, runs):
             row, g = result["row"], result["row"]["geometry"]
             role = row["input"]["role"]
+            outlined = (effect_ink if g["kind"] == "effect" or role == "typeLine"
+                        else outlines.get(_TEXT_OUTLINE_ROLE_FIELDS.get(role)) is True)
             x, baseline, scale = placement["x"], placement["baselineY"], placement["scaleX"]
             if not all(math.isfinite(v) for v in (x, baseline, scale)) or scale <= 0:
                 raise role_failure(row, "unmeasurable")
@@ -2900,44 +2952,41 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
                                     if (rotated_ink is None or rotated_ink[0] == 0 or rotated_ink[1] == 0
                                             or rotated_ink[2] == CARD_WIDTH or rotated_ink[3] == CARD_HEIGHT):
                                         raise role_failure(row, "ink-outside-box")
-                                    layer.alpha_composite(rotated)
+                                    if outlined:
+                                        with rotated.crop(rotated_ink) as glyph:
+                                            _composite_text_ink(layer, glyph, rotated_ink[:2], True)
+                                    else:
+                                        layer.alpha_composite(rotated)
                         else:
-                            layer.alpha_composite(actual, (ink_rect[0], ink_rect[1]))
+                            _composite_text_ink(layer, actual, ink_rect[:2], outlined)
                     if role == "legacyTitle" and model.get("nameOutline") is True:
                         with raster.getchannel("A") as glyph, _name_outline_layer(glyph, raster) as outline:
                             layer.alpha_composite(outline, (dx - _NAME_OUTLINE_RADIUS, dy - _NAME_OUTLINE_RADIUS))
             assert_current()
 
-        protected_ink = _protected_frame_ink(draw_plan)
-        effect_ink = protected_ink if effect_outline is None else effect_outline
-        outline_ink = protected_ink or effect_ink
         if protected_ink and any(row["input"]["role"] == "statLabel" for row in projection["roles"]):
             ImageDraw.Draw(layer).rectangle((65, 1075, 748, 1076), fill="#111111")
-        ink_protected = False
 
-        def protect_text():
-            nonlocal ink_protected
-            assert_current()
-            boxes = [row["geometry"] for row in projection["roles"] if row["geometry"]["kind"] == "effect"]
-            _protect_ordinary_ink(layer, boxes, own, close_image,
-                                  protected_ink=protected_ink, effect_outline=effect_ink)
-            assert_current()
-            ink_protected = True
-
-        # The title has its own outline setting, and the orb supplies its label
-        # background. Paint both after the contrast pass, before the watermark.
         def paints_after_protection(placement):
-            return placement["result"]["row"]["input"]["role"] in ("legacyTitle", "attributeLabel", "diagonalWatermark")
+            row = placement["result"]["row"]
+            role = row["input"]["role"]
+            return (row["geometry"]["kind"] == "effect" or role in ("typeLine", "legacyTitle", "attributeLabel")
+                    or role in _TEXT_OUTLINE_ROLE_FIELDS)
 
         paint_order = placements
-        if outline_ink:
+        if protected_ink:
             paint_order = ([placement for placement in placements if not paints_after_protection(placement)]
                            + [placement for placement in placements if paints_after_protection(placement)])
+        ink_protected = not protected_ink
         for placement in paint_order:
             result = placement["result"]
             try:
-                if outline_ink and not ink_protected and paints_after_protection(placement):
-                    protect_text()
+                if not ink_protected and paints_after_protection(placement):
+                    assert_current()
+                    boxes = [row["geometry"] for row in projection["roles"] if row["geometry"]["kind"] == "effect"]
+                    _protect_ordinary_ink(layer, boxes, own, close_image)
+                    assert_current()
+                    ink_protected = True
                 if "layout" in result:
                     for measured in placement["paintRows"]:
                         paint(result, measured, measured["row"]["measure"]["paintRuns"])
@@ -2958,8 +3007,9 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             except (OSError, ValueError, OverflowError) as error:
                 assert_current()
                 raise role_failure(result["row"], "unmeasurable") from error
-        if outline_ink and not ink_protected:
-            protect_text()
+        if not ink_protected:
+            assert_current()
+            _protect_ordinary_ink(layer, (), own, close_image)
         # A required face can have no visible ink, for example a blank effect.
         # Verify its actual selected face too before reporting source closure.
         used_faces = {font_id for font_id, _ in (faces if pdf is None else pdf.faces)}
@@ -4831,6 +4881,7 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             frame_opacity=values["frameOpacity"], frame_region_opacity=values.get("frameRegionOpacity"),
             background_frame=values.get("backgroundFrame"),
             effect_outline=values.get("effectTextOutline") is True if art["mode"] == "overframe" else None,
+            text_outlines=values.get("textOutlines"),
             pdf=pdf))
         title = acquire(lambda: _prepare_checked_selected_title(
             job, front, operation=operation, generation=generation, is_current=child_current,
