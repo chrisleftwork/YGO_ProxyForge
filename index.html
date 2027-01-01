@@ -1082,7 +1082,10 @@
       </div>
 
       <div class="btn-row card-edit-actions">
-        <button id="card-edit-undo" type="button" class="btn btn-secondary" data-i18n="editUndo" disabled>Undo</button>
+        <div class="card-edit-history-actions">
+          <button id="card-edit-undo" type="button" class="btn btn-secondary" data-i18n="editUndo" disabled>Undo</button>
+          <button id="card-edit-redo" type="button" class="btn btn-secondary" data-i18n="editRedo" disabled>Redo</button>
+        </div>
         <button id="card-edit-restore-btn" type="button" class="btn btn-reset-edits" data-i18n="editRestoreBtn">
           Reset all edits
         </button>

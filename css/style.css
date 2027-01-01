@@ -2498,7 +2498,13 @@ select:focus {
   flex-wrap: wrap;
 }
 #card-edit-modal .card-edit-actions .btn { flex: none; max-width: 100%; }
-#card-edit-undo { margin-right: auto; }
+.card-edit-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: inherit;
+  margin-right: auto;
+  max-width: 100%;
+}
 #card-edit-modal .card-edit-art { border-top: 0; padding-top: 0; }
 .card-edit-art > div > h3 { position: absolute; clip-path: inset(50%); }
 .art-ed-links {

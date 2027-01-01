@@ -442,35 +442,39 @@ export function applyCardText(model, sidebar, edits = {}) {
   return model;
 }
 
-// Each opening owns its Undo stack. History never contains a live document,
+// Each opening owns its Undo and Redo stacks. History never contains a live document,
 // a prospective reservation or a renderer. The artwork editor retains only
 // the sources needed to reproduce a step, independently of the current type.
 let workspace = null;
 
-function syncUndo() {
-  dom.undo.disabled = !workspace?.history.length || workspace.restoring || saving ||
-    Boolean(custom?.prospective?.pending || custom?.upload) ||
-    // Undo requires a current source. Don't cancel pending intake or
-    // consume history while the same card's source is being renewed.
-    Boolean(artOpening?.ready && ['pending', 'stale'].includes(artEditor.blocked()));
+function syncEditHistory() {
+  // Neither direction can cancel intake or consume a step while the
+  // current artwork source is being renewed.
+  const busy = !workspace || workspace.restoring || saving || custom?.prospective?.pending ||
+    custom?.upload || (artOpening?.ready && ['pending', 'stale'].includes(artEditor.blocked()));
+  dom.undo.disabled = Boolean(busy || !workspace.undo.length);
+  dom.redo.disabled = Boolean(busy || !workspace.redo.length);
 }
 
 function releaseStep(step) {
   if (step.art) artEditor.releaseSnapshot(step.art);
   const url = step.custom?.art;
-  if (url && url !== custom?.art && url !== editingItem?.customArtUrl &&
-      !workspace?.history.some((entry) => entry.custom?.art === url)) releaseObjectUrl(url);
+  if (!url || url === custom?.art || url === editingItem?.customArtUrl) return;
+  const usesUrl = (entry) => entry.custom?.art === url;
+  if (!workspace?.undo.some(usesUrl) && !workspace?.redo.some(usesUrl)) releaseObjectUrl(url);
 }
 
-function rememberChange(group = null) {
-  const owner = workspace;
-  if (!owner || owner.restoring || saving || !composition || !owner.fields || !stillOpen(openings)) return;
-  const now = performance.now();
-  if (group && owner.group === group && now - owner.time < 800) {
-    owner.time = now;
-    return;
-  }
-  const step = {
+function clearSteps(stack) {
+  while (stack.length) releaseStep(stack.pop());
+}
+
+function discardPendingStep(owner) {
+  if (owner.pendingStep) releaseStep(owner.pendingStep);
+  owner.pendingStep = null;
+}
+
+function snapshotEdit(owner) {
+  return {
     fields: owner.fields,
     base: formBase,
     manual: { ...manualDraft },
@@ -485,23 +489,43 @@ function rememberChange(group = null) {
     },
     art: artOpening?.ready && artEditor.open ? artEditor.snapshot() : null,
   };
-  owner.history.push(step);
-  owner.group = group;
-  owner.time = now;
-  if (owner.history.length > 100) releaseStep(owner.history.shift());
-  syncUndo();
 }
 
-async function undoEdit() {
+function recordEdit(owner, step, group = null) {
+  owner.undo.push(step);
+  clearSteps(owner.redo);
+  owner.group = group;
+  owner.time = performance.now();
+  if (owner.undo.length > 100) releaseStep(owner.undo.shift());
+  syncEditHistory();
+}
+
+function rememberChange(group = null) {
   const owner = workspace;
-  syncUndo();
-  if (!owner || dom.undo.disabled || saving || !stillOpen(openings)) return;
-  const step = owner.history.at(-1);
-  if (!step) return;
-  owner.restoring = true;
+  if (!owner || owner.restoring || custom?.prospective?.pending || saving ||
+      !composition || !owner.fields || !stillOpen(openings)) return;
+  const now = performance.now();
+  if (group && owner.group === group && now - owner.time < 800) {
+    owner.time = now;
+    return;
+  }
+  recordEdit(owner, snapshotEdit(owner), group);
+}
+
+async function restoreEdit(direction) {
+  const owner = workspace;
+  syncEditHistory();
+  if (!owner || dom[direction].disabled || !stillOpen(openings)) return;
+  const source = owner[direction];
+  const destination = direction === 'undo' ? owner.redo : owner.undo;
+  const step = source.at(-1);
   owner.group = null;
-  syncUndo();
+  owner.restoring = true;
   try {
+    // Retain the current pictures before a type switch can retire their source.
+    // Publish this step only after the entire restore succeeds.
+    owner.pendingStep = snapshotEdit(owner);
+    syncEditHistory();
     if (custom?.prospective) {
       const { type, artIndex } = step.custom;
       // Recreate a live proposal. A past descriptor can never authorize Save.
@@ -516,12 +540,9 @@ async function undoEdit() {
       return;
     }
     if (custom) {
-      const previous = custom.art;
       const activeBase = dialogBase();
       Object.assign(custom, step.custom);
       if (custom.prospective) custom.bases[custom.type] = activeBase;
-      if (previous && previous !== custom.art && previous !== editingItem.customArtUrl &&
-          !owner.history.some((entry) => entry.custom?.art === previous)) releaseObjectUrl(previous);
       selectCustomType(custom.type);
       dom.artResetBtn.hidden = !custom.art || Boolean(artOpening);
       syncArtSwitch();
@@ -550,14 +571,18 @@ async function undoEdit() {
     syncRows();
     mountDialogTypography(host.getLang());
     invalidateTextFit();
-    releaseStep(owner.history.pop());
     refreshEditState();
+    if (workspace !== owner || !stillOpen(openings)) return;
+    destination.push(owner.pendingStep);
+    owner.pendingStep = null;
+    releaseStep(source.pop());
   } catch (error) {
-    console.warn('[CardEdit] Undo could not restore artwork:', error);
+    console.warn('[CardEdit] Could not restore edit:', error);
     if (workspace === owner) setArtNotice(dom.saveNotice, 'artEditorUnavailable');
   } finally {
+    discardPendingStep(owner);
     owner.restoring = false;
-    syncUndo();
+    syncEditHistory();
   }
 }
 
@@ -574,10 +599,10 @@ function selectEditorPanel(artwork) {
 function openWorkspace() {
   const sidebar = document.querySelector('.sidebar');
   const opener = document.activeElement;
-  workspace = { opener, x: window.scrollX, y: window.scrollY, history: [], locked: [] };
+  workspace = { opener, x: window.scrollX, y: window.scrollY, undo: [], redo: [], locked: [] };
   for (const section of dom.details.querySelectorAll(':scope > details')) section.open = true;
   selectEditorPanel(false);
-  syncUndo();
+  syncEditHistory();
   for (const node of [sidebar, ...dom.modal.parentElement.children]) {
     if (!node || node === dom.modal || node.inert) continue;
     workspace.locked.push(node);
@@ -594,8 +619,10 @@ function openWorkspace() {
 
 function releaseWorkspace() {
   if (!workspace) return;
-  const { opener, x, y, history, locked } = workspace;
-  while (history.length) releaseStep(history.pop());
+  const { opener, x, y, undo, redo, locked } = workspace;
+  clearSteps(undo);
+  clearSteps(redo);
+  discardPendingStep(workspace);
   workspace = null;
   dom.modal.parentElement.classList.remove('editing-card');
   for (const node of locked) node.inert = false;
@@ -606,7 +633,8 @@ function releaseWorkspace() {
 function wireWorkspace() {
   dom.detailsTab.addEventListener('click', () => selectEditorPanel(false));
   dom.artworkTab.addEventListener('click', () => selectEditorPanel(true));
-  dom.undo.addEventListener('click', undoEdit);
+  dom.undo.addEventListener('click', () => restoreEdit('undo'));
+  dom.redo.addEventListener('click', () => restoreEdit('redo'));
   dom.form.addEventListener('focusout', () => { if (workspace) workspace.group = null; });
   dom.form.addEventListener('pointerdown', () => { if (workspace) workspace.group = null; }, true);
   dom.form.addEventListener('invalid', (event) => {
@@ -1243,7 +1271,7 @@ function checkedPreviewReady(base = null) {
 }
 
 function syncSaveButton() {
-  syncUndo();
+  syncEditHistory();
   dom.nameStyle.inert = saving || Boolean(custom?.prospective?.pending);
   dom.previewControls.inert = dom.nameStyle.inert;
   dom.pendulumSize.inert = dom.nameStyle.inert;
@@ -2273,7 +2301,13 @@ async function switchProspectiveType(type, artIndex = null, frameStyle) {
     return;
   }
 
-  rememberChange();
+  // A refused proposal leaves both stacks intact. A history restore
+  // already owns its pending step across this same source replacement.
+  const owner = workspace;
+  if (!owner || !stillOpen(openings)) return;
+  if (!owner.restoring && owner.fields && (type !== opened.type || choice)) {
+    owner.pendingStep = snapshotEdit(owner);
+  }
   state.pending = true;
   draftRevision++;
   syncProspectiveControls();
@@ -2300,6 +2334,10 @@ async function switchProspectiveType(type, artIndex = null, frameStyle) {
       setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
       return;
     }
+    if (!owner.restoring && owner.pendingStep) {
+      recordEdit(owner, owner.pendingStep);
+      owner.pendingStep = null;
+    }
     state.descriptor = result;
     state.selected = true;
     applyCustomType(type, result.proposal.base);
@@ -2314,6 +2352,7 @@ async function switchProspectiveType(type, artIndex = null, frameStyle) {
     console.warn('[CardEdit] Creator artwork type switch refused:', error);
     if (custom === opened) closeDialog('dismiss');
   } finally {
+    if (!owner.restoring) discardPendingStep(owner);
     if (custom === opened) {
       state.pending = false;
       selectCustomType(opened.type);
@@ -2431,7 +2470,7 @@ function mountArtEditor() {
     onChange() {
       // The artwork snapshot and the composition (including its linked border)
       // must be back together before the dialog can request its next paint.
-      syncUndo();
+      syncEditHistory();
       if (workspace?.restoring || !artOpening?.ready || !artOpening.current()) return;
       setArtNotice(dom.artCommitNotice, null);
       refreshEditState();
@@ -3278,6 +3317,7 @@ export function initCardEditDialog(options) {
   dom.detailsTab = $('card-edit-details-tab');
   dom.artworkTab = $('card-edit-artwork-tab');
   dom.undo = $('card-edit-undo');
+  dom.redo = $('card-edit-redo');
   dom.editFields = dom.form.querySelector('.card-edit-fields');
   dom.title = $('card-edit-title');
   dom.intro = $('card-edit-intro');
