@@ -259,6 +259,18 @@ SOURCES.set('border:pendulum-panel', {
   digests: { shared: '313f7c2b6fd5505a128ddf0d9cd50b5252608d37138ec7bc726751cea89ee17e' }, appearanceRevision: 3,
 });
 
+const PENDULUM_BACKGROUND_VERSION = 'styled-pendulum-backgrounds-1';
+for (const [style, sha256] of [
+  ['raviel', '507ae0747ec1441dfec1d92b815e79b137a493f68092ccee74b4647941b6fe25'],
+  ['uria', '2522d505eb5e8081dbccd81c7fa44591739a7a5b90d39714f6a0dfa9bf82bd97'],
+  ['hamon', 'da3bd2bc5fdf9788d87f2ab73be02f48072c377180a1e82a2c12ecb88213dd3e'],
+  ['zarc', 'f726d20e9aac9adda8cfcc0dcd0ec0aa56888ce5d77bc2d7bb591120b8c750f4'],
+  ['rebirth', '3044aa174ddf8062e7981ab1c823fabd5b4ae6854ec58f8036657cb6cf342df9'],
+]) {
+  SOURCES.set(`border:pendulum-background/${style}`, { rel: `background frames/Card-${style}-pendulum.webp`, paired: false,
+    version: PENDULUM_BACKGROUND_VERSION, digests: { shared: sha256 }, appearanceRevision: 4 });
+}
+
 const EFFECT_BORDER_VERSION = 'effect-borders-c6e7c8fa6709';
 for (const [finish, sha256] of [
   ['foil', 'e2815861851a90f97723eaba4ed3b5f6a16c9a68ddd8114f94085d80a25f144c'],

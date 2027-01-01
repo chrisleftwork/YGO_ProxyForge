@@ -1190,14 +1190,29 @@ function paintNameBox(ctx, atlas) {
     0, BACKGROUND_NAME_STRIP_TOP, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT);
 }
 
+function paintSizedPendulumBackground(ctx, frame, sourceTop, size) {
+  // Preserve the upper and lower rail corners. Fit only the runs between
+  // them and the blank paper above and below to follow the main panel.
+  const { panelTop } = pendulumGeometry(size);
+  const sourceRows = [0, 170, sourceTop - 24, sourceTop + 24, 713, 761, 905, CARD_HEIGHT];
+  const targetRows = [0, 170, 186, 234, panelTop - 24, panelTop + 24, 905, CARD_HEIGHT];
+  for (let i = 0; i < sourceRows.length - 1; i++) {
+    ctx.drawImage(frame, 0, sourceRows[i], CARD_WIDTH, sourceRows[i + 1] - sourceRows[i],
+      0, targetRows[i], CARD_WIDTH, targetRows[i + 1] - targetRows[i]);
+  }
+}
+
 function finishFrameSurface(frame, texture, pendulumSize, {
-  bakedLink = false, backgroundBody = false, repairLip = true, nameBox = null, panel = null, style = null, border = null,
+  bakedLink = false, backgroundBody = false, backgroundTop = null, repairLip = true, nameBox = null,
+  panel = null, style = null, border = null,
 } = {}) {
-  if (!frame || (!texture && !nameBox && !panel)) return frame;
+  const resizeBackground = backgroundTop !== null && pendulumSize !== 'large';
+  if (!frame || (!texture && !nameBox && !panel && !resizeBackground)) return frame;
   const group = ARTWORK_TRIM_GROUPS[pendulumSize] ?? 0;
   const cached = artworkTrimCache.findIndex((entry) =>
     entry.frame === frame && entry.texture === texture && entry.group === group &&
-    entry.bakedLink === bakedLink && entry.backgroundBody === backgroundBody && entry.repairLip === repairLip &&
+    entry.bakedLink === bakedLink && entry.backgroundBody === backgroundBody && entry.backgroundTop === backgroundTop &&
+    entry.repairLip === repairLip &&
     entry.nameBox === nameBox && entry.panel === panel && entry.style === style && entry.border === border);
   if (cached >= 0) {
     const [entry] = artworkTrimCache.splice(cached, 1);
@@ -1207,7 +1222,8 @@ function finishFrameSurface(frame, texture, pendulumSize, {
 
   const finished = inkCanvas(CARD_WIDTH, CARD_HEIGHT);
   const ctx = finished.getContext('2d', { willReadFrequently: true });
-  if (backgroundBody) ctx.drawImage(frame, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
+  if (resizeBackground) paintSizedPendulumBackground(ctx, frame, backgroundTop, pendulumSize);
+  else if (backgroundBody) ctx.drawImage(frame, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
   else ctx.drawImage(frame, 0, 0, CARD_WIDTH, CARD_HEIGHT);
   if (panel && (!style || style === 'auto') && Object.hasOwn(STOCK_PENDULUM_RAIL_BOTTOM, pendulumSize)) {
     alignStockPendulumArtwork(ctx, pendulumSize);
@@ -1222,11 +1238,12 @@ function finishFrameSurface(frame, texture, pendulumSize, {
       artworkTrimTextures.set(texture, samples);
     }
     if (paintArtworkTrim(pixels.data, samples, group, bakedLink, repairLip)) ctx.putImageData(pixels, 0, ARTWORK_TRIM_TOP);
-    else if (!nameBox && !panel) return frame;
+    else if (!nameBox && !panel && !resizeBackground) return frame;
   }
   if (nameBox) paintNameBox(ctx, nameBox);
   if (panel) paintPendulumPanel(ctx, panel, style, pendulumSize, border);
-  artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, repairLip, nameBox, panel, style, border, finished });
+  artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, backgroundTop, repairLip,
+    nameBox, panel, style, border, finished });
   if (artworkTrimCache.length > 4) artworkTrimCache.shift();
   return finished;
 }
@@ -2478,16 +2495,17 @@ export async function prepareCard(
 
 function drawArtworkBackgroundFrame(ctx, plan, image, makeCanvas = inkCanvas) {
   if (!plan.backgroundFrame) return;
-  const { frame, border, opacity = 1, showNameBox } = plan.backgroundFrame;
+  const { frame, body: pendulumBody, border, opacity = 1, showNameBox, pendulumSize = null } = plan.backgroundFrame;
   if (opacity === 0) return;
   const layer = opacity === 1 ? null : makeCanvas(CARD_WIDTH, CARD_HEIGHT);
   const target = layer ? layer.getContext('2d') : ctx;
   const trim = artworkTrimSourceId(border);
   const atlas = image(frame);
-  const pendulumSize = frame.startsWith('frame:background/pendulum-') ? 'large' : null;
   const backgroundType = frame.slice('frame:background/'.length);
-  const body = finishFrameSurface(atlas, trim ? image(trim) : null, pendulumSize, {
-    backgroundBody: true, repairLip: !FRAME_STYLE_KEYS.includes(backgroundType),
+  const body = finishFrameSurface(pendulumBody ? image(pendulumBody) : atlas, trim ? image(trim) : null, pendulumSize, {
+    backgroundBody: true,
+    backgroundTop: pendulumSize === null ? null : pendulumBody ? 210 : 212,
+    repairLip: !FRAME_STYLE_KEYS.includes(backgroundType),
   });
   target.drawImage(body, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
   if (showNameBox) paintNameBox(target, atlas);
@@ -4973,6 +4991,7 @@ async function composeOwnedCheckedFront(front, material, {
       }
     };
     completeImage(plan.backgroundFrame?.frame);
+    completeImage(plan.backgroundFrame?.body);
     completeImage(plan.backgroundFrame?.border);
     completeImage(artworkTrimSourceId(plan.backgroundFrame?.border));
     renderFrameAndBorder(ctx, model, plan, image, frameOpacity, makeCanvas);

@@ -168,7 +168,23 @@ PENDULUM_PANEL_VERSION = 'pendulum-panels-c6e7c8fa6709-v3'
 PENDULUM_PANEL_PATH = 'pendulum panels/panels.webp'
 PENDULUM_PANEL_SHA256 = '313f7c2b6fd5505a128ddf0d9cd50b5252608d37138ec7bc726751cea89ee17e'
 
+PENDULUM_BACKGROUND_VERSION = 'styled-pendulum-backgrounds-1'
+PENDULUM_BACKGROUND_SOURCES = {
+    'border:pendulum-background/raviel': ('background frames/Card-raviel-pendulum.webp',
+        '507ae0747ec1441dfec1d92b815e79b137a493f68092ccee74b4647941b6fe25'),
+    'border:pendulum-background/uria': ('background frames/Card-uria-pendulum.webp',
+        '2522d505eb5e8081dbccd81c7fa44591739a7a5b90d39714f6a0dfa9bf82bd97'),
+    'border:pendulum-background/hamon': ('background frames/Card-hamon-pendulum.webp',
+        'da3bd2bc5fdf9788d87f2ab73be02f48072c377180a1e82a2c12ecb88213dd3e'),
+    'border:pendulum-background/zarc': ('background frames/Card-zarc-pendulum.webp',
+        'f726d20e9aac9adda8cfcc0dcd0ec0aa56888ce5d77bc2d7bb591120b8c750f4'),
+    'border:pendulum-background/rebirth': ('background frames/Card-rebirth-pendulum.webp',
+        '3044aa174ddf8062e7981ab1c823fabd5b4ae6854ec58f8036657cb6cf342df9'),
+}
+
 SHARED_BORDER_SOURCES = {
+    **{asset_id: (path, digest, PENDULUM_BACKGROUND_VERSION)
+       for asset_id, (path, digest) in PENDULUM_BACKGROUND_SOURCES.items()},
     PENDULUM_PANEL_SOURCE: (PENDULUM_PANEL_PATH, PENDULUM_PANEL_SHA256, PENDULUM_PANEL_VERSION),
     **{asset_id: (path, digest, ARTWORK_TRIM_VERSION)
        for asset_id, (path, digest) in ARTWORK_TRIM_SOURCES.items()},
@@ -207,8 +223,8 @@ PROTECTED_LINK_SOURCES = {
 PROTECTED_LINK_VARIANT_VERSION = "p05-assets-19e2e9e4508d"
 # Reviewed P08 generated pair. A future regeneration requires an explicit
 # native rebind before optional masters can be admitted.
-NATIVE_OPTIONAL_DECLARATION_SHA256 = "1af51e4761d4d65428a8089e71cade7613a637d63eb337fa83d6d16b15c54eab"
-NATIVE_OPTIONAL_EXPECTATION_SHA256 = "d18ea6a815311663437d0f05501320154cf57190dc61952efed9798a9a85c004"
+NATIVE_OPTIONAL_DECLARATION_SHA256 = "78e32900eb1ea7ec3b0a9f33e34ed0e3aaeb732bc32e009a39a8cc6e6287b21e"
+NATIVE_OPTIONAL_EXPECTATION_SHA256 = "7c00f16b528843e35b1c5c304ddfae5fade836104c77eee30171872e37209f0c"
 PROTECTED_LINK_VARIANT_SOURCES = {
     "frame:link/protected-base": ("frames/link frames/Card-link-protected-base.webp", "2f99a0beaf520b618ea1d4d8419eee146c2220036971525583dfe224db58ba77", "45ee88345e8bd1b647d564ca1bd1c57c699cf58ba14e820dd0eebb7910482372"),
     "icon:link-protected/atk-label": ("icons/link protected/Link-atk-label.webp", "e92d950b3697f359b18f6f436bfb0cf82ecf0c53db283c7fcad27f08168bc8a6", "140220cc39e350e2b9bcea6dbd06f39a788ffd114325b60648d98ab7804955db"),

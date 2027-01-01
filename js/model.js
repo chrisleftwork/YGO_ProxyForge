@@ -11,7 +11,7 @@ import {
 } from './i18n.js';
 import { buildCorsSafeImageUrls } from './api.js';
 import { assignSetCodeWithReceipt, formatSetCode } from './catalog.js';
-import { FRAME_REGIONS, framePlanningOpacity, isBackgroundFrame, isFrameRegionOpacity, isOpacity } from './art_placement.js';
+import { FRAME_REGIONS, STYLED_BACKGROUND_FRAME_IDS, framePlanningOpacity, isBackgroundFrame, isFrameRegionOpacity, isOpacity } from './art_placement.js';
 import { baseTextOf, effectiveTextOf, literalTextOf } from './history_controls.js';
 import {
   OrdinaryTextUnavailable, ordinaryFacePolicy, parseEffectText, planOrdinaryRoles, resolveEdition,
@@ -1807,12 +1807,16 @@ export function compositionDrawPlan(model, watermark = null,
   const frame = protectedLink
     ? style === 'auto' ? 'frame:link/protected-base' : `frame:style/${style}/monster`
     : frameSourceId(model);
+  const styledPendulumBackground = model.isPendulum && STYLED_BACKGROUND_FRAME_IDS.includes(backgroundFrame?.frame);
+  const pendulumBackground = styledPendulumBackground || backgroundFrame?.frame.startsWith('pendulum-');
   return {
     frame,
     ...(frame.startsWith('frame:style/') ? { styledNameBox: `frame:background/${style}` } : {}),
     ...(model.isPendulum ? { pendulumPanel: PENDULUM_PANEL_SOURCE } : {}),
     ...(backgroundFrame ? { backgroundFrame: {
       frame: `frame:background/${backgroundFrame.frame}`, border: `border:${backgroundFrame.border}`,
+      ...(pendulumBackground ? { pendulumSize: model.isPendulum ? model.pendulumSize ?? 'large' : 'large' } : {}),
+      ...(styledPendulumBackground ? { body: `border:pendulum-background/${backgroundFrame.frame}` } : {}),
       ...(backgroundFrame.showNameBox ? { showNameBox: true } : {}),
       ...(backgroundFrame.opacity === undefined ? {} : { opacity: backgroundFrame.opacity }),
     } } : {}),
@@ -1873,6 +1877,7 @@ function compositionImageEntries(plan, patternId) {
     [plan.styledNameBox, 'frame'],
     [plan.pendulumPanel, 'border'],
     [plan.backgroundFrame?.frame, 'frame'],
+    [plan.backgroundFrame?.body, 'border'],
     [plan.backgroundFrame?.border, 'border'],
     [artworkTrimSourceId(plan.backgroundFrame?.border), 'border'],
     [plan.donor?.assetId, 'donor'],

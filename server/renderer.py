@@ -34,6 +34,7 @@ from .typography import (
 from .config import (
     SHARED_BORDER_SOURCES,
     PENDULUM_PANEL_SOURCE,
+    PENDULUM_BACKGROUND_SOURCES,
     ARTWORK_CACHE_DIR,
     ASSETS_DIR,
     ATTRIBUTE_FILES,
@@ -441,6 +442,12 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
             "frame": f"frame:background/{background_frame['frame']}",
             "border": f"border:{background_frame['border']}",
         }
+        body_id = f"border:pendulum-background/{background_frame['frame']}"
+        styled_pendulum = model.get("isPendulum") and body_id in PENDULUM_BACKGROUND_SOURCES
+        if styled_pendulum or background_frame["frame"].startswith("pendulum-"):
+            plan["backgroundFrame"]["pendulumSize"] = (model.get("pendulumSize") or "large") if model.get("isPendulum") else "large"
+        if styled_pendulum:
+            plan["backgroundFrame"]["body"] = body_id
         if background_frame.get("showNameBox"):
             plan["backgroundFrame"]["showNameBox"] = True
         if "opacity" in background_frame:
@@ -483,6 +490,7 @@ def composition_source_entries(model: dict[str, Any], watermark: dict[str, Any] 
         (plan.get("styledNameBox"), "frame"),
         (plan.get("pendulumPanel"), "border"),
         (plan.get("backgroundFrame", {}).get("frame"), "frame"),
+        (plan.get("backgroundFrame", {}).get("body"), "border"),
         (plan.get("backgroundFrame", {}).get("border"), "border"),
         (_artwork_trim_source_id(plan.get("backgroundFrame", {}).get("border")), "border"),
         (plan["donor"] and plan["donor"]["assetId"], "donor"),
@@ -805,19 +813,39 @@ def _paint_name_box(target, atlas):
         target.alpha_composite(panel, (0, BACKGROUND_NAME_STRIP_TOP))
 
 
+def _sized_pendulum_background(frame, source_top, size):
+    # These strips preserve the rail corners while extending the artwork height.
+    panel_top = pendulum_geometry(size)["panelTop"]
+    source_rows = (0, 170, source_top - 24, source_top + 24, 713, 761, 905, CARD_HEIGHT)
+    target_rows = (0, 170, 186, 234, panel_top - 24, panel_top + 24, 905, CARD_HEIGHT)
+    body = Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT))
+    for top, bottom, y, end in zip(source_rows, source_rows[1:], target_rows, target_rows[1:]):
+        with frame.crop((0, top, CARD_WIDTH, bottom)) as part:
+            if end - y == bottom - top:
+                body.paste(part, (0, y))
+            else:
+                with part.resize((CARD_WIDTH, end - y), Image.Resampling.BILINEAR) as fitted:
+                    body.paste(fitted, (0, y))
+    return body
+
+
 def _finish_frame_surface(frame, texture, *, pendulum_size=None, baked_link=False, background_body=False,
-                          repair_lip=True, name_box=None, panel=None, style=None, border=None):
-    if texture is None and name_box is None and panel is None:
+                          background_top=None, repair_lip=True, name_box=None, panel=None, style=None, border=None):
+    resize_background = background_top is not None and pendulum_size != "large"
+    if texture is None and name_box is None and panel is None and not resize_background:
         return frame.crop(OVERFRAME_RECT) if background_body else frame
     group = _ARTWORK_TRIM_GROUPS.get(pendulum_size, 0)
-    key = (id(frame), id(texture), group, baked_link, background_body, repair_lip, id(name_box),
+    key = (id(frame), id(texture), group, baked_link, background_body, background_top, repair_lip, id(name_box),
            id(panel), style, border)
     with _ARTWORK_TRIM_LOCK:
         cached = _ARTWORK_TRIM_CACHE.get(key)
         if cached is not None:
             _ARTWORK_TRIM_CACHE.move_to_end(key)
             return cached[-1]
-    finished = frame.crop(OVERFRAME_RECT) if background_body else frame.copy()
+    if resize_background:
+        finished = _sized_pendulum_background(frame, background_top, pendulum_size)
+    else:
+        finished = frame.crop(OVERFRAME_RECT) if background_body else frame.copy()
     if panel is not None and style in (None, "auto") and pendulum_size in _STOCK_PENDULUM_RAIL_BOTTOM:
         _align_stock_pendulum_artwork(finished, pendulum_size)
     if texture is not None:
@@ -827,7 +855,7 @@ def _finish_frame_surface(frame, texture, *, pendulum_size=None, baked_link=Fals
         if _paint_artwork_trim(pixels, texture.tobytes(), group, baked_link, repair_lip):
             with Image.frombytes("RGBA", (CARD_WIDTH, _ARTWORK_TRIM_SAMPLE_HEIGHT), bytes(pixels)) as painted:
                 finished.paste(painted, bounds[:2])
-        elif name_box is None and panel is None:
+        elif name_box is None and panel is None and not resize_background:
             finished.close()
             return frame.crop(OVERFRAME_RECT) if background_body else frame
     if name_box is not None:
@@ -4789,15 +4817,19 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         if plan.get("backgroundFrame"):
             background = plan["backgroundFrame"]
             frame_id = background["frame"]
+            body_id = background.get("body")
             border_id = background["border"]
             trim_id = _artwork_trim_source_id(border_id)
             opacity = background.get("opacity", 1)
             if opacity != 0:
                 target = stage if opacity == 1 else own(Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT)))
                 atlas = source(frame_id)
-                pendulum_size = "large" if frame_id.startswith("frame:background/pendulum-") else None
-                body = _finish_frame_surface(atlas, source(trim_id) if trim_id else None,
+                pendulum_size = background.get("pendulumSize")
+                background_top = (210 if body_id else 212) if pendulum_size else None
+                body = _finish_frame_surface(source(body_id) if body_id else atlas,
+                                             source(trim_id) if trim_id else None,
                                              pendulum_size=pendulum_size, background_body=True,
+                                             background_top=background_top,
                                              repair_lip=frame_id.removeprefix("frame:background/")
                                              not in _COMPOSITION_TITLE_COLORS)
                 draw_image(body, OVERFRAME_RECT, target_image=target)
@@ -4809,6 +4841,8 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                     draw_image(target, OVERFRAME_RECT, opacity)
                     close_image(target)
             complete(frame_id)
+            if body_id:
+                complete(body_id)
             complete(border_id)
             if trim_id:
                 complete(trim_id)

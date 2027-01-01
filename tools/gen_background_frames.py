@@ -231,6 +231,13 @@ def extend_patterned_paper(paper: Image.Image) -> Image.Image:
     return background
 
 
+def styled_background_paper(name: str, paper: Image.Image) -> Image.Image:
+    if name in ("zarc", "rebirth"):
+        # Preserve the patterned body between and through the cleared panels.
+        return extend_patterned_paper(paper)
+    return quilt_paper(donor_patches(paper, "stock"), name)
+
+
 def make_styled_frames(output: Path, ygocarder: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     for name in STYLED_FRAMES:
@@ -238,14 +245,30 @@ def make_styled_frames(output: Path, ygocarder: Path) -> None:
         with Image.open(donor) as image:
             paper = image.convert("RGBA")
         aperture = artwork_mask(paper, False, STYLED_ART_RECT)
-        if name in ("zarc", "rebirth"):
-            # Keep the patterned paper intact between panels and inside the rim.
-            background = extend_patterned_paper(paper)
-        else:
-            background = quilt_paper(donor_patches(paper, "stock"), name)
+        background = styled_background_paper(name, paper)
         restore_artwork_trim(background, paper, aperture, 22, 7)
         background.putalpha(aperture)
         save_atlas(background, styled_name_strip(ygocarder, name), output / f"Card-{name}.webp")
+
+
+def make_styled_pendulum_bodies(output: Path) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    for name in STYLED_FRAMES:
+        with Image.open(HIFI_FRAMES / f"Card-style-{name}-monster.webp") as frame:
+            background = styled_background_paper(name, frame.convert("RGBA"))
+        with Image.open(HIFI_FRAMES / f"Card-style-{name}-pendulum.webp") as original:
+            source = original.convert("RGBA")
+        # The main Pendulum panel ends the Large artwork opening at y737.
+        # Move the donor's y743 corner to that edge without rescaling it.
+        donor = Image.new("RGBA", SIZE)
+        donor.paste(source.crop((0, 0, SIZE[0], 245)), (0, 0))
+        donor.paste(source.crop((0, 245, SIZE[0], 711)).resize(
+            (SIZE[0], 460), Image.Resampling.BICUBIC), (0, 245))
+        donor.paste(source.crop((0, 711, SIZE[0], 754)), (0, 705))
+        aperture = artwork_mask(donor, False, (45, 198, 770, 748))
+        restore_artwork_trim(background, donor, aperture, 8, 2)
+        background.putalpha(aperture)
+        background.save(output / f"Card-{name}-pendulum.webp", lossless=True, exact=True, method=6)
 
 
 def make_frames(source: Path, output: Path) -> None:
@@ -281,8 +304,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, nargs="?", help="Directory containing the four sets of source SVGs")
     parser.add_argument("--out", type=Path, default=REPO / "assets/background frames")
+    parser.add_argument("--styled-pendulum", action="store_true", help="Build the five styled Pendulum bodies")
     parser.add_argument("--ygocarder", type=Path, default=YGOCARDER_IMAGES, help="ygocarder public/asset/image directory")
     args = parser.parse_args()
+    if args.styled_pendulum:
+        make_styled_pendulum_bodies(args.out)
+        return
     if args.source is not None:
         make_frames(args.source, args.out)
     make_styled_frames(args.out, args.ygocarder)

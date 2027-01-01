@@ -774,6 +774,25 @@ VERSION_OVERRIDES[("render", PENDULUM_PANEL_SOURCE)] = (
     'pendulum-panels-c6e7c8fa6709-v3', {f"assets/{PENDULUM_PANEL_PATH}": PENDULUM_PANEL_SHA256},
 )
 
+# Shared styled Pendulum bodies packed from the reviewed frame sources.
+PENDULUM_BACKGROUND_VERSION = 'styled-pendulum-backgrounds-1'
+PENDULUM_BACKGROUND_SOURCES = {
+    'border:pendulum-background/raviel': ('background frames/Card-raviel-pendulum.webp',
+        '507ae0747ec1441dfec1d92b815e79b137a493f68092ccee74b4647941b6fe25'),
+    'border:pendulum-background/uria': ('background frames/Card-uria-pendulum.webp',
+        '2522d505eb5e8081dbccd81c7fa44591739a7a5b90d39714f6a0dfa9bf82bd97'),
+    'border:pendulum-background/hamon': ('background frames/Card-hamon-pendulum.webp',
+        'da3bd2bc5fdf9788d87f2ab73be02f48072c377180a1e82a2c12ecb88213dd3e'),
+    'border:pendulum-background/zarc': ('background frames/Card-zarc-pendulum.webp',
+        'f726d20e9aac9adda8cfcc0dcd0ec0aa56888ce5d77bc2d7bb591120b8c750f4'),
+    'border:pendulum-background/rebirth': ('background frames/Card-rebirth-pendulum.webp',
+        '3044aa174ddf8062e7981ab1c823fabd5b4ae6854ec58f8036657cb6cf342df9'),
+}
+VERSION_OVERRIDES.update({
+    ("render", asset_id): (PENDULUM_BACKGROUND_VERSION, {f"assets/{path}": digest})
+    for asset_id, (path, digest) in PENDULUM_BACKGROUND_SOURCES.items()
+})
+
 # Shared reference foil overlays packed by gen_effect_borders.py.
 EFFECT_BORDER_VERSION = "effect-borders-c6e7c8fa6709"
 EFFECT_BORDER_SOURCES = {
@@ -1119,6 +1138,7 @@ def c04_sources() -> list[tuple[str, str, bool]]:
     out += [(aid, rel, False) for aid, (rel, _digest) in ARTWORK_TRIM_SOURCES.items()]
     out += [(aid, rel, False) for aid, (rel, _digest) in EFFECT_BORDER_SOURCES.items()]
     out.append((PENDULUM_PANEL_SOURCE, PENDULUM_PANEL_PATH, False))
+    out += [(aid, rel, False) for aid, (rel, _digest) in PENDULUM_BACKGROUND_SOURCES.items()]
     out += [(aid, rel, False) for aid, (rel, _digest) in NAME_PATTERN_SOURCES.items()]
     return out
 

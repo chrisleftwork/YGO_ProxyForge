@@ -128,6 +128,29 @@ class FittedTextTest(unittest.TestCase):
                         right = [x for x in range(753, 775) if atlas.getpixel((x - 27, tile_y))[3] >= 160]
                         self.assertEqual((left[-1] + 1, right[0]), opening)
 
+    def test_pendulum_background_artwork_keeps_its_width_and_follows_the_active_size(self):
+        model = {"frameType": "pendulum-effect", "cardCategory": "monster", "isPendulum": True}
+        background = {"border": "foil", "showNameBox": True, "opacity": .42}
+        for frame, x_edges, top in (("pendulum-effect", (55, 757), 212), ("raviel", (48, 765), 210)):
+            for size, bottom in (("large", 737), ("medium", 759), ("small", 787)):
+                with self.subTest(frame=frame, size=size):
+                    plan = renderer.composition_draw_plan(dict(model, pendulumSize=size),
+                        background_frame=dict(background, frame=frame))["backgroundFrame"]
+                    self.assertEqual((plan["pendulumSize"], plan["showNameBox"], plan["opacity"]), (size, True, .42))
+                    source = renderer.load_composition_source(plan.get("body", plan["frame"]))
+                    trim = renderer.load_composition_source("border:artwork-foil")
+                    body = renderer._finish_frame_surface(source, trim, pendulum_size=size,
+                        background_body=True, background_top=top, repair_lip="body" not in plan)
+                    xs = [x for x in range(813) if body.getpixel((x, 525))[3] < 128]
+                    ys = [y for y in range(1185) if body.getpixel((405, y))[3] < 128]
+                    self.assertEqual((xs[0], xs[-1] + 1), x_edges)
+                    self.assertEqual(ys, list(range(top if size == "large" else 210, bottom)))
+        non_pendulum = {"frameType": "effect", "cardCategory": "monster", "isPendulum": False}
+        plan = renderer.composition_draw_plan(non_pendulum, background_frame=dict(background, frame="raviel"))
+        self.assertNotIn("body", plan["backgroundFrame"])
+        plan = renderer.composition_draw_plan(non_pendulum, background_frame=dict(background, frame="pendulum-effect"))
+        self.assertEqual(plan["backgroundFrame"]["pendulumSize"], "large")
+
     def test_minimum_size_overflow_and_tight_spacing(self):
         base = {"cardCategory": "monster", "frameType": "pendulum-effect", "isPendulum": True,
                 "pendDesc": "\n".join(f"Sample {i+1}" for i in range(12))}
