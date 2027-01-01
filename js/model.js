@@ -1792,10 +1792,12 @@ export function compositionDrawPlan(model, watermark = null,
   const attribute = String(model.attribute ?? '').toUpperCase();
   const starId = starSourceId(model);
   const icon = SPELL_TRAP_ICON_KEYS.includes(model.spellTrapIcon) ? model.spellTrapIcon : null;
+  const frame = protectedLink
+    ? style === 'auto' ? 'frame:link/protected-base' : `frame:style/${style}/monster`
+    : frameSourceId(model);
   return {
-    frame: protectedLink
-      ? style === 'auto' ? 'frame:link/protected-base' : `frame:style/${style}/monster`
-      : frameSourceId(model),
+    frame,
+    ...(frame.startsWith('frame:style/') ? { styledNameBox: `frame:background/${style}` } : {}),
     ...(backgroundFrame ? { backgroundFrame: {
       frame: `frame:background/${backgroundFrame.frame}`, border: `border:${backgroundFrame.border}`,
       ...(backgroundFrame.showNameBox ? { showNameBox: true } : {}),
@@ -1855,6 +1857,7 @@ export function artworkTrimSourceId(border) {
 function compositionImageEntries(plan, patternId) {
   const entries = [
     [plan.frame, 'frame'],
+    [plan.styledNameBox, 'frame'],
     [plan.backgroundFrame?.frame, 'frame'],
     [plan.backgroundFrame?.border, 'border'],
     [artworkTrimSourceId(plan.backgroundFrame?.border), 'border'],

@@ -426,6 +426,8 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
         "spellTrapIcon": f"icon:{icon}" if fits else None,
         "logo": "logo:effect" if (watermark or {}).get("effectLogo") else None,
     }
+    if plan["frame"].startswith("frame:style/"):
+        plan["styledNameBox"] = f"frame:background/{style}"
     if border != "normal":
         plan["effectBorder"] = f"border:effect-{border}"
     if background_frame is not None:
@@ -472,6 +474,7 @@ def composition_source_entries(model: dict[str, Any], watermark: dict[str, Any] 
     plan = composition_draw_plan(model, watermark, frame_opacity, frame_region_opacity, background_frame)
     entries = [
         (plan["frame"], "frame"),
+        (plan.get("styledNameBox"), "frame"),
         (plan.get("backgroundFrame", {}).get("frame"), "frame"),
         (plan.get("backgroundFrame", {}).get("border"), "border"),
         (_artwork_trim_source_id(plan.get("backgroundFrame", {}).get("border")), "border"),
@@ -725,40 +728,53 @@ def _paint_artwork_trim(pixels, samples, group, baked_link, repair_lip):
     return True
 
 
-def _finish_artwork_trim(frame, texture, *, pendulum_size=None, baked_link=False, background_body=False,
-                         repair_lip=True):
-    if texture is None:
+def _paint_name_box(target, atlas):
+    with atlas.crop((0, CARD_HEIGHT, CARD_WIDTH, _BACKGROUND_FRAME_SIZE[1])) as panel:
+        target.alpha_composite(panel, (0, BACKGROUND_NAME_STRIP_TOP))
+
+
+def _finish_frame_surface(frame, texture, *, pendulum_size=None, baked_link=False, background_body=False,
+                          repair_lip=True, name_box=None):
+    if texture is None and name_box is None:
         return frame.crop(OVERFRAME_RECT) if background_body else frame
     group = _ARTWORK_TRIM_GROUPS.get(pendulum_size, 0)
-    key = (id(frame), id(texture), group, baked_link, background_body, repair_lip)
+    key = (id(frame), id(texture), group, baked_link, background_body, repair_lip, id(name_box))
     with _ARTWORK_TRIM_LOCK:
         cached = _ARTWORK_TRIM_CACHE.get(key)
         if cached is not None:
             _ARTWORK_TRIM_CACHE.move_to_end(key)
-            return cached[2]
+            return cached[-1]
     bounds = (0, _ARTWORK_TRIM_TOP, CARD_WIDTH, _ARTWORK_TRIM_TOP + _ARTWORK_TRIM_SAMPLE_HEIGHT)
-    with frame.crop(bounds) as strip:
-        pixels = bytearray(strip.tobytes())
-    if not _paint_artwork_trim(pixels, texture.tobytes(), group, baked_link, repair_lip):
-        return frame.crop(OVERFRAME_RECT) if background_body else frame
+    pixels = None
+    if texture is not None:
+        with frame.crop(bounds) as strip:
+            pixels = bytearray(strip.tobytes())
+        if not _paint_artwork_trim(pixels, texture.tobytes(), group, baked_link, repair_lip):
+            if name_box is None:
+                return frame.crop(OVERFRAME_RECT) if background_body else frame
+            pixels = None
 
     finished = frame.crop(OVERFRAME_RECT) if background_body else frame.copy()
-    with Image.frombytes("RGBA", (CARD_WIDTH, _ARTWORK_TRIM_SAMPLE_HEIGHT), bytes(pixels)) as painted:
-        finished.paste(painted, bounds[:2])
+    if pixels is not None:
+        with Image.frombytes("RGBA", (CARD_WIDTH, _ARTWORK_TRIM_SAMPLE_HEIGHT), bytes(pixels)) as painted:
+            finished.paste(painted, bounds[:2])
+    if name_box is not None:
+        _paint_name_box(finished, name_box)
     with _ARTWORK_TRIM_LOCK:
-        _ARTWORK_TRIM_CACHE[key] = (frame, texture, finished)
+        _ARTWORK_TRIM_CACHE[key] = (frame, texture, name_box, finished)
         if len(_ARTWORK_TRIM_CACHE) > 4:
             _ARTWORK_TRIM_CACHE.popitem(last=False)
     return finished
 
 
-def _ordinary_frame_with_trim(frame, texture, plan, model):
+def _ordinary_frame_surface(frame, texture, plan, model, name_box):
     asset_id = plan["frame"]
-    return _finish_artwork_trim(
+    return _finish_frame_surface(
         frame, texture, pendulum_size=(model.get("pendulumSize") or "large") if model.get("isPendulum") else None,
         baked_link=(asset_id.startswith("frame:link/") and
                     asset_id != "frame:link/base" and not plan.get("linkProtection")),
         repair_lip=not asset_id.startswith("frame:style/"),
+        name_box=name_box,
     )
 
 
@@ -768,9 +784,9 @@ def load_composition_source(asset_id: str, asset_mode: str = "standard") -> Imag
     border finishes as they are. A source the installed inventory does not have raises
     RequiredSourceUnavailableError; a lossless master that fails to open raises
     LosslessAssetsUnavailableError (as before). Nothing stands in for a missing source."""
-    if asset_id in SHARED_BORDER_SOURCES:
+    if asset_id in SHARED_BORDER_SOURCES or asset_id.startswith("frame:background/"):
         try:
-            return assets.load(asset_id, "shared", prepare_source)
+            return assets.load(asset_id, "shared", lambda kind, image: prepare_source(kind, image, asset_id=asset_id))
         except assets.SourceError as exc:
             raise RequiredSourceUnavailableError(asset_id, exc.reason) from exc
     family = asset_id.partition(":")[0]
@@ -859,7 +875,9 @@ def _effect_panel_rects(model, artwork_trim_width):
 def _frame_region_passes(model, regions, frame_clip, artwork_trim_width=0):
     left, top, width, height = frame_clip or OVERFRAME_RECT
     right = left + width
-    title_rects = [(44, 47, 726, 91)]
+    # Match the browser: the styled bevel includes the bottom row, and Rebirth starts higher.
+    style = model.get("frameStyle") or "auto"
+    title_rects = [(44, 46, 726, 93)] if style == "rebirth" else [(44, 47, 726, 92 if style != "auto" else 91)]
     effect_rects = _effect_panel_rects(model, artwork_trim_width)
     outline_rects = []
     y = top
@@ -1622,7 +1640,8 @@ def render_card_image(
 
     # 2. Frame layer: the stock frame, a Link lit set, the marker-free Link base or a frame style
     texture = sources.get(_artwork_trim_source_id(plan["border"]))
-    frame_img = _ordinary_frame_with_trim(sources[plan["frame"]], texture, plan, model)
+    frame_img = _ordinary_frame_surface(sources[plan["frame"]], texture, plan, model,
+                                        sources.get(plan.get("styledNameBox")))
     if plan.get("effectBorder"):
         with _finish_effect_border(frame_img, sources[plan["effectBorder"]], model,
                                    _PENDULUM_TRIM_WIDTH if texture is not None else 0) as finished:
@@ -4699,14 +4718,13 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                 target = stage if opacity == 1 else own(Image.new("RGBA", (CARD_WIDTH, CARD_HEIGHT)))
                 atlas = source(frame_id)
                 pendulum_size = "large" if frame_id.startswith("frame:background/pendulum-") else None
-                body = _finish_artwork_trim(atlas, source(trim_id) if trim_id else None,
-                                            pendulum_size=pendulum_size, background_body=True,
-                                            repair_lip=frame_id.removeprefix("frame:background/")
-                                            not in _COMPOSITION_TITLE_COLORS)
+                body = _finish_frame_surface(atlas, source(trim_id) if trim_id else None,
+                                             pendulum_size=pendulum_size, background_body=True,
+                                             repair_lip=frame_id.removeprefix("frame:background/")
+                                             not in _COMPOSITION_TITLE_COLORS)
                 draw_image(body, OVERFRAME_RECT, target_image=target)
                 if background.get("showNameBox"):
-                    with atlas.crop((0, CARD_HEIGHT, CARD_WIDTH, _BACKGROUND_FRAME_SIZE[1])) as panel:
-                        target.alpha_composite(panel, (0, BACKGROUND_NAME_STRIP_TOP))
+                    _paint_name_box(target, atlas)
                 pack_key = (border_id, image_variants[border_id]) if pdf is not None else None
                 draw_image(source(border_id), OVERFRAME_RECT, target_image=target, pack_key=pack_key)
                 if target is not stage:
@@ -4729,7 +4747,11 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         stat_ink = ()
         trim_id = _artwork_trim_source_id(plan["border"])
         texture = source(trim_id) if trim_id else None
-        full_frame = _ordinary_frame_with_trim(source(plan["frame"]), texture, plan, model)
+        name_box = plan.get("styledNameBox")
+        full_frame = _ordinary_frame_surface(source(plan["frame"]), texture, plan, model,
+                                              source(name_box) if name_box else None)
+        if name_box:
+            complete(name_box)
         if trim_id:
             complete(trim_id)
         trim_width = _PENDULUM_TRIM_WIDTH if texture is not None else 0

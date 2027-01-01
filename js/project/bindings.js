@@ -1801,10 +1801,26 @@ function checkRequiredTriples(need, listed, declaration, issues) {
 }
 
 const BACKGROUND_FRAME_PREFIX = 'frame:background/';
+const STYLED_FRAME_REQUIREMENT = /^frame:style\/([^/]+)\/(?:monster|link|pendulum(?:\/(?:medium|small))?)$/;
 
-// Earlier writers list the finish but predate one or more shared surfaces,
-// or record the first artwork rail. Migrate only those known old triples.
-async function installedAppearanceRequirements(need, listed, ctx) {
+function styledFrameOf(req) {
+  if (req.kind !== 'frame' || req.version !== 'p05-assets-1339d0bed968') return null;
+  const frame = STYLED_FRAME_REQUIREMENT.exec(req.id)?.[1];
+  return STYLED_BACKGROUND_FRAME_IDS.includes(frame) ? frame : null;
+}
+
+export function mayNeedStyledNameBox(req) {
+  return styledFrameOf(req) !== null;
+}
+
+function checkedBackgroundFrameRow(row, id, version) {
+  return row?.kind === 'frame' && row.id === id && row.version === version &&
+    row.files.length === 1 && row.files[0].path === `assets/${sourcePath(id, VARIANT_SHARED)}`;
+}
+
+// Earlier writers list the finish or styled frame but predate the corresponding
+// shared surface. Only installed reviewed resources may fill those old plans.
+async function installedAppearanceRequirements(need, listed, images, ctx) {
   if (listed === null) return [];
   const byKey = new Map(listed.map((item) => [requireKey(item), item]));
   const appearances = [...need.values()].filter((item) => item.appearance);
@@ -1813,6 +1829,17 @@ async function installedAppearanceRequirements(need, listed, ctx) {
   const changes = appearances.filter((item) => item.appearance.revision > lastListed ||
     (['border:artwork-foil', 'border:artwork-platinum'].includes(item.id) &&
       byKey.get(requireKey(item))?.version === 'artwork-trims-c6e7c8fa6709'));
+  const selected = new Set(images.byEdit.map((row) => row[row.mode]?.backgroundFrame?.frame));
+  const namePanels = new Set(listed.map(styledFrameOf).filter(Boolean));
+  for (const frame of namePanels) {
+    // An explicit background selection already needed its triple in older writers.
+    if (selected.has(frame)) continue;
+    const id = `${BACKGROUND_FRAME_PREFIX}${frame}`;
+    const key = requireKey({ kind: 'frame', id });
+    if (byKey.has(key) || !need.has(key)) continue;
+    const row = ctx.declaration?.get(key);
+    if (checkedBackgroundFrameRow(row, id, 'background-frames-4')) changes.push(row);
+  }
   if (changes.length === 0) return [];
   const authority = await loadCheckedLosslessAuthority();
   if (ctx.signal?.aborted) throw new ProjectError('cancelled');
@@ -1846,8 +1873,7 @@ async function installedBackgroundFrameRequirements(requires, ctx) {
   const installed = [];
   for (const req of legacy) {
     const row = ctx.declaration?.get(requireKey(req));
-    if (row?.version !== replacementBackgroundFrameVersion(req) || row.kind !== req.kind || row.id !== req.id ||
-        row.files.length !== 1 || row.files[0].path !== `assets/${sourcePath(req.id, VARIANT_SHARED)}`) continue;
+    if (!checkedBackgroundFrameRow(row, req.id, replacementBackgroundFrameVersion(req))) continue;
     installed.push(Object.freeze({ kind: req.kind, id: req.id, version: row.version }));
   }
   return Object.freeze(installed);
@@ -2313,7 +2339,7 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   const assetNeed = deriveAssetRequirements(records, owners, ctx, assetContext);
   const listedAssets = mode === 'open' ? parts.requires.filter((r) => r.kind !== 'data') : null;
   const installedAppearances = detachedOpen
-    ? await installedAppearanceRequirements(assetNeed, listedAssets, ctx) : [];
+    ? await installedAppearanceRequirements(assetNeed, listedAssets, records.images, ctx) : [];
   const assetIssues = new Issues(mode);
   let checkedAssets = listedAssets;
   if (installedAppearances.length) {

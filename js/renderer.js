@@ -1053,7 +1053,9 @@ function effectPanelRects(model, artworkTrimWidth) {
 function frameRegionPasses(model, regions, frameClip, artworkTrimWidth) {
   const [left, top, width, height] = frameClip ?? OVERFRAME_RECT;
   const right = left + width;
-  const titleRects = [[44, 47, 726, 91]];
+  // The styled bevel reaches the bottom row; Rebirth's painted panel also starts one row higher.
+  const styled = model.frameStyle && model.frameStyle !== 'auto';
+  const titleRects = [model.frameStyle === 'rebirth' ? [44, 46, 726, 93] : [44, 47, 726, styled ? 92 : 91]];
   const effectRects = effectPanelRects(model, artworkTrimWidth);
   // Tile the remainder around the two panel masks. Each native pixel belongs
   // to one pass, so equal opacities cannot stack or leave a gap.
@@ -1109,12 +1111,20 @@ function artworkTrimCoordinate(position, start, end, sourceStart, sourceEnd) {
     (position - start - corner) * (sourceEnd - sourceStart - 2 * corner) / (end - start - 2 * corner));
 }
 
-function finishArtworkTrim(frame, texture, pendulumSize, { bakedLink = false, backgroundBody = false, repairLip = true } = {}) {
-  if (!frame || !texture) return frame;
+function paintNameBox(ctx, atlas) {
+  ctx.drawImage(atlas, 0, CARD_HEIGHT, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT,
+    0, BACKGROUND_NAME_STRIP_TOP, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT);
+}
+
+function finishFrameSurface(frame, texture, pendulumSize, {
+  bakedLink = false, backgroundBody = false, repairLip = true, nameBox = null,
+} = {}) {
+  if (!frame || (!texture && !nameBox)) return frame;
   const group = ARTWORK_TRIM_GROUPS[pendulumSize] ?? 0;
   const cached = artworkTrimCache.findIndex((entry) =>
     entry.frame === frame && entry.texture === texture && entry.group === group &&
-    entry.bakedLink === bakedLink && entry.backgroundBody === backgroundBody && entry.repairLip === repairLip);
+    entry.bakedLink === bakedLink && entry.backgroundBody === backgroundBody && entry.repairLip === repairLip &&
+    entry.nameBox === nameBox);
   if (cached >= 0) {
     const [entry] = artworkTrimCache.splice(cached, 1);
     artworkTrimCache.push(entry);
@@ -1125,17 +1135,20 @@ function finishArtworkTrim(frame, texture, pendulumSize, { bakedLink = false, ba
   const ctx = finished.getContext('2d', { willReadFrequently: true });
   if (backgroundBody) ctx.drawImage(frame, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
   else ctx.drawImage(frame, 0, 0, CARD_WIDTH, CARD_HEIGHT);
-  const pixels = ctx.getImageData(0, ARTWORK_TRIM_TOP, CARD_WIDTH, ARTWORK_TRIM_SAMPLE_HEIGHT);
-  let samples = artworkTrimTextures.get(texture);
-  if (!samples) {
-    const sampleCtx = inkCanvas(CARD_WIDTH, 9 * ARTWORK_TRIM_SLOT_HEIGHT).getContext('2d');
-    sampleCtx.drawImage(texture, 0, 0);
-    samples = sampleCtx.getImageData(0, 0, CARD_WIDTH, 9 * ARTWORK_TRIM_SLOT_HEIGHT).data;
-    artworkTrimTextures.set(texture, samples);
+  if (texture) {
+    const pixels = ctx.getImageData(0, ARTWORK_TRIM_TOP, CARD_WIDTH, ARTWORK_TRIM_SAMPLE_HEIGHT);
+    let samples = artworkTrimTextures.get(texture);
+    if (!samples) {
+      const sampleCtx = inkCanvas(CARD_WIDTH, 9 * ARTWORK_TRIM_SLOT_HEIGHT).getContext('2d');
+      sampleCtx.drawImage(texture, 0, 0);
+      samples = sampleCtx.getImageData(0, 0, CARD_WIDTH, 9 * ARTWORK_TRIM_SLOT_HEIGHT).data;
+      artworkTrimTextures.set(texture, samples);
+    }
+    if (paintArtworkTrim(pixels.data, samples, group, bakedLink, repairLip)) ctx.putImageData(pixels, 0, ARTWORK_TRIM_TOP);
+    else if (!nameBox) return frame;
   }
-  if (!paintArtworkTrim(pixels.data, samples, group, bakedLink, repairLip)) return frame;
-  ctx.putImageData(pixels, 0, ARTWORK_TRIM_TOP);
-  artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, repairLip, finished });
+  if (nameBox) paintNameBox(ctx, nameBox);
+  artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, repairLip, nameBox, finished });
   if (artworkTrimCache.length > 4) artworkTrimCache.shift();
   return finished;
 }
@@ -1234,9 +1247,10 @@ function finishEffectBorder(frame, atlas, model, artworkTrimWidth, makeCanvas) {
 function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = inkCanvas) {
   const trim = artworkTrimSourceId(plan.border);
   const texture = trim ? image(trim) : null;
-  const frame = finishArtworkTrim(image(plan.frame), texture, model.isPendulum ? model.pendulumSize ?? 'large' : null, {
+  const frame = finishFrameSurface(image(plan.frame), texture, model.isPendulum ? model.pendulumSize ?? 'large' : null, {
     bakedLink: plan.frame.startsWith('frame:link/') && plan.frame !== 'frame:link/base' && !plan.linkProtection,
     repairLip: !plan.frame.startsWith('frame:style/'),
+    nameBox: plan.styledNameBox ? image(plan.styledNameBox) : null,
   });
   const effectTrimWidth = texture ? PENDULUM_TRIM_WIDTH : 0;
   const finished = plan.effectBorder && (plan.frameRegions?.effect ?? opacity) > 0
@@ -2392,14 +2406,11 @@ function drawArtworkBackgroundFrame(ctx, plan, image, makeCanvas = inkCanvas) {
   const atlas = image(frame);
   const pendulumSize = frame.startsWith('frame:background/pendulum-') ? 'large' : null;
   const backgroundType = frame.slice('frame:background/'.length);
-  const body = finishArtworkTrim(atlas, trim ? image(trim) : null, pendulumSize, {
+  const body = finishFrameSurface(atlas, trim ? image(trim) : null, pendulumSize, {
     backgroundBody: true, repairLip: !FRAME_STYLE_KEYS.includes(backgroundType),
   });
   target.drawImage(body, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
-  if (showNameBox) {
-    target.drawImage(atlas, 0, CARD_HEIGHT, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT,
-      0, BACKGROUND_NAME_STRIP_TOP, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT);
-  }
+  if (showNameBox) paintNameBox(target, atlas);
   renderBorderLayer(target, image(border), 1);
   if (layer) {
     ctx.save();

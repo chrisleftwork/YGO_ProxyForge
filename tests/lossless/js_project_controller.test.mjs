@@ -396,6 +396,60 @@ test('Open verifies and upgrades artwork trims and Save writes the current mater
     ? Uint8Array.of(17) : installedReader(path) }), rejection('hash'));
 });
 
+test('Open supplies the shared name box of an older styled frame and retains exact material checks', async () => {
+  const root = new URL('../../', import.meta.url);
+  const raw = await readFile(new URL('assets/runtime-resources.json', root));
+  const declaration = readDeclaration(JSON.parse(raw));
+  const records = currentSourcedCustomRecords({ original: { state: 'digits', digits: '0089631139' } });
+  const ids = ['frame:style/zarc/monster', 'frame:background/zarc'];
+  const plan = ids.map((id) => ({ kind: 'frame', id }));
+  const requirements = plan.map(({ kind, id }) => ({ kind, id, version: declaration.get(`${kind}\0${id}`).version }));
+  const [style, nameBox] = requirements;
+  const readInstalled = async (path) => Uint8Array.from(await readFile(new URL(path, root)));
+  const context = {
+    declaration, declarationSha256: createHash('sha256').update(raw).digest('hex'),
+    readFile: readInstalled, validators: validators(), assetRequirements: () => plan,
+  };
+  const manifest = (document, requires) => buildManifest({ records: document, attachments: [], requires });
+  const open = (requires, ctx = context, document = records) => checkOpenDocument(validateManifest(
+    manifest(document, requires)), ctx);
+
+  const restored = await open([style], context, { ...records, quality: { assetMode: 'lossless' } });
+  assert.deepEqual(restored.checked.installedAppearances, [nameBox]);
+  assert.deepEqual(restored.parts.requires, [style]);
+  const restoredPanel = restored.checked.verifiedMaterials.imageEntries.find(({ id }) => id === nameBox.id);
+  assert.equal(restoredPanel.version, nameBox.version);
+  assert.equal(restoredPanel.sha256, createHash('sha256').update(await readInstalled(restoredPanel.path)).digest('hex'));
+  const panelReads = restored.checked.verifiedMaterials.restore.sourceReads.filter(({ assetId }) => assetId === nameBox.id);
+  assert.deepEqual(panelReads.map(({ variant, reason }) => [variant, reason]), [['shared', null]]);
+
+  const saved = await checkDocument({ ...restored.parts, requires: null }, { ...context, mode: 'save' });
+  assert.deepEqual(saved.requires, [nameBox, style]);
+  assert.equal((await open(saved.requires)).checked.installedAppearances, undefined);
+
+  const { controller } = fixture({
+    host: {
+      env: { validators: context.validators, assetRequirements: context.assetRequirements, readFile: readInstalled },
+      prepare: async (candidate) => {
+        const { installedAppearances, verifiedMaterials } = candidate.checked;
+        assert.deepEqual(installedAppearances, [nameBox]);
+        const panel = verifiedMaterials.imageEntries.find(({ id }) => id === nameBox.id);
+        assert.deepEqual(verifiedMaterials.copyBytes(panel), await readInstalled(panel.path));
+        return candidate;
+      },
+    },
+    ui: { dialog: async () => 'replace' },
+  });
+  assert.equal(await controller.open(new Blob(archiveParts({ manifest: manifest(records, [style]), images: [] }))), true);
+
+  const rejects = (reason) => (error) => error instanceof ProjectError && error.code === 'requires' &&
+    error.details.reason === reason;
+  await assert.rejects(open([], context), rejects('missing-triple'));
+  await assert.rejects(open([style], { ...context, declarationSha256: '0'.repeat(64) }), rejects('missing-triple'));
+  await assert.rejects(open([style], { ...context, readFile: (path) => path === restoredPanel.path
+    ? Uint8Array.of(17) : readInstalled(path) }), rejects('hash'));
+});
+
 test('Save clears its artwork pending notice and a fresh click downloads after settlement', async () => {
   let pending = 'cardArtworkLabel';
   let status = null;
