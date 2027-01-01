@@ -13,7 +13,8 @@
  *   readDeclaration, verifyRequirements  installed resources (assets/runtime-resources.json, P08)
  *
  * parts = { version, settingsRevision, records: { deck, selection, …, settings } (each the record's `data`),
- *           attachments: [{ id, mime, byteLength, widthPx, heightPx }], requires: [{ kind, id, version }] }
+ *           attachments: [{ id, mime, byteLength, widthPx, heightPx }], requires: [{ kind, id, version }],
+ *           studio? (independently versioned, outside the render records) }
  *
  * Nothing here repairs, defaults or guesses: a value is either exactly valid or the whole document
  * is refused with a ProjectError naming the record, the owner and the reason. Save collects every
@@ -23,6 +24,7 @@
 
 import { DEFAULT_PDF_IMAGE_FORMAT, PDF_IMAGE_FORMAT_CONTROL } from '../settings.js';
 import { ProjectError, parseStrictJson, checkLimit } from './archive.js';
+import { validateCutoutStudio } from './cutout.js';
 import { hasImageMaterialCustody } from './controller.js';
 import { validateDeck, defaultKeyOf, DeckStateError, SECTIONS, KINDS } from '../deck_state.js';
 import { formatSetCode } from '../catalog.js';
@@ -191,6 +193,8 @@ export function validateManifest(tree, { forSave = false, allowConvertedOpen = f
   }
   const revisions = projectRevisions(version);
   const keys = ['format', 'version', 'records', 'attachments', 'requires'];
+  const hasStudio = version !== LEGACY_PROJECT_VERSION && own(tree, 'studio');
+  if (hasStudio) keys.push('studio');
   for (const key of Object.keys(tree)) {
     if (!keys.includes(key)) throw new ProjectError('envelope', { field: key, reason: 'unknown-field' });
   }
@@ -231,7 +235,11 @@ export function validateManifest(tree, { forSave = false, allowConvertedOpen = f
 
   const attachments = checkAttachmentRows(tree.attachments);
   const requires = checkRequireTriples(tree.requires, 'requires');
+  if (hasStudio && (!isRecord(tree.studio) || tree.studio.v !== 1)) {
+    throw new ProjectError('slot-version', { slot: 'studio', found: tree.studio?.v });
+  }
   return { version, records: data, attachments, requires,
+    ...(hasStudio ? { studio: validateCutoutStudio(tree.studio) } : {}),
     ...(forSave || version === CONVERTED_PROJECT_VERSION ? { settingsRevision: revisions.settingsRevision } : {}) };
 }
 
@@ -281,10 +289,11 @@ function checkRequireTriples(rows, field) {
 const requireKey = ({ kind, id }) => `${kind}\u0000${id}`;
 
 /** The manifest of a checked document, records in slot order. */
-export function buildManifest({ version = PROJECT_VERSION, settingsRevision, records, attachments, requires }) {
+export function buildManifest({ version = PROJECT_VERSION, settingsRevision, records, attachments, requires, studio }) {
   if (version === LEGACY_PROJECT_VERSION) throw new ProjectError('version', { found: version });
   const revisions = checkedRevisions(version, settingsRevision);
   const out = { format: PROJECT_FORMAT, version, records: {}, attachments, requires };
+  if (studio !== undefined) out.studio = studio;
   for (const slot of SLOTS) {
     const data = records[slot];
     const v = slot === 'text' && isRecord(data) && own(data, 'savedProviderText')
@@ -1240,8 +1249,8 @@ export function globalControlValuesOf(records, current = {}) {
 // ---------------------------------------------------------------------------------------------
 // Producer records: structure and joins here, values by the producer's validator
 
-/** The settings and image references to attachments, as { attachmentId, slot, path, owner }, in record order. */
-export function attachmentRefs(records) {
+/** Original image references in record order, including any retained solely by Studio. */
+export function attachmentRefs(records, studio) {
   const refs = [];
   const add = (attachmentId, slot, path, owner) => refs.push({ attachmentId, slot, path, owner });
   const images = records.images;
@@ -1262,6 +1271,12 @@ export function attachmentRefs(records) {
   }
   const back = isRecord(records.settings) ? records.settings.back : null;
   if (isRecord(back) && isString(back.attachmentId)) add(back.attachmentId, 'settings', 'data.back.attachmentId', { role: 'back' });
+  if (studio) {
+    const owners = new Map(studio.drafts.map(({ attachmentId, tileId }) => [attachmentId, { tileId }]));
+    studio.sources.forEach(({ attachmentId }, index) => {
+      add(attachmentId, 'studio', `studio.sources[${index}].attachmentId`, owners.get(attachmentId) ?? {});
+    });
+  }
   return refs;
 }
 
@@ -2227,13 +2242,26 @@ async function checkRevision(parts, ctx, { imagesRevision, settingsRevision }, {
   checkLinkBases(issues, owners, records.images);
 
   // Attachment closure: every reference has a row, every row is referenced
-  const rows = new Set(parts.attachments.map((a) => a.id));
+  const rows = new Map(parts.attachments.map((a) => [a.id, a]));
+  const { studio } = parts;
+  if (studio) {
+    const check = slotChecker(issues, 'studio');
+    studio.drafts.forEach(({ tileId }, i) => {
+      if (!owners.tiles.has(tileId)) check.bad(`studio.drafts[${i}].tileId`, 'dangling', { tileId });
+    });
+    studio.sources.forEach(({ attachmentId, mime, width, height, byteLength }, i) => {
+      const row = rows.get(attachmentId);
+      if (row && (row.mime !== mime || row.widthPx !== width || row.heightPx !== height || row.byteLength !== byteLength)) {
+        check.bad(`studio.sources[${i}]`, 'identity', { attachmentId });
+      }
+    });
+  }
   const used = new Set();
-  for (const ref of attachmentRefs(records)) {
+  for (const ref of attachmentRefs(records, studio)) {
     used.add(ref.attachmentId);
     if (!rows.has(ref.attachmentId)) issues.add('attachment-missing', { ...ref, ...ref.owner });
   }
-  for (const id of rows) if (!used.has(id)) issues.add('attachment-unreferenced', { attachmentId: id });
+  for (const id of rows.keys()) if (!used.has(id)) issues.add('attachment-unreferenced', { attachmentId: id });
 
   // Every non-empty document needs an actual producer resource plan. Check for its
   // absence before reading any installed resource, even though the plan runs later.

@@ -26,6 +26,18 @@ if not exist ".venv\Scripts\python.exe" (
     )
 )
 
+if /I "%~1"=="--cutout" (
+    ".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"
+    if errorlevel 1 (
+        echo CutOut automatic models require a Python 3.12+ environment with compatible wheels.
+        echo Move the existing .venv folder aside, create a new .venv with Python 3.12+, and rerun this command.
+        exit /b 1
+    )
+    ".venv\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements-cutout.txt
+    if errorlevel 1 exit /b 1
+    exit /b 0
+)
+
 if not exist ".venv\.deps_installed" (
     echo [2/2] Installazione librerie Python ^(solo al primo avvio^)...
     ".venv\Scripts\python.exe" -m pip install --upgrade pip
@@ -36,6 +48,12 @@ if not exist ".venv\.deps_installed" (
         exit /b 1
     )
     type nul > ".venv\.deps_installed"
+) else (
+    ".venv\Scripts\python.exe" -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('python_multipart') is None)"
+    if errorlevel 1 (
+        ".venv\Scripts\python.exe" -m pip install --retries 0 --timeout 5 --no-input -r requirements.txt
+        if errorlevel 1 echo CutOut inference and native PNG export need the local dependency update. Retry when online.
+    )
 )
 
 ".venv\Scripts\python.exe" run_local.py

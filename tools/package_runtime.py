@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -936,23 +937,24 @@ CREDITS_PATH = "assets/CREDITS.txt"
 REQUIRED_APP_FILES = ("index.html", "catalog.json", "token_stats.json", "edison_errata.json", "LICENSE",
                       "js/app.js", "js/reference_tokens.js", "js/offline_catalog_model.js",
                       "css/style.css", DECLARATION_PATH, HISTORY_EXPECTATION_PATH, CREDITS_PATH)
-PORTABLE_EXTRA_FILES = ("requirements.txt", "run_local.py", "start-local.sh", "Start-Local-Windows.bat",
+PORTABLE_EXTRA_FILES = ("requirements.txt", "requirements-cutout.txt", "run_local.py", "start-local.sh", "Start-Local-Windows.bat",
                         "README.md", "README.it.md", "README.fr.md", "README.de.md", "README.pt.md")
 PORTABLE_EXECUTABLES = ("start-local.sh",)
 NATIVE_SOURCE_FILES = ("run_local.py",)
+NATIVE_CUTOUT_MODULES = ("python_multipart", "numpy", "onnxruntime")
 PYINSTALLER_HIDDEN_IMPORTS = ("uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto",
-                              "uvicorn.lifespan.on")
+                              "uvicorn.lifespan.on", *NATIVE_CUTOUT_MODULES)
 
 # Names that must never appear in the app payload or a Portable package, compared case-insensitively per segment.
 FORBIDDEN_SEGMENTS = (".git", ".github", ".ds_store", "thumbs.db", "desktop.ini", "__pycache__", "node_modules",
                       ".venv", ".venv-tools", "cache", "tests", "tools", "format-card-pools", "reference-history",
                       "planning", "evidence", "private", ".env", ".idea", ".vscode")
-FORBIDDEN_SUFFIXES = (".pyc", ".pyo", ".pem", ".key", ".p12", ".pfx", ".log", ".pfproject", ".swp")
+FORBIDDEN_SUFFIXES = (".pyc", ".pyo", ".pem", ".key", ".p12", ".pfx", ".log", ".pfproject", ".swp", ".onnx")
 # The PyInstaller runtime beside a native app legitimately holds .pyc archives, a CA bundle (.pem) and library
 # data, so only these names are refused there.
 NATIVE_FORBIDDEN_SEGMENTS = (".git", ".github", ".ds_store", "thumbs.db", "desktop.ini", "format-card-pools",
                              "reference-history", "planning", ".env", ".venv", "node_modules")
-NATIVE_FORBIDDEN_SUFFIXES = (".pfproject", ".log", ".key", ".p12", ".pfx")
+NATIVE_FORBIDDEN_SUFFIXES = (".pfproject", ".log", ".key", ".p12", ".pfx", ".onnx")
 WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.IGNORECASE)
 
 FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"ttcf", b"wOFF", b"wOF2")
@@ -2256,6 +2258,9 @@ def build_native(plan: Plan, work: Path) -> Path:
         raise PackagingError("the Windows bundle must be built on Windows")
     if plan.target == "macOS" and sys.platform != "darwin":
         raise PackagingError("the macOS bundle must be built on macOS")
+    missing = [name for name in NATIVE_CUTOUT_MODULES if importlib.util.find_spec(name) is None]
+    if missing:
+        raise PackagingError(f"Native CutOut dependencies are missing: {', '.join(missing)}")
     app = work / "app"
     src = work / "src"
     stage(plan, app)

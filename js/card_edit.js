@@ -634,6 +634,22 @@ function releaseWorkspace() {
 function wireWorkspace() {
   dom.detailsTab.addEventListener('click', () => selectEditorPanel(false));
   dom.artworkTab.addEventListener('click', () => selectEditorPanel(true));
+  dom.cutoutBtn?.addEventListener('click', async () => {
+    const item = editingItem;
+    const owner = workspace;
+    try {
+      const opening = currentCutoutOpening(item);
+      if (!opening) throw new ArtStateError('unavailable');
+      setArtNotice(dom.artCommitNotice, null);
+      const opened = await host.openCutout({
+        item, opening, invoker: dom.cutoutBtn, anchor: dom.preview,
+        entry: custom?.context === 'copy' ? 'duplicate' : custom ? 'custom' : 'edit',
+      });
+      if (opened === false && workspace === owner) setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
+    } catch {
+      if (owner === workspace && editingItem === item) setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
+    }
+  });
   dom.undo.addEventListener('click', () => restoreEdit('undo'));
   dom.redo.addEventListener('click', () => restoreEdit('redo'));
   dom.form.addEventListener('focusout', () => { if (workspace) workspace.group = null; });
@@ -984,7 +1000,7 @@ function draftPendulumSize(base) {
   return Object.hasOwn(source, 'pendulumSize') ? source.pendulumSize : 'large';
 }
 
-function backgroundFrameFor(frameType) {
+export function backgroundFrameFor(frameType) {
   if (frameType === 'legendary-stats') return 'legendary';
   if (frameType === 'token-no-stats') return 'token';
   if (frameType === 'spell-icon') return 'spell';
@@ -1279,8 +1295,19 @@ function syncSaveButton() {
   dom.nameStyle.inert = inert;
   dom.previewControls.inert = inert;
   dom.pendulumSize.inert = inert;
+  if (dom.cutoutBtn) dom.cutoutBtn.disabled = !host.openCutout || unavailable || !artOpening?.ready ||
+    artOpening.waiting || Boolean(artBlocked);
   dom.saveBtn.disabled = unavailable ||
     Boolean(artOpening && (!artOpening.ready || artBlocked)) || !checkedPreviewReady();
+}
+
+/** Bind the existing form, including a prospective creator or an uncommitted split. */
+export function currentCutoutOpening(item = editingItem) {
+  const bound = artOpening;
+  if (!item || item !== editingItem || !bound?.ready || !workspace?.fields) return null;
+  const revision = draftRevision;
+  return artEditor.cutoutOpening(() => bound === artOpening && revision === draftRevision &&
+    !bound.waiting && !saving && !workspace?.restoring && !custom?.upload && !custom?.prospective?.pending);
 }
 
 // The composition source family of each image-bearing picker.
@@ -1698,7 +1725,7 @@ async function drawPreview() {
           exact,
         } : null;
         publishedPreview = exact ? { item, deckInstance: editingDeckInstance, key } : null;
-        cardsEditPreview = exact && bound?.ready && model.art?.mode === 'overframe' && assertCurrent ? {
+        cardsEditPreview = exact && bound?.ready && model.art && assertCurrent ? {
           current: () => current() && currentGeneration() && lang === host.getLang(),
           key, assertCurrent, generations,
         } : null;
@@ -3315,6 +3342,7 @@ async function resetAllEdits() {
  *   onChange: (cardId: string) => Promise<void>,
  *   onClosed?: () => void,
  *   getArtSource?: (item: object) => object|null,
+ *   openCutout?: (request: object) => Promise<boolean>,
  *   renewArtSource?: (item: object, source: object) => object|null|undefined,
  *   requiresArtSource?: (item: object) => boolean,
  *   commitArtEdits?: (submission: object) => Promise<{ok: boolean, reason?: string}>,
@@ -3339,6 +3367,7 @@ export function initCardEditDialog(options) {
   dom.previewControls = $('card-edit-preview-controls');
   dom.detailsTab = $('card-edit-details-tab');
   dom.artworkTab = $('card-edit-artwork-tab');
+  dom.cutoutBtn = $('card-edit-cutout-btn');
   dom.undo = $('card-edit-undo');
   dom.redo = $('card-edit-redo');
   dom.editFields = dom.form.querySelector('.card-edit-fields');

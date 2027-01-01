@@ -4,7 +4,6 @@ import asyncio
 import base64
 import hashlib
 import io
-import ipaddress
 import json
 import logging
 import math
@@ -24,6 +23,11 @@ from fastapi.staticfiles import StaticFiles
 from . import assets
 from .config import (CLIENT_DIR, NATIVE_OPTIONAL_DECLARATION_SHA256, NATIVE_OPTIONAL_EXPECTATION_SHA256,
                      AssetModeError, AssetPlanError, lossless_assets_available, normalize_asset_mode)
+from .cutout_executor import CutoutExecutor, CutoutExecutorBusy
+from .cutout_export import router as cutout_export_router
+from .cutout_inference import (CUTOUT_PREFIX, CutoutLocalBoundary, InferenceWorker,
+                              create_inference_router, local_loopback_authorities)
+from .cutout_models import ModelStore, create_model_router
 from .deviantart import router as deviantart_router
 from .pdf_builder import (ArtworkUnavailableError, Job, NativeServerOperations, PAPER_SIZES_MM, PdfRequestError, _checked_freeze, _checked_plain,
                           _unique_json_object, build_deck_pdf, parse_job)
@@ -71,14 +75,8 @@ def _native_v2_first_party_origin(scope):
                 or scope["query_string"] != b"" or type(scope.get("raw_path")) is not bytes
                 or scope["raw_path"] != scope["path"].encode("ascii")):
             raise PdfRequestError("The checked native request origin is not valid.")
-        client, server = scope["client"], scope["server"]
-        if (not isinstance(client, (tuple, list)) or len(client) != 2
-                or not isinstance(server, (tuple, list)) or len(server) != 2
-                or type(client[0]) is not str or type(server[0]) is not str
-                or type(client[1]) is not int or not 1 <= client[1] <= 65535
-                or not ipaddress.ip_address(client[0]).is_loopback
-                or not ipaddress.ip_address(server[0]).is_loopback
-                or type(server[1]) is not int or not 1 <= server[1] <= 65535):
+        authorities = local_loopback_authorities(scope["client"], scope["server"])
+        if not authorities:
             raise PdfRequestError("The checked native request origin is not valid.")
         required = {b"host", b"origin", b"sec-fetch-site", b"sec-fetch-mode",
                     b"sec-fetch-dest", b"content-type"}
@@ -96,10 +94,6 @@ def _native_v2_first_party_origin(scope):
                 values[name] = pair[1].decode("ascii", errors="strict")
         if set(values) != required:
             raise PdfRequestError("The checked native request origin is not valid.")
-        port = server[1]
-        authorities = {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
-        if port == 80:
-            authorities.update(("localhost", "127.0.0.1", "[::1]"))
         host = values[b"host"]
         if (host not in authorities or values[b"origin"] != "http://" + host
                 or values[b"sec-fetch-site"] != "same-origin"
@@ -2575,6 +2569,31 @@ async def close_single_export_pdf():
 
 
 app.include_router(deviantart_router)
+
+_cutout_models = ModelStore()
+_cutout_executor = CutoutExecutor(lambda threads: InferenceWorker(_cutout_models, threads))
+
+
+async def _unload_cutout_idle(_model_id):
+    try:
+        await _cutout_executor.close_idle()
+    except CutoutExecutorBusy:
+        return False
+    return True
+
+
+@app.on_event("shutdown")
+async def close_cutout():
+    try:
+        await _cutout_executor.shutdown()
+    finally:
+        await _cutout_models.close()
+
+
+app.add_middleware(CutoutLocalBoundary)
+app.include_router(create_model_router(_cutout_models, unload_idle=_unload_cutout_idle), prefix=CUTOUT_PREFIX)
+app.include_router(create_inference_router(_cutout_models, _cutout_executor), prefix=CUTOUT_PREFIX)
+app.include_router(cutout_export_router, prefix=CUTOUT_PREFIX)
 
 if CLIENT_DIR.exists():
     app.mount("/", StaticFiles(directory=str(CLIENT_DIR), html=True), name="client")

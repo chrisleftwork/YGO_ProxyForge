@@ -35,6 +35,8 @@ import {
   cloneGroupImages,
   copyImageBase as copyBase,
   cropOf,
+  cutoutPlacement,
+  cutoutRoles,
   defaultGroupImages,
   defaultLayer,
   drawingImageBase,
@@ -51,6 +53,7 @@ import {
   panLimits,
   placeLayer,
   sameGroupImages,
+  seedExtendedArt,
   validImageBase,
   validateImagesRecord,
   hasUploadedForeground,
@@ -79,6 +82,38 @@ const sameAttachment = (row, observed) => attachmentFields.every((key) => row[ke
 // identifies that opening's source without handing its mutable store to the host.
 const editorSources = new WeakMap();
 const prospectiveDrafts = new WeakMap();
+
+// Keep bytes in the art store until Studio actually needs the one selected picture.
+function cutoutSource({ store, base, group, cutoutOriginalId }, isCurrent) {
+  const describe = (id) => {
+    const { mime, byteLength, widthPx, heightPx } = store.row(id);
+    return Object.freeze({ attachmentId: id, mime, byteLength, width: widthPx, height: heightPx });
+  };
+  const foregroundId = group.foreground?.attachmentId ?? null;
+  const baseOriginal = base ? describe(base.attachmentId) : null;
+  // An upload replaces the working source even on catalog cards. The app can
+  // resolve a prior Studio result through the original retained for that tile.
+  const id = cutoutOriginalId ?? foregroundId ?? base?.attachmentId;
+  if (!id) return null;
+  return {
+    original: id === base?.attachmentId ? baseOriginal : describe(id),
+    backgroundOriginal: group.background ? describe(group.background.attachmentId) : null,
+    baseOriginal, foregroundId, cutoutOriginalId,
+    occupied: Object.freeze({ foreground: Boolean(group.foreground), background: Boolean(group.background) }),
+    isCurrent,
+    readOriginal() {
+      if (!isCurrent()) throw new ArtStateError('changed', { reason: 'cutout-source' });
+      return store.blob(id);
+    },
+  };
+}
+
+export function readCutoutSource(token) {
+  const owner = editorSources.get(token);
+  if (!owner?.isCurrent()) return null;
+  return Object.freeze(cutoutSource(owner, owner.isCurrent));
+}
+
 // A restored original attests a checked stage and transfer. The installed
 // source owner retains its own bytes and currentness after the stage retires.
 const restoredOriginalTransfers = new WeakMap();
@@ -389,6 +424,30 @@ export function createDocumentArt(store, { label = 'deck' } = {}) {
     urlOf: (attachmentId) => holder.url(attachmentId),
     /** The C03 attachment row { id, mime, byteLength, widthPx, heightPx } of an original */
     rowOf: (attachmentId) => store.row(attachmentId),
+
+    /** One publication check for a synchronous filmstrip list. Each later read checks anew. */
+    cutoutSources(doc, requirePublished) {
+      requirePublished();
+      requireSettled();
+      const generation = recordGeneration;
+      const isCurrent = () => {
+        try {
+          requirePublished();
+          return !released && !captures.size && generation === recordGeneration;
+        } catch {
+          return false;
+        }
+      };
+      const sources = new Map();
+      for (const { tileId, editGroupId } of tilesOf(doc)) {
+        if (!bases.has(tileId)) continue;
+        const source = cutoutSource({
+          store, base: bases.get(tileId), group: groups.get(editGroupId) ?? defaultGroupImages(),
+        }, isCurrent);
+        if (source) sources.set(tileId, Object.freeze(source));
+      }
+      return sources;
+    },
 
     /** The C07 record for Save Project (throws 'missing-base' while a base is not captured) */
     record: (owners) => imagesRecordOf({ baseOf: self.baseOf, groupOf: (id) => groups.get(id) }, owners),
@@ -731,6 +790,7 @@ export async function prepareProspectiveArtSource(proposal, {
     });
     editorSources.set(token, {
       store, base: { artworkId: null, attachmentId: baseId }, group, isCurrent: current, parentDoc,
+      cutoutOriginalId: duplicateArt?.replaceForeground ? null : previous?.cutoutOriginalId,
       localForegroundOnly: Boolean(duplicateArt && card.sourceId != null),
     });
     signal.addEventListener('abort', onAbort, { once: true });
@@ -1029,6 +1089,7 @@ export async function prepareLiveDocumentArt(doc, {
   const publication = Object.freeze({
     doc,
     operation,
+    cutoutSources: () => art.cutoutSources(doc, requireEditorPublication),
     editorSource(tileId, editGroupId, { convertedPlacement } = {}) {
       requireEditorPublication();
       return art.editorSource(doc, tileId, editGroupId, {
@@ -1685,28 +1746,11 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     render();
   }
 
-  function seedExtendedArt() {
-    const values = session.group.overframe;
-    if (values.extendedInitialized) return;
-    values.extendedInitialized = true;
-    // Saved pre-link drafts are already initialized. Preserve even an explicitly
-    // chosen neutral frame when Extended Art was the saved active mode.
-    const defaults = defaultGroupImages();
-    const existing = { ...defaults, overframe: { ...values } };
-    delete existing.overframe.extendedInitialized;
-    if (session.openedExtended || !sameGroupImages(existing, defaults)) return;
-    values.frameRegionOpacity = { outline: 0, title: 0, effect: 0.85 };
-    session.wholeFrameModes.delete('overframe');
-    values.backgroundFrame = {
-      frame: session.backgroundFrame ?? 'normal', border: session.mainBorder, showNameBox: true,
-    };
-    values.backgroundFrameLinked = session.backgroundFrame !== null;
-  }
-
   function changeMode(next) {
     if (next === mode()) return;
     onBeforeChange();
-    if (mode() === 'overframe' || next === 'overframe') seedExtendedArt();
+    session.group.overframe = seedExtendedArt(session.group, session);
+    if (session.group.overframe.frameRegionOpacity) session.wholeFrameModes.delete('overframe');
     session.group.mode = next;
     session.gesture = null;
     changed();
@@ -1749,6 +1793,56 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       if (session === current) current.failure = error;
       throw error;
     }
+  }
+
+  function cutoutOpening(parentCurrent) {
+    const current = session;
+    if (!current?.artSource) return null;
+    const { revision } = current;
+    const isCurrent = () => current === session && revision === current.revision &&
+      !current.closing && !blocked(current) && parentCurrent() && current.isCurrent();
+    if (!isCurrent()) return null;
+    const binding = cutoutSource(current, isCurrent);
+    if (!binding) return null;
+    return Object.freeze({
+      ...binding, source: current.artSource,
+      async stage({ layers, choices, signal, isCurrent: targetCurrent, original = binding.original }) {
+        const live = () => !signal?.aborted && (!targetCurrent || targetCurrent()) && isCurrent();
+        if (!live()) return false;
+        const selected = { ...choices };
+        const roles = cutoutRoles(current.group, selected);
+        const { width, height, attachmentId } = original;
+        const holder = current.store.holder('cutout-apply');
+        try {
+          const refs = {};
+          for (const role of roles) {
+            const bytes = new Uint8Array(await layers[role].arrayBuffer());
+            if (signal?.aborted) return false;
+            const png = await captureBytes(bytes, { origin: 'upload', signal });
+            if (png.mime !== 'image/png' || png.widthPx !== width || png.heightPx !== height) return false;
+            refs[role] = { origin: 'upload', attachmentId: holder.add(png) };
+          }
+          if (!live()) return false;
+          const next = cutoutPlacement(current.group, selected, {
+            width, height, normalRect: current.normalRect, isPendulum: current.isPendulum,
+            backgroundOriginal: binding.backgroundOriginal,
+            mainBorder: current.mainBorder, backgroundFrame: current.backgroundFrame,
+            openedExtended: current.openedExtended,
+          });
+          // The final currentness and occupancy check precedes a single synchronous history step.
+          onBeforeChange();
+          current.gesture = current.rangeAction = current.wheelAction = null;
+          // An original kept exclusively by Studio stays under its existing tile binding.
+          if (current.store.has(attachmentId)) current.cutoutOriginalId = attachmentId;
+          if (next.overframe.frameRegionOpacity) current.wholeFrameModes.delete('overframe');
+          current.group = Object.assign(next, refs);
+          changed();
+          return true;
+        } finally {
+          holder.release();
+        }
+      },
+    });
   }
 
   function announceLimit(kind) {
@@ -1813,6 +1907,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       onBeforeChange();
       current.gesture = null;
       current.group[result.role] = { origin: result.source.origin, attachmentId: result.source.id };
+      if (result.role === 'foreground') current.cutoutOriginalId = null;
       for (const m of MODES) current.group[m][result.role] = defaultLayer();
     } catch (error) {
       if (session === current) current.failure = error;
@@ -1845,7 +1940,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   // ----- Actions
 
   function useCardArt() {
-    if (!canEditSources()) return;
+    if (!editable()) return;
     const current = session;
     if (current.base === null && current.group.foreground !== null) {
       dom.panels.foreground.status.textContent = t('artRequiredRenderSourceUnavailable');
@@ -1856,12 +1951,13 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     current.intake.reset('foreground');
     if (session !== current || !editable()) return;
     current.group.foreground = null;
+    current.cutoutOriginalId = null;
     for (const m of MODES) current.group[m].foreground = defaultLayer();
     changed();
   }
 
   function removeBackground() {
-    if (!canEditSources()) return;
+    if (!editable()) return;
     const current = session;
     onBeforeChange();
     current.gesture = null;
@@ -2387,7 +2483,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       const button = event.target.closest('[data-art-action]');
       if (!button || !canAdjustPlacement()) return;
       const which = button.closest('[data-layer-panel]')?.dataset.layerPanel ?? role();
-      if (dom.panels[which].source.contains(button) && !canEditSources()) return;
+      const panel = dom.panels[which];
+      if (panel.source.contains(button) && button !== panel.removeBtn && !canEditSources()) return;
       actions[button.dataset.artAction]?.(which);
     };
     container.addEventListener('click', onAction);
@@ -2586,8 +2683,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     for (const layer of LAYERS) {
       const panel = dom.panels[layer];
       panel.body.dataset.active = String(!movingBoth && layer === which);
-      panel.source.hidden = s.artSource?.kind === 'converted-placement';
-      const localOnly = s.localForegroundOnly && layer === 'foreground';
+      const converted = s.artSource?.kind === 'converted-placement';
+      panel.source.hidden = converted && !s.group[layer];
+      panel.fileBtn.hidden = converted;
+      const localOnly = converted || (s.localForegroundOnly && layer === 'foreground');
       panel.linkLabel.hidden = localOnly;
       panel.linkInput.hidden = localOnly;
       panel.loadBtn.hidden = localOnly;
@@ -2662,6 +2761,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       if (ref && session.store.has(ref.attachmentId)) shown.add(ref.attachmentId);
     }
     const needed = new Set(shown);
+    if (session.cutoutOriginalId) needed.add(session.cutoutOriginalId);
     if (session.base && session.store.has(session.base.attachmentId)) needed.add(session.base.attachmentId);
     session.view.set(needed);
     const urls = new Set([...shown].map((id) => session.view.url(id)));
@@ -2796,6 +2896,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         wholeFrameModes: new Set(MODES.filter((m) => !initial[m].frameRegionOpacity && initial[m].frameOpacity !== 1)),
         inactiveFrameRegions: new Map(),
         base: base ?? null,
+        cutoutOriginalId: source?.cutoutOriginalId,
         legacyUrl: context.legacyUrl ?? null,
         legacySize: null,
         normalRect,
@@ -2933,13 +3034,15 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     /** Why Save must wait: 'pending' (a picture is loading), 'failed' (a failure not dismissed) or null */
     blocked: () => (session ? session.closing || (session.artSource !== undefined && !session.isCurrent())
       ? 'stale' : blocked(session) : null),
+    cutoutOpening,
     /** The draft's values, for a caller that commits several things in one revision */
     draft: () => (session ? { tileId: session.tileId, editGroupId: session.editGroupId, group: cloneGroupImages(session.group) } : null),
     snapshot() {
       const current = session;
       if (!current || current.closing) return null;
       const group = cloneGroupImages(current.group);
-      const ids = [...new Set(LAYERS.map((layer) => group[layer]?.attachmentId).filter(Boolean))];
+      const ids = [...new Set([group.foreground?.attachmentId, group.background?.attachmentId,
+        current.cutoutOriginalId].filter(Boolean))];
       const holder = current.store.holder('editor-undo');
       try {
         holder.set(ids);
@@ -2949,7 +3052,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       }
       const token = Object.freeze({});
       snapshots.set(token, {
-        group, ids, holder, store: current.store,
+        group, ids, holder, store: current.store, cutoutOriginalId: current.cutoutOriginalId,
         tileId: current.tileId, editGroupId: current.editGroupId,
         reservation: current.artSource?.reservation,
         role: current.role, urls: { ...current.urls }, openedExtended: current.openedExtended,
@@ -2973,6 +3076,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         current.restoring = true;
         for (const layer of LAYERS) current.intake.cancel(layer);
         current.group = cloneGroupImages(saved.group);
+        current.cutoutOriginalId = saved.cutoutOriginalId;
         current.role = saved.role;
         current.urls = { ...saved.urls };
         for (const [layer, panel] of Object.entries(dom.panels)) panel.linkInput.value = current.urls[layer];
@@ -3038,6 +3142,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       if (!isCurrent()) throw new ArtStateError('changed', { reason: 'editor-owner' });
       const draft = Object.freeze({
         source: current.artSource,
+        // Untouched inherits the tile's Studio source. Explicit intake/reset clears it
+        // until a checked Apply pins the newly selected original.
+        cutoutOriginalId: current.cutoutOriginalId,
         isCurrent,
         group: () => cloneGroupImages(group),
         values() {
@@ -3051,9 +3158,15 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       });
       if (prospective) {
         const { reservation, tileId, editGroupId, copyIds } = current.artSource;
+        // A creator type switch rebuilds its store. Transfer the source of the staged cutout
+        // alongside the two role images, without adding it as a third C07 role.
+        const { cutoutOriginalId } = current;
+        if (cutoutOriginalId && cutoutOriginalId !== current.base?.attachmentId && !originals.has(cutoutOriginalId)) {
+          entries.push({ ...current.store.row(cutoutOriginalId), bytes: current.store.bytes(cutoutOriginalId) });
+        }
         prospectiveDrafts.set(draft, {
           reservation, parentDoc: editorSources.get(current.artSource).parentDoc,
-          tileId, editGroupId, copyId: copyIds[0], group, entries,
+          tileId, editGroupId, copyId: copyIds[0], group, entries, cutoutOriginalId,
         });
       }
       return draft;

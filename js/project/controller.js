@@ -36,6 +36,7 @@
  *                                  { instance, revision, deck (C01 doc), generatorOf(editGroupId),
  *                                    sourceIdOf(copyId), records: { selection, quality, composition,
  *                                    text, images, typography, settings }, originals: Map id → bytes }
+ *                                  cutout optionally holds the Studio snapshot at this Save click.
  *                                  unresolvedCatalogSources optionally carries exact frozen same-entry
  *                                  receipts for unresolved selected-art ordinary catalog tiles.
  *                                  convertedCatalogSources optionally carries frozen { instance,
@@ -48,7 +49,7 @@
  *   env                            { validators, customTypes, assetRequirements, openReference, readFile,
  *                                    decode } (decode: image decoder, default createImageBitmap)
  *   prepare(candidate, { operation, signal }) builds the new root (models, controls, labels, first render inputs)
- *                                  with no live callbacks; candidate = { parts, staged, checked, deck }
+ *                                  with no live callbacks; candidate = { parts, staged, checked, deck, cutout }
  *                                  parts normalized and checked as v2, unresolved-source v3, or
  *                                  converted-source v4 when the fixed App host enables it.
  *                                  Reuse this operation and signal for the detached owners. The trusted
@@ -75,8 +76,9 @@
 import { artworkTrimSourceId } from '../model.js';
 import { LIMITS, ProjectError, archiveParts, archiveSize, checkLimit, openArchive, parseStrictJson } from './archive.js';
 import {
-  defaultDecode, describe, discardStagedCustody, isTrustedStage, stageAttachments,
+  defaultDecode, describe, discardStagedCustody, isTrustedStage, readMaskMembers, stageAttachments,
 } from './attachments.js';
+import { cutoutMaskMembers, encodeCutoutCapture } from './cutout.js';
 import {
   attachmentRefs,
   buildManifest,
@@ -218,11 +220,11 @@ function reasonOf(error) {
  * Use the writer's canonical JSON encoding and STORE size formula. No extra decode, CRC pass,
  * image copying or Blob allocation: original bytes have already been staged and verified.
  */
-function checkProjectedArchive(parts, staged, trustedStage) {
+function checkProjectedArchive(parts, staged, trustedStage, maskMembers) {
   const manifest = buildManifest(parts);
   const json = new TextEncoder().encode(JSON.stringify(manifest));
   checkLimit('manifestBytes', json.length, { member: 'manifest.json' });
-  checkLimit('imageMembers', parts.attachments.length);
+  checkLimit('imageMembers', parts.attachments.length + maskMembers.size);
   const members = [{ name: 'manifest.json', size: json.length }];
   for (const row of parts.attachments) {
     // The trusted binding already checked the complete final table against retained originals.
@@ -236,6 +238,9 @@ function checkProjectedArchive(parts, staged, trustedStage) {
     const name = `images/${row.id.slice('sha256:'.length)}`;
     checkLimit('sourceBytes', row.byteLength, { member: name });
     members.push({ name, size: row.byteLength });
+  }
+  for (const [id, size] of maskMembers) {
+    members.push({ name: `images/${id.slice('sha256:'.length)}`, size });
   }
   checkLimit('fileBytes', archiveSize(members));
 }
@@ -768,16 +773,27 @@ export function createProjectController(host, {
         ...snap.records,
         deck: deckRecordOf(snap.deck, { generatorOf: snap.generatorOf, sourceIdOf: snap.sourceIdOf }),
       };
+      // Compress only the immutable root captured above. Results arriving while
+      // this Save is in flight belong to the next one.
+      const cutout = snap.cutout ? await encodeCutoutCapture(snap.cutout, {
+        signal: op.abort.signal, existingOriginals: snap.originals,
+      }) : null;
+      gate(op);
       // Originals in order of first reference, each described (and decoded) once
-      refs = attachmentRefs(records);
-      const order = [...new Set(refs.map((r) => r.attachmentId))];
+      refs = attachmentRefs(records, cutout?.studio);
+      const uses = new Map();
+      for (const ref of refs) {
+        if (!uses.has(ref.attachmentId)) uses.set(ref.attachmentId, []);
+        uses.get(ref.attachmentId).push(ref);
+      }
       const rows = [];
       const images = [];
       const failed = [];
-      for (const id of order) {
+      for (const [id, affected] of uses) {
         gate(op);
-        const bytes = snap.originals.get(id);
-        const affected = refs.filter((r) => r.attachmentId === id);
+        // A Studio copy cannot stand in for a missing checked card original.
+        const bytes = snap.originals.get(id) ??
+          (affected.every((ref) => ref.slot === 'studio') ? cutout.originals.get(id) : undefined);
         if (!bytes) {
           for (const r of affected) failed.push({ code: 'attachment-missing', details: { ...r.owner, slot: r.slot, path: r.path, attachmentId: id } });
           continue;
@@ -800,6 +816,7 @@ export function createProjectController(host, {
       try {
         const captured = captureProjectRecordsForSave(records, rows, snap);
         parts = { ...captured, attachments: rows, requires: [] };
+        if (cutout) parts.studio = cutout.studio;
         checked = await checkDocument(parts,
           { ...env(), mode: 'save', declaration, readFile: readFile(), signal: op.abort.signal });
         requireCheckedRevision(parts, checked);
@@ -836,11 +853,14 @@ export function createProjectController(host, {
       if (marked !== (checkedSaveBinding !== null)) throw checkedSaveUnavailable();
       if (checkedSaveBinding) requireCheckedSaveCurrent(op, checkedSaveBinding);
       const manifest = buildManifest({ ...parts, requires: checked.requires });
+      if (cutout) {
+        for (const [id, bytes] of cutout.masks) images.push({ hex: id.slice('sha256:'.length), bytes });
+      }
       const blob = new Blob(archiveParts({ manifest, images }), { type: PROJECT_MIME });
       // Same container rules as Open on the very bytes that will be downloaded
       const reread = await openArchive(blob);
       requireCheckedRevision(validateManifest(reread.manifest, { forSave: true }), checked);
-      if (reread.names.length !== rows.length + 1) throw new ProjectError('zip-structure', { reason: 'written' });
+      if (reread.names.length !== images.length + 1) throw new ProjectError('zip-structure', { reason: 'written' });
       requireReady(op);
       requireSameLive(op, snap);
       if (checkedSaveBinding) {
@@ -1037,9 +1057,10 @@ export function createProjectController(host, {
         return bytes;
       });
       let checkedInput;
+      const maskMembers = input.studio ? cutoutMaskMembers(input.studio) : new Map();
       try {
         checkPreparation();
-        staged = await stageAttachments(input.attachments, archive, { signal, operation, decode });
+        staged = await stageAttachments(input.attachments, archive, { signal, operation, decode, maskMembers });
         checkPreparation();
         const identifyDeclaration = input.records.quality?.assetMode === 'lossless' ||
           input.requires.some((requirement) => isLegacyBackgroundFrameRequirement(requirement) ||
@@ -1066,13 +1087,25 @@ export function createProjectController(host, {
         requireCheckedRevision(parts, checked);
       }
       const deck = deckFromRecord(parts.records.deck);
-      candidate = Object.freeze({ parts, staged, checked, deck });
       const trustedStage = isTrustedStage(staged, parts.attachments, operation, signal);
       requireOpenCurrent();
       if (!trustedStage && (converted || decode === undefined || decode === defaultDecode)) {
         throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'stage-custody' });
       }
-      checkProjectedArchive(parts, staged, trustedStage);
+      checkProjectedArchive(parts, staged, trustedStage, maskMembers);
+      let cutout = null;
+      if (parts.studio) {
+        const masks = await readMaskMembers(maskMembers, archive, { signal });
+        requireOpenCurrent();
+        // Each trusted stage read issues an owned copy. Take it once, while
+        // the stage is still live, even for an original hidden by a replacement.
+        const originals = new Map();
+        for (const { attachmentId } of parts.studio.sources) {
+          originals.set(attachmentId, staged.get(attachmentId).bytes);
+        }
+        cutout = Object.freeze({ studio: parts.studio, masks, originals });
+      }
+      candidate = Object.freeze({ parts, staged, checked, deck, cutout });
       requireOpenCurrent();
       if (trustedStage) {
         checkedOpenCandidates.set(candidate, { operation, signal, requireCurrent: requireOpenCurrent });

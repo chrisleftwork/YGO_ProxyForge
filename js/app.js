@@ -41,17 +41,17 @@ import { createSelection, SelectionError } from './selection.js';
 import { createSelectionView, prepareSelectionPresentation } from './selection_view.js';
 import { settingsDataOf, globalRecordsOf, ownerOrderOf, controlValuesOf, globalControlValuesOf,
   CONVERTED_PROJECT_VERSION, UNRESOLVED_SETTINGS_REVISION,
-  deckRecordOf, captureProjectRecordsForSave,
+  deckRecordOf, captureProjectRecordsForSave, attachmentRefs,
   readDeclaration, readInstalledFile, sha256Hex } from './project/bindings.js';
 import { attachmentIdOf, ATTACHMENT_ID, IMAGE_MIMES, probeImage } from './project/attachments.js';
-import { ProjectError, parseStrictJson } from './project/archive.js';
+import { ProjectError, parseStrictJson, archiveSize } from './project/archive.js';
 import { resolveDeckCards, fetchAllArtworks, buildCorsSafeImageUrls, fetchCurrentCatalogText } from './api.js';
 import {
   mapYgoProToRenderModel, compositionSources, compositionBase,
   COMPOSITION_VERSION, CompositionError, validateCompositionRecord,
   generatedSourcePrintedOriginal, nameRecipeProviderMatches, setCodeReceiptOf, catalogArtworkSelectionOf,
   checkedFrontProjection, frameSourceId, selectedTitlePlan, selectedTitleSharedSourceEntries, attributeLabelFor,
-  currentCatalogText, planCheckedOrdinaryFront,
+  currentCatalogText, planCheckedOrdinaryFront, artRect,
 } from './model.js';
 import { PENDULUM_SIZES, NAME_STYLE_FIELDS, defaultTypography, normalizeEditionChoice, resolveEdition, validateTypographyRecord,
   OrdinaryTextUnavailable, ordinaryFacePolicy } from './typography.js';
@@ -113,16 +113,27 @@ import {
   applyCardText,
   editKeyOf,
   captureCompositionRow,
+  currentCutoutOpening,
+  backgroundFrameFor,
 } from './card_edit.js';
 import { openArtChooser } from './art_chooser.js';
-import { prepareLiveDocumentArt, prepareCheckedDocumentArt, prepareProspectiveArtSource, transferredRestoredOriginal } from './art_editor.js';
+import { prepareLiveDocumentArt, prepareCheckedDocumentArt, prepareProspectiveArtSource,
+  transferredRestoredOriginal } from './art_editor.js';
 import {
   ART_ACCEPT, ArtSourceError, ATTEMPT_TIMEOUT_MS, artFailureKey, captureGenerated, captureUploadBlob,
-  captureCatalog, captureConvertedCatalog, catalogArtAddress,
+  captureCatalog, captureConvertedCatalog, catalogArtAddress, captureBytes,
 } from './art_sources.js';
 import { cloneGroupImages, defaultGroupImages, sameGroupImages, validateImagesRecord, checkedArtPlan, drawingImageBase,
   checkedUploadWithoutBase, hasUploadedForeground, pdfFrontArtLayers, pdfPictureOwners,
-  CONVERTED_CATALOG_PROVENANCE, ArtStateError, sameFrameOpacity, activeModeValues } from './art_placement.js';
+  CONVERTED_CATALOG_PROVENANCE, ArtStateError, sameFrameOpacity, activeModeValues,
+  cutoutPlacement, cutoutRoles } from './art_placement.js';
+import { createCutoutStore, restoreCutoutStore } from './project/cutout.js';
+import { mountCutoutStudio } from './cutout/studio.js';
+import { createCutoutModelManager } from './cutout/models.js';
+import { createCutoutQueue } from './cutout/jobs.js';
+import { createCutoutExchange, CutoutPngError } from './cutout/exchange.js';
+import { createCutoutBulk } from './cutout/bulk.js';
+import { sameCutoutOriginal, hasConflictingCutoutDraft, planCutoutGroups } from './cutout/cards.js';
 import { initDuplicateDialog, openDuplicateDialog } from './duplicate_card.js';
 import { computeLayout, downloadCutFile, createBrowserPdfAdapter, checkedJobRequirements,
   prepareCheckedRestoreRecovery } from './pdf.js';
@@ -477,6 +488,22 @@ let photoSourceEpoch = 0;
 // Full accepted C07 group inputs with private copies of named layer originals.
 // Legacy groups continue to obtain their inputs from the accepted photo draw.
 let committedArtGroups = new Map();
+let projectCutoutStore = createCutoutStore();
+// Services are mounted once. Each call goes to the currently installed project.
+const cutoutStore = Object.freeze(Object.fromEntries([
+  'getResult', 'listResults', 'publishResult', 'internPlane', 'readPlane', 'loadDraft', 'saveDraft',
+  'capture', 'estimateBytes', 'importBundle', 'retainOriginal', 'getOriginalForTile',
+  'getOriginalBytes', 'forkDraft', 'discardDraft', 'discardTileDrafts',
+].map((name) => [name, (...args) => projectCutoutStore[name](...args)])));
+const cutoutBindings = new WeakMap();
+const cutoutEditSettled = new EventTarget();
+let cutoutApplyWaiters = 0;
+let cutoutQueue;
+let cutoutStudio;
+let cutoutExchange;
+let cutoutBulk;
+let cutoutModels;
+let cutoutProject;
 const issuedArtSources = new WeakMap();
 let imagePublication = null;
 let imagePreparation = null;
@@ -666,6 +693,7 @@ function applyDoc(next, added = new Map(), { keepViewIncomplete = false, artwork
   updateTotalBadge();
   syncHistoryNotice();
   if (!keepViewIncomplete) quantityViewIncomplete = false;
+  retainUnchangedArtworkPreviews(previous);
   const mayRestoreSource = gone.some(([, item]) => occupiedGroups.has(item.editKey) && !registeredHistoryGroups.has(item.editKey));
   if (historyProjection || droppedHistory || mayRestoreSource) requestHistoryProjection().catch((error) => console.error(error));
   scheduleImagePublication();
@@ -678,7 +706,7 @@ function applyDoc(next, added = new Map(), { keepViewIncomplete = false, artwork
  */
 function touchDeck(next = bumpRevision(deckDoc), { editedGroup = null } = {}) {
   const previous = deckDoc;
-  if (editedGroup !== null && previous !== next) preserveOverframeRedrawPaints({ doc: next, editedGroup });
+  if (editedGroup !== null && previous !== next) preserveArtworkRedrawPaints({ doc: next, editedGroup });
   if (previous !== next) invalidateMarkedLiveFrontCohort();
   deckDoc = next;
   for (const item of state.deck) rebindSelectedArtwork(item, previous, next);
@@ -1178,6 +1206,7 @@ function syncBusyControls() {
 }
 
 function syncPdfExportControl() {
+  wakeCutoutApply();
   checkPdfImagePublication?.();
   const button = dom.exportPdfBtn;
   if (!button) return;
@@ -3291,7 +3320,7 @@ async function rerenderItemsWithId(key) {
 }
 
 // Wording changes and edits to other groups can require another checked
-// paint of an Overframe tile. The retained pixels belong only to Cards.
+// paint of a layered tile. The retained pixels belong only to Cards.
 const wordingRedrawPaints = new Map();
 
 function clearWordingRedrawPaint(item) {
@@ -3301,7 +3330,7 @@ function clearWordingRedrawPaint(item) {
   wordingRedrawPaints.delete(item);
 }
 
-function overframeRedrawBinding(item, wordingChange) {
+function artworkRedrawBinding(item, wordingChange) {
   const { draw, historyEpoch, useMagicWording, showNormal, ...binding } = compositionBinding(item);
   return wordingChange ? binding : { ...binding, historyEpoch, useMagicWording, showNormal };
 }
@@ -3310,28 +3339,37 @@ function wordingRedrawView() {
   return JSON.stringify([state.cardText, state.watermark, state.assetMode, historyModeIntent]);
 }
 
-function pruneWordingRedrawPaints() {
+function pruneWordingRedrawPaints(previous = deckDoc) {
   if (!wordingRedrawPaints.size) return;
   const view = wordingRedrawView();
   for (const [item, held] of wordingRedrawPaints) {
-    if (deckDoc !== held.doc || tilesById.get(item.tileId) !== item || item.canvas !== held.canvas ||
-        !item.canvas.isConnected || !sameBindings(held.binding, overframeRedrawBinding(item, held.wordingChange)) ||
+    if (held.doc !== (held.wordingChange ? deckDoc : previous) ||
+        tilesById.get(item.tileId) !== item || item.canvas !== held.canvas ||
+        !item.canvas.isConnected || !sameBindings(held.binding, artworkRedrawBinding(item, held.wordingChange)) ||
         !sameSourceValue(held.copyIds, item.copyIds) ||
         view !== held.view || historyProjectionFailed || item.drawFailure || item.historyDrawFailed ||
         item.quality?.unavailable || item.quality?.missingArtwork ||
         held.generations.some(([id, generation]) => sourceGeneration(id) !== generation)) {
       clearWordingRedrawPaint(item);
-    }
+    } else held.doc = deckDoc;
   }
 }
 
-function preserveOverframeRedrawPaints({ doc = deckDoc, editedGroup = null } = {}) {
+function preserveArtworkRedrawPaints({ doc = deckDoc, editedGroup = null } = {}) {
   pruneWordingRedrawPaints();
+  pruneEditorRedrawPaints();
   if (dom.previewGrid.hidden) return;
   const wordingChange = editedGroup === null;
   const view = wordingRedrawView();
   for (const item of state.deck) {
-    if (item.editKey === editedGroup) continue;
+    if (item.editKey === editedGroup || (editedGroup instanceof Set && editedGroup.has(item.editKey))) continue;
+    // A second Save may arrive before the first tile has a checked front.
+    // Carry its still-current editor pixels across this unrelated edit.
+    const editorPaint = editorRedrawPaints.get(item);
+    if (editorPaint && !wordingChange) {
+      editorPaint.doc = doc;
+      continue;
+    }
     const held = wordingRedrawPaints.get(item);
     if (held) {
       if (!wordingChange && !held.wordingChange) held.doc = doc;
@@ -3339,7 +3377,7 @@ function preserveOverframeRedrawPaints({ doc = deckDoc, editedGroup = null } = {
     }
     const { canvas } = item;
     const entry = compositionRows.get(item);
-    if (entry?.binding.artGroup?.group.mode !== 'overframe' ||
+    if (!entry?.binding.artGroup ||
         !canvas?.isConnected || canvas.style.visibility === 'hidden' || item.drawn ||
         item.drawFailure || item.historyDrawFailed || item.quality?.unavailable || item.quality?.missingArtwork ||
         !compositionBindingIsCurrent(item, entry.binding)) continue;
@@ -3368,7 +3406,7 @@ function preserveOverframeRedrawPaints({ doc = deckDoc, editedGroup = null } = {
       continue;
     }
     wordingRedrawPaints.set(item, { display, doc, canvas, view, wordingChange, copyIds: [...item.copyIds],
-      binding: overframeRedrawBinding(item, wordingChange), generations });
+      binding: artworkRedrawBinding(item, wordingChange), generations });
   }
 }
 
@@ -3395,22 +3433,31 @@ function editorRedrawView() {
   return JSON.stringify([wordingRedrawView(), state.lang, state.useMagicWording, state.showNormal]);
 }
 
-function pruneEditorRedrawPaints() {
+function pruneEditorRedrawPaints(previous = deckDoc) {
   if (!editorRedrawPaints.size) return;
   const view = editorRedrawView();
   for (const [item, held] of editorRedrawPaints) {
-    if (deckDoc !== held.doc || tilesById.get(item.tileId) !== item || item.canvas !== held.canvas ||
+    if (previous !== held.doc || tilesById.get(item.tileId) !== item || item.canvas !== held.canvas ||
         !held.canvas.isConnected || !sameBindings(held.binding, editorRedrawBinding(item)) ||
+        !sameSourceValue(held.copyIds, item.copyIds) ||
         view !== held.view || historyProjectionFailed || item.drawFailure || item.historyDrawFailed ||
         item.quality?.unavailable || item.quality?.missingArtwork ||
         held.generations.some(([id, generation]) => sourceGeneration(id) !== generation)) {
       clearEditorRedrawPaint(item);
-    }
+    } else held.doc = deckDoc;
   }
 }
 
-function copyOverframeEditorPaint(copyPreview, group, canvas) {
-  if (group?.mode !== 'overframe' || !copyPreview) return null;
+// A quantity or list change may leave another tile's draft on display.
+// Only carry it across the revision after checking the new copy lists.
+function retainUnchangedArtworkPreviews(previous) {
+  if (previous === deckDoc || previous.instance !== deckDoc.instance) return;
+  pruneWordingRedrawPaints(previous);
+  pruneEditorRedrawPaints(previous);
+}
+
+function copyArtworkEditorPaint(copyPreview, group, canvas) {
+  if (!group || !copyPreview) return null;
   try {
     return copyPreview((source, generations) => {
       const display = document.createElement('canvas');
@@ -3438,7 +3485,8 @@ function showEditorRedrawPaint(item, paint) {
   clearTileRedrawPaint(item);
   canvas.style.visibility = 'hidden';
   canvas.after(paint.display);
-  editorRedrawPaints.set(item, { ...paint, doc: deckDoc, canvas, binding: editorRedrawBinding(item) });
+  editorRedrawPaints.set(item, { ...paint, doc: deckDoc, canvas, copyIds: [...item.copyIds],
+    binding: editorRedrawBinding(item) });
 }
 
 // Redraws asked for in one task are drawn once, after it: a settings reset changes several
@@ -4796,6 +4844,7 @@ async function resetGroupPhoto(item) {
   }
 
   const replaced = setGroupPhoto(key, null);
+  discardReplacedCutoutSources(key);
   touchDeck();
   try {
     if (missing.length) await renderSelectedCatalogArtwork(missing, members, ready);
@@ -4837,6 +4886,7 @@ async function uploadGroupPhoto(item, file) {
   photoOriginals.set(url, { url, blob, pending: false });
   photoSourceEpoch++;
   const replaced = setGroupPhoto(key, url);
+  discardReplacedCutoutSources(key);
   touchDeck();
   try {
     await rerenderItemsWithId(key);
@@ -4970,7 +5020,9 @@ function captureDuplicateArtwork(source, sourced, restoredCatalog) {
     }
     if (sourced && !source.cardJson.card_images && (!printed?.sourceId || !printed.sourcePrintedOriginal ||
         !Number.isSafeInteger(printed.setNumber) || printed.setNumber <= 0)) return null;
-    return { source, group, originals: selected, base, baseDataUrl, printed, restoredCatalog };
+    const studio = cutoutStore.getOriginalForTile(source.tileId, row.foreground ? undefined : base?.attachmentId);
+    const cutoutOriginal = studio ? { baseId: base?.attachmentId ?? null, original: studio } : null;
+    return { source, group, originals: selected, base, baseDataUrl, printed, restoredCatalog, cutoutOriginal };
   } catch (error) {
     console.warn('[Creator] Duplicate artwork capture unavailable:', error);
     return null;
@@ -5455,6 +5507,14 @@ function createCardElement(item, prepared = null) {
   if (prepared) editBtn.classList.toggle('is-on', prepared.edited);
   else syncCardActionButtons(item);
 
+  const cutoutBtn = document.createElement('button');
+  cutoutBtn.type = 'button';
+  cutoutBtn.className = 'btn-mini btn-cutout-studio';
+  cutoutBtn.textContent = '✦';
+  cutoutBtn.title = 'Digital CutOut Studio';
+  cutoutBtn.setAttribute('aria-label', cutoutBtn.title);
+  cutoutBtn.addEventListener('click', () => openCutoutFromTile(item, cutoutBtn));
+
   // ✂ Split one copy off to edit it alone (see startSplit): shown while its edits are shared
   const splitBtn = document.createElement('button');
   splitBtn.type = 'button';
@@ -5507,7 +5567,7 @@ function createCardElement(item, prepared = null) {
     item.fitWarning.setAttribute('aria-label', item.fitWarning.title);
   } else syncTileLabels(item);
 
-  actionsGroup.append(uploadBtn, uploadInput, editBtn, resetArtBtn, splitBtn, moveBtn, duplicateBtn, removeBtn);
+  actionsGroup.append(uploadBtn, uploadInput, editBtn, cutoutBtn, resetArtBtn, splitBtn, moveBtn, duplicateBtn, removeBtn);
   controls.append(qtyGroup, artGroup, actionsGroup);
   cardEl.append(canvasWrap, qualityWarning, controls, qtyError);
   if (item.historyControl) cardEl.append(item.historyControl.element);
@@ -5745,6 +5805,7 @@ function commitQuantityDrafts(items) {
     if (deckDoc === next) quantityViewIncomplete = false;
     if (deckDoc !== next || quantityDraftEpoch !== acceptedEpoch) return { ok: false, focus: null };
     for (const { item } of affected) rebindRestoredQuantityPicture(item, tileOf(base, item.tileId).copyIds);
+    if (changed) retainUnchangedArtworkPreviews(base);
     if (affected.length === 1) {
       announceQuantity(affected[0].item);
     } else if (affected.length > 1) {
@@ -6076,6 +6137,7 @@ async function finishMove() {
     return result;
   }, added, null, partial ? { type: 'move', source: item, target: arrived } : null);
   if (!done) return;
+  if (partial) forkCutoutTileDraft(item, arrived);
   if (partial) await renderDeckItem(arrived);
   arrived.moveBtn?.focus();
   arrived.cardEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -6994,8 +7056,39 @@ function imageFailureIsCurrent(failure) {
     !state.deck.some((item) => item.drawn || item.qualityRefreshing || photoOriginals.get(item.customArtUrl)?.pending);
 }
 
-// A converted placement opening belongs to a settled paint of the selected
-// tile. Shared edits still need current custody for each converted member.
+// Cards may be showing the accepted draft while the full deck is checked.
+// The preview accounts for visibility only. The editor still reads the
+// published originals and checks each converted member's own draw below.
+function editorTileDisplayed(item) {
+  if (!item.canvas?.isConnected) return false;
+  if (item.canvas.style.visibility !== 'hidden') return true;
+  const held = editorRedrawPaints.get(item) ?? wordingRedrawPaints.get(item);
+  return held?.doc === deckDoc && held.canvas === item.canvas && held.display.isConnected;
+}
+
+// Bulk Apply has no editor preview to show. Label the wait on the tile,
+// leaving the real canvas and the failure/Retry presentation untouched.
+function syncPendingArtwork() {
+  const preparing = imagePreparation || liveFrontPreparation || state.deck.some((item) => item.drawn);
+  for (const item of state.deck) {
+    const pending = preparing && item.canvas?.isConnected && !editorTileDisplayed(item) && needsCheckedTilePaint(item) &&
+      !item.drawFailure && !item.historyDrawFailed && !item.quality?.unavailable && !item.quality?.missingArtwork &&
+      !item.cardEl.classList.contains('is-unavailable');
+    if (!pending && item.artLoading) {
+      item.artLoading.remove();
+      item.artLoading = null;
+    } else if (pending && !item.artLoading) {
+      const label = document.createElement('span');
+      label.className = 'proxy-art-loading';
+      label.dataset.i18n = 'artStatusLoading';
+      label.textContent = t(state.lang, 'artStatusLoading');
+      item.canvas.after(label);
+      item.artLoading = label;
+    }
+  }
+}
+
+// Shared edits need current custody for each converted member.
 function convertedEditorPlacement(root, source) {
   const members = new Map();
   const reference = currentHistoryContext();
@@ -7012,7 +7105,7 @@ function convertedEditorPlacement(root, source) {
     const owner = liveCheckedSourceOwner(tile, reference, state.watermark, state.assetMode);
     if (owner.item !== item || owner.entry !== row.entry || owner.converted !== receipt ||
         !owner.sourceReady || !owner.targetReady || item.drawn || item.qualityRefreshing ||
-        owner.canvas.style.visibility === 'hidden') return null;
+        !editorTileDisplayed(item)) return null;
     members.set(tileId, { base, item, canvas: owner.canvas, receipt });
   }
   if (!members.size) return undefined;
@@ -7021,7 +7114,7 @@ function convertedEditorPlacement(root, source) {
   return Object.freeze({ members, attachment: selected.receipt.attachment,
     isCurrent: () => imagePublication === root && [...members.entries()].every(([tileId, member]) =>
       tilesById.get(tileId) === member.item && member.item.canvas === member.canvas &&
-      member.canvas.style.visibility !== 'hidden' && acceptedConvertedBaseOf(member.base) === member.receipt),
+      editorTileDisplayed(member.item) && acceptedConvertedBaseOf(member.base) === member.receipt),
   });
 }
 
@@ -7091,6 +7184,7 @@ function scheduleImagePublication() {
     } finally {
       pruneWordingRedrawPaints();
       pruneEditorRedrawPaints();
+      syncPendingArtwork();
       refreshProjectArtworkPending?.();
       syncPdfExportControl();
     }
@@ -7583,6 +7677,7 @@ async function prepareImagePublication(attempt) {
     const previous = imagePublication;
     imagePublication = { frame, operation, publication: transferred };
     transferred = null;
+    cutoutBulk?.deckChanged();
     if (previous) {
       retireImageReceipts(previous);
       releaseImageOwner(() => previous.publication.release());
@@ -10601,6 +10696,9 @@ function prepareProjectRuntime(frame, history, view, oldRoot, checkedTiles, loca
             convertedPlacement,
           });
         },
+        cutoutSources() {
+          return bundle.art.cutoutSources(frame.nextDoc, requirePublished);
+        },
         capture({ forPdf = false } = {}) {
           requirePublished();
           const result = bundle.art.captureCheckedProject(rows, { acceptsBlank, pdfDeck: forPdf ? frame.nextDoc : null });
@@ -10808,6 +10906,7 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
     drainImageCleanup();
   };
   try {
+    const restoredCutout = restoreCutoutStore(candidate.cutout ?? null);
     frame = prepareCheckedOwnerInputs(candidate, { operation, signal });
     if (frame.rows.language !== hostBinding.candidateLocale || frame.rows.records.settings.lang !== hostBinding.candidateLocale) {
       throw new ProjectError('binding-unavailable', { slot: 'settings', reason: 'restore-locale' });
@@ -10971,6 +11070,9 @@ async function prepareDetachedProjectOwners(candidate, operation, signal, oldRoo
       installed = true;
       committedRoot.accepted = true;
       restoreRuntime = null;
+      cutoutQueue?.cancelAll();
+      projectCutoutStore = restoredCutout;
+      finishEffect(() => cutoutBulk?.projectChanged());
       // The verified display is installed; the accepted runtime retains its
       // own originals, while the detached composer/material can retire.
       checkedTiles.releaseLayers(true);
@@ -11490,6 +11592,8 @@ function initProject() {
       let captured;
       try {
         captured = captureProjectRecords(doc, revision, null, refusalEvidence);
+        captured.cutout = cutoutStore.capture({ tileIds: tiles.map(({ tileId }) => tileId),
+          attachmentIds: attachmentRefs(captured.records).map(({ attachmentId }) => attachmentId) });
       } catch (error) {
         if (refusalEvidence && error instanceof ProjectError &&
             ((error.code === 'binding-unavailable' && error.details.slot === 'images') ||
@@ -11645,9 +11749,10 @@ function creatorSubmissionPending() {
   return true;
 }
 
-function beginEditorRequest() {
+function beginEditorRequest({ studio = false } = {}) {
   if (activePdfExport || creatorSubmissionPending()) return null;
-  invalidateMarkedLiveFrontCohort();
+  // Opening Studio alone does not suspend or invalidate the checked fronts.
+  if (!studio) invalidateMarkedLiveFrontCohort();
   if (pendingSplit) cancelSplit(pendingSplit);
   if (pendingCreator) cancelCreator(pendingCreator);
   return ++editorRequest;
@@ -11701,6 +11806,7 @@ function cancelCreator(creator) {
   creator.original = null;
   creator.base = null;
   creator.acceptedArtDraft = null;
+  for (const target of creator.cutoutTargets?.values() ?? []) cutoutStore.discardDraft(target);
   releasePhoto(creator.item.customArtUrl);
 }
 
@@ -12000,7 +12106,7 @@ async function finishCreator(creator, edits) {
 
 /** Install the accepted C01 reservation and its genuine mapper result. Both
  * Add paths stage and publish their logical group inputs before this call. */
-async function publishCreator(creator, prepared, base, displayPaint = null) {
+async function publishCreator(creator, prepared, base, displayPaint = null, acceptedCutoutId = null) {
   const { item } = creator;
   pendingCreator = null;
   creator.proposal = null;
@@ -12009,6 +12115,17 @@ async function publishCreator(creator, prepared, base, displayPaint = null) {
   creator.acceptedArtDraft = null;
   try {
     applyDoc(prepared.doc, new Map([[item.tileId, item]]), { keepViewIncomplete: true });
+    const inherited = creator.duplicate?.cutoutOriginal;
+    const selected = creator.duplicate && prepared.duplicateArt?.base?.attachmentId;
+    for (const target of creator.cutoutTargets?.values() ?? []) {
+      if (target.original.attachmentId === acceptedCutoutId) {
+        cutoutStore.forkDraft(target, { tileId: item.tileId, original: target.original }, { move: true });
+      } else cutoutStore.discardDraft(target);
+    }
+    if (inherited && inherited.original.attachmentId === acceptedCutoutId &&
+        (selected ?? creator.duplicate.base?.attachmentId ?? null) === inherited.baseId) {
+      cutoutStore.retainOriginal(inherited.original, null, { target: { tileId: item.tileId, original: inherited.original } });
+    }
     // Reuse the genuine selected mapper result in the ordinary history/draw
     // pipeline, with its same-call printed receipt intact.
     const binding = historySourceBinding(item);
@@ -12141,7 +12258,7 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
       return stale();
     }
     assertTypography?.();
-    const displayPaint = copyOverframeEditorPaint(copyCardsPreview, nextArt.get(key)?.group, item.canvas);
+    const displayPaint = copyArtworkEditorPaint(copyCardsPreview, nextArt.get(key)?.group, item.canvas);
 
     // One synchronous logical acceptance, followed by the ordinary live
     // history/draw/publication pipeline. No old editor callback can observe
@@ -12157,7 +12274,15 @@ async function commitCreatorArt(creator, { item, transaction, edits, artSource, 
     }
     state.textOverrides = nextEdits;
     committedArtGroups = nextArt;
-    await publishCreator(creator, proposal, base, displayPaint);
+    const selectedOriginal = proposal.duplicateArt?.base;
+    const inheritedOriginal = creator.duplicate?.cutoutOriginal;
+    const inheritedId = artDraft.cutoutOriginalId !== null && inheritedOriginal &&
+      inheritedOriginal.baseId === (selectedOriginal?.attachmentId ?? null)
+      ? inheritedOriginal.original.attachmentId : null;
+    const acceptedCutoutId = artDraft.cutoutOriginalId ?? inheritedId ??
+      (selectedOriginal?.artworkId ? selectedOriginal.attachmentId : null) ?? group.foreground?.attachmentId ??
+      selectedOriginal?.attachmentId ?? proposal.source?.attachmentId;
+    await publishCreator(creator, proposal, base, displayPaint, acceptedCutoutId);
     return { ok: true };
   } catch (error) {
     console.warn('[Creator] Checked Add preparation refused:', error);
@@ -12178,10 +12303,478 @@ async function trackEditorOpening(open) {
   }
 }
 
-function openOtherEditor(item, options) {
+function openOtherEditor(item, applyingCutout = null) {
   if (state.deck.includes(item) && (historyProjection !== null || historyProjectionFailed)) return;
-  if (beginEditorRequest() === null) return;
-  return trackEditorOpening(() => openCardEditDialog(item, options));
+  const request = beginEditorRequest();
+  if (request === null) return;
+  const doc = deckDoc;
+  return trackEditorOpening(async () => {
+    // A Save publishes its new image sources asynchronously. Opening the
+    // modal too early would bind no artwork and suspend the checked redraw.
+    const current = () => request === editorRequest && doc === deckDoc && tilesById.get(item.tileId) === item &&
+      !projectOpening && !activePdfExport && !isBusy() && !dom.cardEditModal.open &&
+      (applyingCutout ? applyingCutout() : !document.querySelector('dialog[open]'));
+    if (committedArtGroups.size || item.restoredSource?.uploadOnly) {
+      if (!imagePublication || !imageFrameIsCurrent(imagePublication.frame)) {
+        await awaitImagePublication(current);
+        if (!current()) return;
+      }
+      // Edit pauses the converted deck's entire pass. Don't strand a newly
+      // applied layer on another tile that has no temporary picture.
+      const uncovered = () => liveFrontPreparation && state.deck.some((member) =>
+        needsCheckedTilePaint(member) && !editorTileDisplayed(member));
+      if (uncovered()) {
+        const message = t(state.lang, 'artStatusLoading');
+        const previous = { message: dom.statusMessage.textContent, type: statusType, notes: deckSummaryNotes };
+        const owner = statusOwner;
+        setStatus(message);
+        try {
+          while (current() && uncovered()) await liveFrontPreparation.done;
+        } finally {
+          if (statusOwner === owner && dom.statusMessage.textContent === message) {
+            setStatus(previous.message, previous.type, previous.notes);
+          }
+        }
+        if (!current()) return;
+      }
+    }
+    return openCardEditDialog(item);
+  });
+}
+
+function currentCutoutSources() {
+  const root = imagePublication;
+  if (!root || !imageFrameIsCurrent(root.frame)) return null;
+  try {
+    return root.publication.cutoutSources();
+  } catch (error) {
+    if (!(error instanceof ArtStateError || error instanceof ProjectError)) throw error;
+    return null;
+  }
+}
+
+function cutoutSourceFor(item, opening, checkedSource = undefined) {
+  const source = opening ?? (checkedSource === undefined ? currentCutoutSources()?.get(item.tileId) : checkedSource);
+  if (!source?.original || (opening && !source.isCurrent())) return null;
+  const split = pendingSplit?.item === item ? pendingSplit : null;
+  const creator = pendingCreator?.item === item ? pendingCreator : null;
+  const inherited = creator?.duplicate?.cutoutOriginal;
+  const donor = split?.source ?? item;
+  let retained = null;
+  if (source.cutoutOriginalId !== null) {
+    retained = inherited && (source.baseOriginal?.attachmentId ?? null) === inherited.baseId &&
+      (source.cutoutOriginalId === undefined || source.cutoutOriginalId === inherited.original.attachmentId)
+      ? inherited.original
+      : cutoutStore.getOriginalForTile(donor.tileId,
+        source.cutoutOriginalId ?? (source.foregroundId ? undefined : source.original.attachmentId));
+  }
+  const blob = retained && cutoutStore.getOriginalBytes(retained);
+  return blob ? { ...source, original: retained, readOriginal: () => blob } : source;
+}
+
+function cutoutOriginalForTile(item) {
+  const base = compositionRows.get(item)?.imageSource?.base;
+  const attachmentId = base?.converted?.attachment.id ?? base?.original?.id;
+  const foreground = item.customArtUrl || committedArtGroups.get(item.editKey)?.group.foreground;
+  return foreground || item.artworkId === null ? cutoutStore.getOriginalForTile(item.tileId)
+    : attachmentId ? cutoutStore.getOriginalForTile(item.tileId, attachmentId) : null;
+}
+
+function forkCutoutTileDraft(source, destination, original = cutoutOriginalForTile(source)) {
+  if (original) cutoutStore.forkDraft({ tileId: source.tileId, original }, { tileId: destination.tileId, original },
+    { move: !tilesById.has(source.tileId) });
+}
+
+function discardReplacedCutoutSources(editGroupId, exceptAttachmentId) {
+  for (const item of state.deck) {
+    if (item.editKey === editGroupId) {
+      cutoutStore.discardTileDrafts(item.tileId, { exceptAttachmentId });
+    }
+  }
+}
+
+function rememberAppliedCutoutSource(item, attachmentId) {
+  const original = cutoutStore.getOriginalForTile(item.tileId, attachmentId);
+  if (!original) return;
+  for (const member of state.deck) {
+    if (member !== item && member.editKey === item.editKey && member.artworkId === item.artworkId) {
+      cutoutStore.retainOriginal(original, null, { target: { tileId: member.tileId, original } });
+    }
+  }
+}
+
+function bindCutoutTarget({ tileId, opening = null }, checkedSource) {
+  const item = opening && pendingSplit?.tileId === tileId ? pendingSplit.item
+    : opening && pendingCreator?.tileId === tileId ? pendingCreator.item : tilesById.get(tileId);
+  if (!item || projectOpening || isBusy()) return null;
+  const source = cutoutSourceFor(item, opening, checkedSource);
+  if (!source) return null;
+  const { editKey, artworkId, artIndex, customArtUrl } = item;
+  const artGroup = committedArtGroups.get(editKey);
+  const instance = deckDoc.instance;
+  const store = projectCutoutStore;
+  const copyIds = Object.freeze([...item.copyIds]);
+  const binding = Object.freeze({});
+  const reservation = opening?.source?.reservation;
+  const target = Object.freeze({ binding, original: source.original, tileId,
+    editGroupId: editKey, copyIds, name: item.model?.name ?? item.cardJson.name,
+    ...(reservation && { reservation }) });
+  cutoutBindings.set(binding, { target, item, opening, source, originalBlob: null,
+    isCurrent() {
+      if (store !== projectCutoutStore || instance !== deckDoc.instance || projectOpening ||
+          item.tileId !== tileId || item.editKey !== editKey || item.artworkId !== artworkId ||
+          item.artIndex !== artIndex || item.customArtUrl !== customArtUrl ||
+          committedArtGroups.get(editKey) !== artGroup || !sameSourceValue(item.copyIds, copyIds)) return false;
+      return opening ? opening.isCurrent() : tilesById.get(tileId) === item;
+    },
+  });
+  return target;
+}
+
+function cutoutOwner(target) {
+  const owner = cutoutBindings.get(target?.binding);
+  return owner && owner.target === target && owner.isCurrent() ? owner : null;
+}
+
+const isCutoutTargetCurrent = (target) => cutoutOwner(target) !== null;
+
+async function readCutoutOriginal(target, { signal } = {}) {
+  signal?.throwIfAborted();
+  const owner = cutoutOwner(target);
+  if (!owner) throw new ArtStateError('changed', { reason: 'cutout-source' });
+  if (owner.originalBlob) return owner.originalBlob;
+  const source = owner.source.isCurrent() ? owner.source : cutoutSourceFor(owner.item, owner.opening);
+  if (!sameCutoutOriginal(target.original, source?.original)) {
+    throw new ArtStateError('changed', { reason: 'cutout-source' });
+  }
+  const blob = source.readOriginal();
+  if (blob?.size !== target.original.byteLength || blob.type !== target.original.mime) {
+    throw new ArtStateError('changed', { reason: 'cutout-source' });
+  }
+  owner.originalBlob = blob;
+  return owner.originalBlob;
+}
+
+function getCutoutScope(target) {
+  const owner = cutoutOwner(target);
+  if (!owner) return null;
+  const { item, source } = owner;
+  const detached = pendingSplit?.item === item || pendingCreator?.item === item;
+  const { copies, tiles } = detached ? { copies: 1, tiles: 1 } : editScopeOf(item);
+  const sharesOtherArtwork = tiles > 1 && state.deck.some((member) => member.editKey === item.editKey &&
+    (member.artworkId !== item.artworkId || member.artIndex !== item.artIndex));
+  return { ...source.occupied, copies, tiles, canApply: !sharesOtherArtwork };
+}
+
+function listCutoutTargets() {
+  const groups = new Map();
+  const sources = currentCutoutSources();
+  for (const { editKey, copyIds } of state.deck) {
+    if (!groups.has(editKey)) groups.set(editKey, []);
+    groups.get(editKey).push(...copyIds);
+  }
+  return state.deck.map((item) => {
+    const { tileId, editKey, copyIds, section, qty, canvas } = item;
+    const target = bindCutoutTarget({ tileId }, sources?.get(tileId) ?? null);
+    const source = cutoutOwner(target)?.source;
+    const affectedCopyIds = groups.get(editKey);
+    return { target, tileId, editGroupId: editKey, copyIds: [...copyIds], affectedCopyIds: [...affectedCopyIds],
+      available: Boolean(target), reason: target ? undefined : 'Original artwork is unavailable.',
+      name: item.model?.name ?? item.cardJson.name, section, qty, canvas,
+      affectedCopies: affectedCopyIds.length, occupied: source?.occupied };
+  });
+}
+
+async function openCardCutout(target, { invoker, anchor, entry, filmstrip } = {}) {
+  if (!cutoutStudio || !isCutoutTargetCurrent(target)) return false;
+  if (entry === 'cards') filmstrip ??= cutoutBulk?.deckFilmstrip();
+  return cutoutStudio.open({ target, invoker, anchor, entry, filmstrip });
+}
+
+async function openCutoutFromTile(item, invoker) {
+  if (!commitPendingQuantities() || dom.cardEditModal.open || activePdfExport) return;
+  const request = beginEditorRequest({ studio: true });
+  if (request === null) return;
+  const doc = deckDoc;
+  const current = () => request === editorRequest && deckDoc === doc && tilesById.get(item.tileId) === item &&
+    !document.querySelector('dialog[open]') && !activePdfExport && !projectOpening;
+  invoker.disabled = true;
+  try {
+    let target = bindCutoutTarget({ tileId: item.tileId });
+    if (!target && current()) {
+      await awaitImagePublication(current);
+      if (current()) target = bindCutoutTarget({ tileId: item.tileId });
+    }
+    if (!current()) return;
+    invoker.disabled = false;
+    if (target) await openCardCutout(target, { invoker, anchor: item.canvas, entry: 'cards' });
+    else setStatus('Original artwork is unavailable for Digital CutOut Studio.', 'warn');
+  } catch (error) {
+    if (current()) setStatus('Original artwork is unavailable for Digital CutOut Studio.', 'warn');
+    console.warn('[CutOut] Artwork could not open:', error);
+  } finally {
+    invoker.disabled = false;
+  }
+}
+
+async function openCutoutFromEditor({ item, opening, invoker, anchor, entry }) {
+  const target = bindCutoutTarget({ tileId: item.tileId, opening });
+  if (!target) return false;
+  const split = pendingSplit?.item === item ? pendingSplit : null;
+  if (split) {
+    const from = { tileId: split.sourceTileId, original: target.original };
+    if (!cutoutStore.loadDraft(target)) cutoutStore.forkDraft(from, target);
+    split.cutoutTarget = target;
+  } else if (pendingCreator?.item === item) {
+    const creator = pendingCreator;
+    creator.cutoutTargets ??= new Map();
+    creator.cutoutTargets.set(target.original.attachmentId, target);
+  }
+  return openCardCutout(target, { invoker, anchor, entry });
+}
+
+const reviewCutout = (target, reason) => ({ state: 'review', reason, tileId: target?.tileId });
+
+async function applyCardCutout({ target, maskId, choices }, { signal } = {}) {
+  const owner = cutoutOwner(target);
+  const scope = getCutoutScope(target);
+  if (!owner || !scope) return reviewCutout(target, 'The card or its artwork changed.');
+  if (!scope.canApply) return reviewCutout(target, 'Use Split copy to apply to a single copy.');
+  try {
+    const roles = cutoutRoles(scope, choices);
+    const layers = await cutoutExchange.makeCutoutLayers({ target, maskId, roles }, { signal });
+    if (!owner.isCurrent() || signal?.aborted) return reviewCutout(target, 'The card or its artwork changed.');
+    if (!owner.opening && (dom.cardEditModal.open || activePdfExport || cutoutProject?.busy())) {
+      return reviewCutout(target, 'Close the other editor or export before applying.');
+    }
+    const current = () => owner.isCurrent() && !signal?.aborted;
+    if (!owner.opening) await openOtherEditor(owner.item, current);
+    const opening = owner.opening ?? currentCutoutOpening(owner.item);
+    const original = opening && cutoutSourceFor(owner.item, opening)?.original;
+    if (!current() || !opening || !sameCutoutOriginal(original, target.original)) {
+      return reviewCutout(target, 'The artwork editor could not bind the original.');
+    }
+    const blob = await readCutoutOriginal(target, { signal });
+    if (!current() || !opening.isCurrent()) return reviewCutout(target, 'The card or its artwork changed.');
+    cutoutStore.retainOriginal(target.original, blob, { target });
+    const staged = await opening.stage({ layers, choices, signal, isCurrent: current, original: target.original });
+    return staged ? { state: 'staged', tileId: target.tileId }
+      : reviewCutout(target, 'The card or its artwork layers changed.');
+  } catch (error) {
+    if (signal?.aborted) return reviewCutout(target, 'Apply cancelled.');
+    if (error instanceof CutoutPngError) return reviewCutout(target, error.message);
+    return reviewCutout(target, error?.details?.reason === 'cutout-roles'
+      ? 'The artwork layers changed. Choose Add or Replace again.' : 'The selected artwork could not be applied.');
+  }
+}
+
+function cutoutApplyWaiting() {
+  return Boolean(dom.cardEditModal?.open || document.getElementById('cutout-studio')?.open ||
+    activePdfExport || pendingEditorOpenings || pendingCreator || pendingSplit ||
+    imagePreparation || imagePublicationQueued || pendingRerender || historyProjection || photoChangeIsPending() ||
+    state.deck.some((item) => item.drawn || item.qualityRefreshing));
+}
+
+function wakeCutoutApply() {
+  if (cutoutApplyWaiters && !cutoutApplyWaiting()) cutoutEditSettled.dispatchEvent(new Event('settled'));
+}
+
+async function waitForCutoutApply(signal) {
+  signal?.throwIfAborted();
+  while (cutoutApplyWaiting()) {
+    cutoutApplyWaiters++;
+    try {
+      await new Promise((resolve) => {
+        const settled = () => {
+          cutoutEditSettled.removeEventListener('settled', settled);
+          signal?.removeEventListener('abort', settled);
+          resolve();
+        };
+        cutoutEditSettled.addEventListener('settled', settled, { once: true });
+        signal?.addEventListener('abort', settled, { once: true });
+      });
+      signal?.throwIfAborted();
+    } finally {
+      cutoutApplyWaiters--;
+    }
+  }
+}
+
+async function stageBulkCutoutLayers({ target, maskId, choices, owner }, signal) {
+  const roles = cutoutRoles(owner.source.occupied, choices);
+  const { original } = target;
+  const blob = await readCutoutOriginal(target, { signal });
+  const layers = await cutoutExchange.makeCutoutLayers({ target, maskId, roles }, { signal });
+  const pngs = new Map();
+  for (const role of roles) {
+    const png = layers[role];
+    if (!(png instanceof Blob) || png.type !== 'image/png') throw new ArtStateError('invalid');
+    const image = await captureBytes(new Uint8Array(await png.arrayBuffer()), { origin: 'upload', signal });
+    if (image.mime !== 'image/png' || image.widthPx !== original.width || image.heightPx !== original.height) {
+      throw new ArtStateError('invalid', { reason: 'cutout-size' });
+    }
+    pngs.set(role, image);
+  }
+  return { blob, pngs };
+}
+
+function prepareBulkCutoutGroup({ entries, scope }, captured, pngs) {
+  const { target, choices, owner } = entries[0];
+  const { editGroupId, original } = target;
+  const row = captured.byEdit.get(editGroupId);
+  if (!row) throw new ArtStateError('changed');
+  const { model } = owner.item;
+  const group = cutoutPlacement(row, choices, { width: original.width, height: original.height,
+    normalRect: artRect(model), isPendulum: model.isPendulum, backgroundOriginal: owner.source.backgroundOriginal,
+    backgroundFrame: backgroundFrameFor(model.frameType), mainBorder: model.border ?? 'normal' });
+  for (const role of cutoutRoles(row, choices)) {
+    const image = pngs.get(role);
+    if (!image) throw new ArtStateError('changed');
+    group[role] = { origin: image.origin, attachmentId: image.id };
+  }
+  if (validateImagesRecord({ byEdit: [{ ...group, editGroupId }] }).length) throw new ArtStateError('invalid');
+  const values = { ...group };
+  for (const role of ['foreground', 'background']) {
+    const ref = group[role];
+    if (!ref) continue;
+    const png = pngs.get(role);
+    const bytes = png?.id === ref.attachmentId ? png.bytes : captured.originals.get(ref.attachmentId);
+    if (!bytes) throw new ArtStateError('changed');
+    values[role] = Object.freeze({ ...ref, bytes });
+  }
+  const bases = new Map();
+  for (const tile of scope) {
+    const base = captured.byTile.get(tile.tileId)?.base;
+    const frameBase = captured.frame.get(tile.tileId)?.base;
+    if (base === null && frameBase?.kind === 'uploaded' && hasUploadedForeground(group)) continue;
+    const bytes = base && captured.originals.get(base.attachmentId);
+    if (!bytes || base.artworkId !== tile.artworkId) throw new ArtStateError('changed');
+    if (isConvertedImageSource(frameBase) && !matchesConvertedImageRow(tile,
+      captured.byTile.get(tile.tileId), captured.converted.get(tile.tileId), captured.originals,
+      acceptedConvertedBaseOf(frameBase))) throw new ArtStateError('changed');
+    bases.set(tile.tileId, Object.freeze({ ...base, bytes }));
+  }
+  return Object.freeze({ group: immutablePdfValue(group), values: Object.freeze(values), bases });
+}
+
+function checkedBulkCutoutGroups(items, doc, results) {
+  const { eligible, review } = planCutoutGroups(items, tilesOf(doc), (target, { maskId }, index) => {
+    const owner = cutoutOwner(target);
+    if (owner && hasConflictingCutoutDraft(cutoutStore.loadDraft(target), maskId)) {
+      results[index] = reviewCutout(target, 'Review the existing Studio edits before applying.');
+      return null;
+    }
+    return owner;
+  });
+  for (const { index, target } of review) results[index] = reviewCutout(target, 'Review the shared edit scope.');
+  return eligible;
+}
+
+async function applyCutoutBatch(items, { signal } = {}) {
+  const results = items.map(({ target }) => reviewCutout(target, 'The card or its artwork changed.'));
+  const store = projectCutoutStore;
+  try {
+    await waitForCutoutApply(signal);
+    if (projectCutoutStore !== store || isBusy() || cutoutProject?.busy() || !imagePublication ||
+        !imageFrameIsCurrent(imagePublication.frame)) return results;
+    const staged = new Map();
+    for (const [id, { entries }] of checkedBulkCutoutGroups(items, deckDoc, results)) {
+      try {
+        await waitForCutoutApply(signal);
+        if (projectCutoutStore !== store) return results;
+        if (entries.some(({ owner }) => !owner.isCurrent())) continue;
+        staged.set(id, await stageBulkCutoutLayers(entries[0], signal));
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        const reason = error instanceof CutoutPngError ? error.message : 'The selected layers could not be applied.';
+        for (const { index, target } of entries) results[index] = reviewCutout(target, reason);
+      }
+    }
+    await waitForCutoutApply(signal);
+    const doc = deckDoc;
+    const root = imagePublication;
+    if (!staged.size || projectCutoutStore !== store || !root || !imageFrameIsCurrent(root.frame) ||
+        isBusy() || cutoutProject?.busy()) return results;
+    const eligible = checkedBulkCutoutGroups(items, doc, results);
+    if (!eligible.size) return results;
+    const picture = root.publication.capture();
+    const captured = { originals: picture.originals,
+      byEdit: new Map(picture.record.byEdit.map((row) => [row.editGroupId, row])),
+      byTile: new Map(picture.record.byTile.map((row) => [row.tileId, row])),
+      converted: new Map(picture.convertedCatalogRows?.map((row) => [row.tileId, row])),
+      frame: new Map(root.frame.tiles.map((row) => [row.tileId, row])) };
+    const nextArt = new Map(committedArtGroups);
+    const nextPhotos = new Map(state.photosByGroup);
+    const replaced = [];
+    const editedGroups = new Set();
+    for (const [key, planned] of eligible) {
+      const layers = staged.get(key);
+      const { entries } = planned;
+      if (!layers || entries.some(({ owner }) => !owner.isCurrent())) continue;
+      let art;
+      try {
+        art = prepareBulkCutoutGroup(planned, captured, layers.pngs);
+      } catch (error) {
+        if (!(error instanceof ArtStateError)) throw error;
+        for (const { index, target } of entries) results[index] = reviewCutout(target, 'The card or its artwork changed.');
+        continue;
+      }
+      const { blob } = layers;
+      for (const { target } of entries) cutoutStore.retainOriginal(target.original, blob, { target });
+      nextArt.set(key, art);
+      if (nextPhotos.has(key)) replaced.push(nextPhotos.get(key));
+      nextPhotos.delete(key);
+      editedGroups.add(key);
+      for (const { index, target } of entries) results[index] = { state: 'applied', tileId: target.tileId };
+    }
+    if (!editedGroups.size) return results;
+    committedArtGroups = nextArt;
+    state.photosByGroup = nextPhotos;
+    const affected = state.deck.filter((item) => editedGroups.has(item.editKey));
+    for (const item of affected) {
+      item.customArtUrl = null;
+      syncCardEditButtons(item);
+    }
+    touchDeck(bumpRevision(doc), { editedGroup: editedGroups });
+    void renderDeckItems(affected).catch((error) => console.warn('[CutOut] Batch redraw failed:', error))
+      .finally(() => replaced.forEach(releasePhoto));
+    return results;
+  } catch (error) {
+    if (!signal?.aborted) console.warn('[CutOut] Batch Apply was refused:', error);
+    return items.map(({ target }) => reviewCutout(target, signal?.aborted ? 'Apply cancelled.' : 'The batch could not be applied.'));
+  }
+}
+
+let cutoutArchiveEstimate;
+function estimateCutoutArchive() {
+  const revision = projectLiveRevision();
+  if (cutoutArchiveEstimate?.doc === deckDoc && cutoutArchiveEstimate.revision === revision) return cutoutArchiveEstimate.totals;
+  const captured = captureProjectRecords(deckDoc, revision);
+  const baseAttachmentIds = [...captured.originals.keys()];
+  const deck = deckRecordOf(deckDoc, captured);
+  const baseManifestBytes = new TextEncoder().encode(JSON.stringify({ deck, records: captured.records,
+    convertedCatalogSources: captured.convertedCatalogSources?.rows })).byteLength;
+  const totals = { baseManifestBytes, baseAttachmentIds, baseMembers: baseAttachmentIds.length,
+    baseBytes: archiveSize([{ name: 'manifest.json', size: baseManifestBytes },
+      ...[...captured.originals].map(([id, bytes]) => ({ name: `images/${id.slice(7)}`, size: bytes.byteLength }))]) };
+  cutoutArchiveEstimate = { doc: deckDoc, revision, totals };
+  return totals;
+}
+
+function initCutoutServices() {
+  const studio = document.getElementById('cutout-studio');
+  const bulk = document.getElementById('cutout-bulk-mount');
+  cutoutModels = createCutoutModelManager();
+  cutoutQueue = createCutoutQueue({ models: cutoutModels, store: cutoutStore, readOriginal: readCutoutOriginal });
+  cutoutModels.bindQueue(cutoutQueue);
+  cutoutExchange = createCutoutExchange({ store: cutoutStore, readOriginal: readCutoutOriginal, downloadBlob,
+    isCurrent: isCutoutTargetCurrent, local: () => state.hasPythonBackend });
+  cutoutStudio = mountCutoutStudio(studio, { store: cutoutStore, models: cutoutModels, queue: cutoutQueue,
+    exchange: cutoutExchange, readCutoutOriginal, applyCardCutout, getCutoutScope, isCutoutTargetCurrent });
+  studio.addEventListener('close', () => queueMicrotask(wakeCutoutApply));
+  cutoutBulk = createCutoutBulk({ host: bulk, queue: cutoutQueue, models: cutoutModels, store: cutoutStore,
+    listCutoutTargets, bindCutoutTarget, applyCutoutBatch, openCardCutout, isCutoutTargetCurrent,
+    estimateArchive: estimateCutoutArchive });
 }
 
 /** Split can retain an installed converted JPEG through the checked placement editor. */
@@ -12507,8 +13100,8 @@ async function commitArtEdits({
       const values = artDraft.values();
       if (validateImagesRecord({ byEdit: [{ ...group, editGroupId: key }] }).length ||
           !sameGroupImages(group, cloneGroupImages(values))) return refused();
-      if (convertedPlacement && ['foreground', 'background'].some((layer) =>
-        !sameSourceValue(group[layer], oldRow[layer]))) return refused();
+      // The converted receipt belongs to the hidden tile base. The checked
+      // role values and their exact attachment bytes are validated separately.
       const retained = { ...group };
       for (const layer of ['foreground', 'background']) {
         const ref = group[layer];
@@ -12580,7 +13173,7 @@ async function commitArtEdits({
     return current() ? { ok: false, reason: editSaveRefusalReason(error) } : stale();
   }
   if (!current()) return stale();
-  const displayPaint = copyOverframeEditorPaint(copyCardsPreview, nextArt.get(key)?.group, item.canvas);
+  const displayPaint = copyArtworkEditorPaint(copyCardsPreview, nextArt.get(key)?.group, item.canvas);
   const releaseReplaced = () => {
     if (replacedPhoto) releaseImageOwner(() => releasePhoto(replacedPhoto));
   };
@@ -12625,10 +13218,17 @@ async function commitArtEdits({
       applyDoc(nextDoc, new Map([[split.tileId, item]]), {
         keepViewIncomplete: true, artworkHandoff: { type: 'split', source, target: item },
       });
+      if (!split.cutoutTarget && artDraft?.cutoutOriginalId !== null) forkCutoutTileDraft(source, item, split.cutoutOriginal);
       inheritSplitHistory(split, source);
       syncBusyControls();
     } else {
       touchDeck(nextDoc, { editedGroup: key });
+    }
+    if (artDraft && artDraft.cutoutOriginalId !== undefined) {
+      const saved = nextArt.get(key);
+      const currentOriginal = artDraft.cutoutOriginalId ?? saved?.group.foreground?.attachmentId ?? saved?.bases.get(item.tileId)?.attachmentId;
+      if (artDraft.cutoutOriginalId) rememberAppliedCutoutSource(item, artDraft.cutoutOriginalId);
+      discardReplacedCutoutSources(key, currentOriginal);
     }
     for (const member of state.deck) {
       if (member.editKey === key) syncCardEditButtons(member);
@@ -12678,7 +13278,9 @@ async function awaitImagePublication(isCurrent, waitFor = (work) => work) {
     }
     scheduleImagePublication();
     await Promise.resolve();
-    const preparation = imagePreparation;
+    // A superseded front attempt must finish releasing its readers before
+    // updateImagePublication can start the next image preparation.
+    const preparation = imagePreparation ?? liveFrontPreparation;
     if (!preparation) return;
     await waitFor(preparation.done);
   }
@@ -12735,6 +13337,7 @@ async function startSplit(source) {
   invalidateMarkedLiveFrontCohort();
   pendingSplit = {
     source,
+    cutoutOriginal: cutoutOriginalForTile(source),
     sourceTileId: source.tileId,
     sourceBinding: splitSourceBinding(source),
     cardText: entry.printedView.cardText,
@@ -12847,6 +13450,7 @@ async function finishSplit(split, edits) {
     releasePhoto(split.item.customArtUrl);
     return false;
   }
+  if (!split.cutoutTarget) forkCutoutTileDraft(source, split.item, split.cutoutOriginal);
   inheritSplitHistory(split, source);
   await renderDeckItem(split.item);
   split.item.editBtn?.focus();
@@ -12871,6 +13475,14 @@ function inheritSplitHistory(split, source) {
 function cancelSplit(split) {
   if (pendingSplit !== split) return;
   pendingSplit = null;
+  if (split.cutoutTarget) {
+    const target = split.cutoutTarget;
+    if (splitSourceIsCurrent(split) && cutoutStore.loadDraft(target)) {
+      cutoutStore.forkDraft(target, { tileId: split.sourceTileId, original: target.original }, { move: true });
+    } else {
+      cutoutStore.discardDraft(target);
+    }
+  }
   syncBusyControls();
   // An editor without transactions kept the draft's edits with the others: they go too
   state.textOverrides.delete(split.editGroupId);
@@ -12893,6 +13505,7 @@ async function handleEditsChanged(key, editedItem) {
   const groupPhoto = state.photosByGroup.get(key) ?? null;
   const changed = group.find((item) => item.customArtUrl !== groupPhoto);
   const replaced = changed ? setGroupPhoto(key, changed.customArtUrl) : null;
+  if (changed) discardReplacedCutoutSources(key);
   // The custom editor also chooses a generator. A partial move retains the edit group, so its
   // members must all regenerate from the same type, each with its own artwork and section.
   const previousType = state.customTypesByGroup.get(key);
@@ -13664,7 +14277,7 @@ function bindEvents() {
       setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
       return;
     }
-    if (e.target.checked !== state.useMagicWording) preserveOverframeRedrawPaints();
+    if (e.target.checked !== state.useMagicWording) preserveArtworkRedrawPaints();
     state.useMagicWording = e.target.checked;
     if (state.deck.length > 0) {
       await rerenderAllCards();
@@ -13677,7 +14290,7 @@ function bindEvents() {
       setStatus(t(state.lang, 'offlineCatalogUnavailable'), 'warn');
       return;
     }
-    if (e.target.checked !== state.showNormal) preserveOverframeRedrawPaints();
+    if (e.target.checked !== state.showNormal) preserveArtworkRedrawPaints();
     state.showNormal = e.target.checked;
     if (state.deck.length > 0) {
       await rerenderAllCards();
@@ -13806,6 +14419,7 @@ function bindEvents() {
     getAssetMode: () => state.assetMode,
     getArtSource: editorArtSource,
     renewArtSource: renewEditorArtSource,
+    openCutout: openCutoutFromEditor,
     historyNote(item, edits) {
       const split = pendingSplit?.item === item ? pendingSplit : null;
       if (split && !split.transaction.isCurrent()) return '';
@@ -13843,6 +14457,7 @@ function bindEvents() {
   });
   // Photos let go of while the dialog was open, which can show one (see releasePhoto)
   dom.cardEditModal.addEventListener('close', releaseUnusedPhotos);
+  dom.cardEditModal.addEventListener('close', syncPdfExportControl);
   initDuplicateDialog();
 
   // Replace confirmation when some requested entries would be skipped (confirmPartialReplace)
@@ -14246,6 +14861,8 @@ function bindEvents() {
   document.addEventListener('pointerdown', () => pdfJobs.wake(), true);
   document.addEventListener('keydown', () => pdfJobs.wake(), true);
   const project = initProject();
+  cutoutProject = project;
+  initCutoutServices();
   dom.exportPdfBtn.addEventListener('click', async () => {
     if (activePdfExport) return;
     if (project.busy()) {

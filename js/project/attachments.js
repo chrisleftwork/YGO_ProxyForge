@@ -276,26 +276,46 @@ const isRow = (row) =>
   [row.byteLength, row.widthPx, row.heightPx].every(positive);
 
 /** Everything the manifest rows and the member list alone can tell, before any image is read. */
-function checkTable(rows, archive, limits) {
-  checkLimit('imageMembers', rows.length, {}, limits);
+function checkTable(rows, archive, limits, maskMembers) {
+  checkLimit('imageMembers', rows.length + maskMembers.size, {}, limits);
+  const members = new Set(archive.names.filter((name) => name.startsWith('images/')));
   const ids = new Set();
+  function checkMember(id, byteLength) {
+    if (ids.has(id)) throw refuse('duplicate', { attachmentId: id });
+    ids.add(id);
+    const where = { attachmentId: id, member: `images/${hexOf(id)}` };
+    if (!members.delete(where.member)) throw refuse('member-missing', { attachmentId: id });
+    if (archive.sizeOf(hexOf(id)) !== byteLength) throw refuse('size', where);
+    checkLimit('sourceBytes', byteLength, where, limits);
+    return where;
+  }
   for (const row of rows) {
     if (!isRow(row)) throw refuse('shape', { attachmentId: row?.id });
-    if (ids.has(row.id)) throw refuse('duplicate', { attachmentId: row.id });
-    ids.add(row.id);
     if (!IMAGE_MIMES.includes(row.mime)) throw refuse('unsupported', { attachmentId: row.id });
-  }
-  const members = new Set(archive.names.filter((name) => name.startsWith('images/')));
-  for (const id of ids) {
-    if (!members.delete(`images/${hexOf(id)}`)) throw refuse('member-missing', { attachmentId: id });
-  }
-  for (const name of members) throw refuse('member-extra', { attachmentId: `sha256:${name.slice('images/'.length)}` });
-  for (const row of rows) {
-    const where = { attachmentId: row.id, member: `images/${hexOf(row.id)}` };
-    if (archive.sizeOf(hexOf(row.id)) !== row.byteLength) throw refuse('size', where);
-    checkLimit('sourceBytes', row.byteLength, where, limits);
+    const where = checkMember(row.id, row.byteLength);
     checkLimit('sourcePixels', row.widthPx * row.heightPx, where, limits);
   }
+  // Deflated planes share the ZIP namespace but are never decoded as pictures.
+  for (const [id, length] of maskMembers) {
+    if (typeof id !== 'string' || !ATTACHMENT_ID.test(id) || !positive(length)) throw refuse('shape', { attachmentId: id });
+    checkMember(id, length);
+  }
+  for (const name of members) throw refuse('member-extra', { attachmentId: `sha256:${name.slice('images/'.length)}` });
+}
+
+/** Retain verified encoded members, independent of the picked file. The shared
+ * Studio codec checks each plane's samples and dimensions when it inflates it. */
+export async function readMaskMembers(maskMembers, archive, { signal } = {}) {
+  const masks = new Map();
+  for (const [id, length] of maskMembers) {
+    throwIfCancelled(signal);
+    const bytes = await archive.readImage(hexOf(id));
+    if (bytes.byteLength !== length) throw refuse('size', { attachmentId: id });
+    if (await attachmentIdOf(bytes) !== id) throw refuse('digest', { attachmentId: id });
+    masks.set(id, bytes);
+  }
+  throwIfCancelled(signal);
+  return masks;
 }
 
 // A stage remains private until the controller binds its final checked candidate. Its
@@ -379,9 +399,11 @@ export function discardStagedCustody(staged, operation, signal) {
  * in manifest order, after the whole table agrees with the member list. Resolves with
  * Map id → { bytes, mime, byteLength, widthPx, heightPx }. Any failure stages nothing.
  */
-export async function stageAttachments(rows, archive, { limits = LIMITS, decode = defaultDecode, signal, operation } = {}) {
+export async function stageAttachments(rows, archive, {
+  limits = LIMITS, decode = defaultDecode, signal, operation, maskMembers = new Map(),
+} = {}) {
   throwIfCancelled(signal);
-  checkTable(rows, archive, limits);
+  checkTable(rows, archive, limits, maskMembers);
   const trusted = decode === defaultDecode && operation !== null &&
     (typeof operation === 'object' || typeof operation === 'symbol') &&
     typeof signal?.aborted === 'boolean';

@@ -50,6 +50,7 @@ Several features come from another proxy app I like and use: [**yugioh-proxy**](
 - **✏️ Card editor:** ✎, or a click on a card, opens an editor with a live preview for name, type line, effect and Pendulum text, ATK/DEF, Attribute, Level/Rank, Pendulum Scales, Link Arrows and Rating, and the Spell/Trap icon. Edits apply to every copy and to the PDF, and each field has its own reset. Type lines have slots (Type, Summon, Pendulum, Ability, Tuner, Effect/Normal) filled from the chosen language's words.
 - **➕ Card creator:** **+ Custom Card** builds a card from scratch in any frame the app draws, plus Dark Synchro and Legendary, with your own artwork. **+ Monster Token** and **+ Non-monster Token** add blank Tokens.
 - **⧉ Duplicate with another artwork:** add a card again with a different artwork, so one deck can print several artworks of the same card, or start a custom card from it.
+- **[Digital CutOut Studio](#digital-cutout-studio)** lets you cut a subject out of the original artwork, compare automatic selections and place the foreground over the frame.
 - **📏 Text that does not fit:** ✎ and the creator say how many lines fit. When text is too long even at the smallest size, choose **Shrink to fit** or **Print without these lines**, and **Generate & Download PDF** lists any card still losing lines before it prints.
 - **🏅 Edition, set code and passcode:** print *1st Edition*, *LIMITED EDITION*, *SPEED DUEL*, *DUEL TERMINAL* or your own text under the artwork, and keep, hide or replace the set code and passcode, for the whole deck or per card.
 - **📝 Wording options:** English Spell cards can say "Magic" like older cards, and Normal monsters can leave "Normal" off the type line.
@@ -57,7 +58,52 @@ Several features come from another proxy app I like and use: [**yugioh-proxy**](
 - **✂️ Siser Print & Cut (experimental):** registration marks in the PDF and an SVG cut file, for cutting printed sheets on a Siser cutter. See **Siser Print & Cut** below.
 - **💾 Saved settings:** **Save settings** keeps the sidebar's settings in your browser for next time, with **Reset to saved** and **Reset to defaults**.
 - **📦 Release builds:** Windows and macOS native bundles are built from pinned packages in a fresh environment. The Portable download contains the source and launchers, which install Python dependencies from `requirements.txt` on first use. The default downloads include Hi-Fi images. Choose `-NoHiFi` for a smaller download. See [How the downloads are built](#-how-the-downloads-are-built).
-- **🌍 All of it in five languages:** every new control, dialog and help text is translated into English, Italian, French, German and Portuguese.
+- **🌍 Five languages** are available for the card editor and deck tools. Digital CutOut Studio controls are in English.
+
+---
+
+## Digital CutOut Studio
+
+Click **✦** on a card in **Cards**, or choose **Digital CutOut Studio** in the editor after selecting artwork. To change just one linked copy, click **✂** in Cards first. Studio works on the full original, even if you’ve zoomed or moved the artwork on the card.
+
+1. **Select the subject.** Draw with **Brush** or **Lasso** and choose **Keep as drawn** for a manual cutout. With local models installed, run on the whole image or draw a region first. Enlarge a small region to give it more detail on the model grid, or keep the original framing.
+2. **Compare and refine.** Studio defaults to all four models and uses the available ones. **Compare results** links pan and zoom across the four panes. Adjust **Shrink / grow** and **Edge blur** without running the models again. Pick a preview, touch it up, then **Accept** or **Reject**. Repeat to recover a missing piece.
+3. **Apply to card** shows which copies will change. For each of foreground and background, skip it, add to an empty slot or replace its current image. A foreground enables **Extended Art (overframe)**. Review the placement in the card editor and **Save** or **Add** to finish.
+
+**Closing Studio keeps a draft in the current project**, even without Apply. Finish adding a new or duplicate card to keep it in the deck. Use **Save Project** before leaving the app. Reopening restores masks, results, pending edits and settings without running any models. Undo history starts fresh.
+
+### Local models
+
+The web version supports manual editing, saved results and `.pfcutout` exchange. Use the local app for **Apply to card** and PNG export, even for manual selections. Neither needs model weights. Automatic runs also need the inference runtime and at least one model.
+
+Native bundles include the CPU runtime. For Portable or source, follow the [optional setup](#optional-cutout-runtime) first. Windows Studio testing is pending in [#32](https://github.com/chrisleftwork/YGO_ProxyForge/issues/32).
+
+Open **Settings → CutOut models** or **Models** in Studio. Choose a bundle, review the publisher’s linked model terms, then click **Install**. The app downloads only missing models. Each verified model is stored once per user and works offline. You can cancel, retry or remove a model without losing saved work.
+
+| Bundle | Download and disk space from empty |
+| --- | ---: |
+| BiRefNet V2 Full FP16 | 626 MB |
+| BiRefNet V2 Lite FP32 | 144 MB |
+| ToonOut FP16 | 492 MB |
+| ToonOut FP32 | 974 MB |
+| Both FP16 | 1.12 GB |
+| Both FP32 | 1.12 GB |
+| Complete | 2.24 GB |
+
+Sizes are rounded decimal units for the model files alone. Complete totals 2,236,724,071 bytes.
+
+**One model runs at a time.** Choosing one model in Studio runs it first, then runs the other installed models in the background by default. Uncheck **Run other installed models in the background** to turn that off.
+
+In **Models**, set **Inference threads** from 1 to the number of logical CPUs shown. Click **Apply CPU settings** to change the thread budget after the current run finishes. If browser storage is available, the browser remembers the accepted count for this app address, including the port. On the next visit, opening CPU settings or starting a new prediction restores that count up to the available CPU limit. If the service declines the change, its current settings stay in effect.
+
+### Bulk cutouts
+
+Select cards and models in **Bulk cutouts**. Check the estimated time, storage and affected copies before starting. Only checked models run. **Review each card** is the default. Open results as they finish and move between cards in the filmstrip. If you choose automatic application, select a preferred model and review the layers it can replace. **Bulk Apply has no editor Undo.** Conflicting drafts, changed cards and incomplete linked groups stay in review.
+
+### Export / Import
+
+- **Save .pfcutout** carries the selected model results and editable draft to another card or computer. Open the exact same original artwork there and choose **Import .pfcutout**. Renaming the file is fine. Cropping or re-encoding changes its identity, even if the image looks identical. Importing needs no models and leaves applied card layers alone.
+- **PNG** saves finished images or masks. Export the accepted selection or choose raw model results before edge adjustments and edits. Multiple PNGs download together as a ZIP. PNGs carry no Studio editing history.
 
 ---
 
@@ -111,7 +157,7 @@ Releases are built by GitHub Actions from [`.github/workflows/release.yml`](./.g
   - **omit_hifi** builds `-NoHiFi` versions, named `YGO-ProxyForge-Windows-NoHiFi.zip`, `YGO-ProxyForge-macOS-NoHiFi.zip` and `YGO-ProxyForge-Portable-NoHiFi.zip`. They leave out every Hi-Fi file and are smaller. Leave it unticked for the same names as the tag build.
   - **include_masters** also builds `YGO-ProxyForge-Masters.zip`, the Hi-Fi pack for the fallback above. Tag pushes never build it.
   - Manual builds add their files to the existing release. They never replace the default downloads.
-- The Windows and macOS native bundle builds install pinned Python packages from prebuilt wheels into a fresh virtual environment. The Portable archive includes `requirements.txt`; its launcher installs those dependencies on first use.
+- The Windows and macOS native builds install pinned packages from prebuilt wheels, including the CPU runtime. Portable installs `requirements.txt` on first use and includes `requirements-cutout.txt` for optional setup. All three builds download model weights only on request. The manager shows the publishers’ licence declarations. Review of upstream terms and notices is pending before release.
 - Each download is checked against its expected file list: every app file must match byte for byte, and a `-NoHiFi` download must contain no Hi-Fi file.
 - The release is only published if the tag still points at the commit that was built.
 - The workflow runs `tools/package_runtime.py check-tag --tag <tag> --sha <commit>` before packaging and again before attaching files. It fetches the remote tag into `FETCH_HEAD`, without changing a local tag.
@@ -183,6 +229,23 @@ The first launch creates `.venv` inside the Portable or source folder and instal
 
 The Portable download includes the Hi-Fi files. The `-NoHiFi` version does not; see [Lo-Fi and Hi-Fi](#-lo-fi-and-hi-fi).
 
+### Optional CutOut runtime
+
+For automatic selections in Portable or source, the app’s `.venv` needs Python 3.12 or newer and compatible prebuilt wheels. While online, stop the local app and run the setup command once from its folder.
+
+| System | Install the optional CPU runtime | Start the app afterwards |
+| --- | --- | --- |
+| macOS / Linux | `./start-local.sh --cutout` | `./start-local.sh` |
+| Windows PowerShell | `.\Start-Local-Windows.bat --cutout` | `.\Start-Local-Windows.bat` |
+
+The setup command installs [the optional packages](./requirements-cutout.txt) and exits. Choose [local models](#local-models) separately in Settings.
+
+**Already using Python 3.10 or 3.11?** The normal launcher still works for manual editing. Both launchers reuse the existing `.venv`, even after you install a newer Python. To add automatic selections while keeping the old environment intact, follow these steps.
+
+1. Stop the app and install Python 3.12 if needed. Move the existing `.venv` folder aside, or start with a fresh Portable or source folder.
+2. In the app folder, run `python3.12 -m venv .venv` on macOS or Linux, or `py -3.12 -m venv .venv` on Windows.
+3. Run the setup command and then the normal launch command from the table above, both in the app folder.
+
 ### Local artwork cache
 
 The local Python server saves downloaded artwork in your user cache for reuse.
@@ -212,7 +275,7 @@ Updates and language changes preserve your manual name, type line, effect text a
 Once you’ve set up the local app, you can open a saved project, edit it and export PDFs offline.
 
 - Card search, catalog sync, online text checks and downloading uncached remote artwork require internet access.
-- The Portable first launch needs internet access to install its Python packages (see above).
+- The Portable first launch, optional CPU setup and downloading new CutOut models require internet access.
 
 ---
 

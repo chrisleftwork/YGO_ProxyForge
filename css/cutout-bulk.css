@@ -1,0 +1,122 @@
+#cutout-bulk {
+  width: min(850px, 96vw);
+  max-height: 94dvh;
+  padding: 0;
+  background: var(--bg-panel);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 20px 80px #0006;
+  font-size: .86rem;
+  font-variant-numeric: tabular-nums;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+
+  [hidden] { display: none !important }
+  header, footer, .bulk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+  header, footer, section { padding: 16px 20px }
+  header { border-bottom: 1px solid var(--border) }
+  footer { border-top: 1px solid var(--border); background: var(--bg-sidebar) }
+  header h2, .bulk-tools strong { margin: 0 auto 0 0 }
+  h2 { font-size: 1.15rem }
+  footer .btn { flex: none; margin-inline-start: auto }
+  footer .btn + .btn { margin-inline-start: 0 }
+  [data-field=estimate] { white-space: pre-line; margin-right: auto; font-size: .82rem }
+  [role=alert]:empty { display: none }
+  [role=alert] { padding: 0 20px; color: var(--danger) }
+  .bulk-setup { display: grid; grid-template-columns: 1fr 1fr; gap: 22px }
+  .bulk-setup > div { min-width: 0 }
+  .bulk-list, .bulk-models {
+    margin-top: 10px;
+    max-height: 42dvh;
+    overflow-y: auto;
+    border-radius: 8px;
+    background: var(--bg-input);
+  }
+  .bulk-list:empty, .bulk-models:empty { display: none }
+  .bulk-list label, .bulk-models label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    cursor: pointer;
+  }
+  input, progress { accent-color: var(--primary) }
+  label:has(input:disabled) { color: var(--text-muted); cursor: default }
+  label:has(input:enabled):hover, .bulk-dashboard button:enabled:hover { background: var(--bg-button) }
+  label:has(input:checked) { background: color-mix(in srgb, var(--primary) 14%, transparent) }
+  label span, .bulk-tools label { flex: 1 }
+  label small { text-transform: capitalize }
+  label .bulk-unavailable { flex-basis: 100%; padding-inline-start: 26px; text-transform: none }
+  p, small { color: var(--text-muted); font-size: .78rem }
+  p { margin: 8px 0 12px }
+  select { display: block; margin: 4px 0 10px }
+  .bulk-warning { border-inline-start: 3px solid var(--warn); padding-inline-start: 10px }
+  progress { width: 100%; height: 8px; margin-top: 12px }
+  .bulk-dashboard .bulk-list { max-height: 52dvh }
+  .bulk-list button {
+    display: grid;
+    width: 100%;
+    grid-template-columns: 1fr auto;
+    gap: 3px 12px;
+    padding: 12px;
+    background: transparent;
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    outline-offset: -3px;
+  }
+  .bulk-list button:enabled { cursor: pointer }
+  .bulk-list button:enabled span { color: var(--link-hover) }
+  .bulk-list button small { grid-column: 1 / -1 }
+
+  @media (max-width: 700px) {
+    .bulk-setup { grid-template-columns: minmax(0, 1fr); gap: 8px }
+    header, footer, section { padding: 12px }
+    .bulk-list { max-height: 30dvh }
+    .bulk-list button { grid-template-columns: 1fr }
+  }
+}
+#cutout-bulk::backdrop { background: #060810a8 }
+
+.cutout-strip {
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  padding: 6px 10px;
+  font-size: 12px;
+
+  .cutout-strip-bar, .cutout-strip-list:not([hidden]) { display: flex; align-items: center; gap: 8px }
+  .cutout-strip-bar { justify-content: center; flex-wrap: wrap }
+  button {
+    padding: 4px 9px;
+    min-height: 28px;
+    color: inherit;
+    font: inherit;
+    font-weight: 550;
+    background: var(--slot);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default }
+  button:enabled:hover, button[aria-current=true] { border-color: var(--mint); color: var(--mint) }
+  button:focus-visible { outline: 2px solid var(--mint) }
+  .cutout-strip-list { overflow-x: auto; padding: 6px 3px 3px; scrollbar-width: thin }
+  .cutout-strip-list button {
+    display: grid;
+    flex: 0 0 180px;
+    min-width: 0;
+    text-align: left;
+    height: 61px;
+    grid-template-rows: repeat(3, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cutout-strip-list button:has(canvas) { grid-template-columns: 39px minmax(0, 1fr) }
+  canvas { grid-row: 1 / 4; width: 34px; height: 51px; object-fit: contain }
+  strong, small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  small { color: var(--muted); font-size: 11px }
+  [role=alert] { text-align: center; color: var(--red) }
+}

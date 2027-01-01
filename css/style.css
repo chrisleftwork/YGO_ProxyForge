@@ -1061,6 +1061,18 @@ select:focus {
 }
 
 /* Temporary Cards pixels stay above the tile while its front is prepared. */
+.proxy-art-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0.75rem;
+  color: #e3e6ea;
+  font-size: 0.85rem;
+  text-align: center;
+  pointer-events: none;
+}
+
 .proxy-wording-paint,
 .proxy-art-edit-paint {
   position: absolute;

@@ -337,6 +337,64 @@ export function placeLayer(dest, w, h, layer, anchor) {
   };
 }
 
+/** Both the mode toggle and Studio initialize a pristine Extended Art frame once. */
+export function seedExtendedArt(group, { openedExtended = false, backgroundFrame = null, mainBorder = 'normal' }) {
+  const values = group.overframe;
+  if (values.extendedInitialized) return values;
+  const defaults = defaultGroupImages();
+  const pristine = sameGroupImages({ ...defaults, overframe: values }, defaults);
+  // A saved pre-link Extended Art mode can intentionally have a neutral frame.
+  if (openedExtended || group.mode === 'overframe' || !pristine) return { ...values, extendedInitialized: true };
+  return {
+    ...values, extendedInitialized: true,
+    frameRegionOpacity: { outline: 0, title: 0, effect: 0.85 },
+    backgroundFrame: { frame: backgroundFrame ?? 'normal', border: mainBorder, showNameBox: true },
+    backgroundFrameLinked: backgroundFrame !== null,
+  };
+}
+
+/** A tile's inherited original is the fallback, not an occupied foreground slot. */
+export function cutoutRoles(group, choices) {
+  const roles = LAYERS.filter((role) => choices?.[role] !== 'skip');
+  if (!roles.length || roles.some((role) => choices?.[role] !== (group[role] ? 'replace' : 'add'))) {
+    throw new ArtStateError('changed', { reason: 'cutout-roles' });
+  }
+  return roles;
+}
+
+/** Map the source image into the new window without baking its crop into either PNG. */
+export function cutoutPlacement(group, choices, geometry) {
+  const roles = cutoutRoles(group, choices);
+  const next = cloneGroupImages(group);
+  const { width, height, normalRect, backgroundOriginal } = geometry;
+  const source = group[group.mode].foreground;
+  let placement = source;
+  if (roles.includes('foreground')) {
+    next.overframe = seedExtendedArt(next, geometry);
+    next.mode = 'overframe';
+    if (group.mode === 'normal') {
+      const image = placeLayer(normalRect, width, height, source, anchorFor(geometry, 'normal'));
+      const [x, y, w, h] = OVERFRAME_RECT;
+      placement = {
+        zoom: image.s / coverScale(OVERFRAME_RECT, width, height),
+        dx: (image.left - x - (w - image.width) / 2) / w,
+        dy: (image.top - y - anchorFor(geometry, 'overframe') * (h - image.height)) / h,
+        opacity: source.opacity,
+      };
+      if (!isLayerValues(placement)) throw new ArtStateError('invalid', { reason: 'cutout-placement' });
+    }
+  }
+  for (const role of roles) {
+    // A separately moved background still uses its own transform when the
+    // replacement has the same pixel grid and destination window.
+    if (role === 'background' && group.background && group.mode === next.mode &&
+        backgroundOriginal?.width === width && backgroundOriginal?.height === height) continue;
+    const opacity = group[role] ? group[group.mode][role].opacity : source.opacity;
+    next[next.mode][role] = { ...placement, opacity };
+  }
+  return next;
+}
+
 /**
  * The part of the source that lands inside the destination (and the card):
  * { sx, sy, sw, sh } in source pixels and { dx, dy, dw, dh } in card pixels, or null when no part

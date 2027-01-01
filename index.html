@@ -9,6 +9,9 @@
   <script>try { const theme = localStorage.getItem('gprx_theme'); if (theme) document.documentElement.dataset.theme = theme; } catch {}</script>
   <link rel="stylesheet" href="./css/style.css?v=8" />
   <link rel="stylesheet" href="./css/selection.css?v=1" />
+  <link rel="stylesheet" href="./css/cutout-studio.css" />
+  <link rel="stylesheet" href="./css/cutout-models.css" />
+  <link rel="stylesheet" href="./css/cutout-bulk.css" />
   <!-- jsPDF from this app's own files (F2): no network fallback -->
   <script src="./js/vendor/jspdf.umd.min.js" defer></script>
   <script type="module" src="./js/app.js"></script>
@@ -374,6 +377,7 @@
 
       <section class="panel">
         <h2 data-i18n="settingsTitle">Settings</h2>
+        <button id="cutout-models-btn" type="button" class="btn btn-secondary" aria-haspopup="dialog">CutOut models</button>
         <button id="save-settings-btn" type="button" class="btn btn-secondary" data-i18n="saveSettingsBtn">
           Save settings
         </button>
@@ -425,6 +429,7 @@
         <!-- Format and Banlist selectors (P03) -->
         <div id="selection-mount" class="toolbar-mount"></div>
         <span id="section-counts" class="section-counts"></span>
+        <div id="cutout-bulk-mount" class="toolbar-mount"></div>
         <!-- Deck exchange actions (see js/app.js) and project actions (P13) -->
         <div id="exchange-mount" class="toolbar-mount">
           <button id="exchange-ydk-btn" type="button" class="btn btn-secondary btn-compact" data-i18n="exchangeYdkBtn"
@@ -770,6 +775,7 @@
           <div class="card-edit-tabs" role="group" aria-labelledby="card-edit-title">
             <button id="card-edit-details-tab" type="button" aria-pressed="true" aria-controls="card-edit-details" data-i18n="editDetails">Card details</button>
             <button id="card-edit-artwork-tab" type="button" aria-pressed="false" aria-controls="card-edit-artwork" data-i18n="artSection">Artwork</button>
+            <button id="card-edit-cutout-btn" type="button" disabled aria-haspopup="dialog">Digital CutOut Studio</button>
           </div>
           <section id="card-edit-details" aria-labelledby="card-edit-details-tab">
           <details open><summary data-i18n="editIdentity">Name and type</summary>
@@ -1130,6 +1136,142 @@
         </button>
       </div>
     </form>
+  </dialog>
+  <dialog id="cutout-studio" aria-labelledby="cutout-title">
+    <header class="mast">
+      <div class="brand">
+        <svg viewBox="0 0 36 36" aria-hidden="true"><rect x="4" y="6" width="21" height="27" rx="4" transform="rotate(-11 14 19)" fill="none" stroke="currentColor" stroke-width="2"/><path fill="currentColor" fill-rule="evenodd" d="M14 3h15q4 0 4 4v20q0 4-4 4H14q-4 0-4-4V7q0-4 4-4Zm7.5 4-2.3 7-5.7 3 5.7 3 2.3 7 2.3-7 5.7-3-5.7-3Z"/></svg>
+        <div><small>ProxyForge</small><h1 id="cutout-title">Digital CutOut Studio</h1></div>
+      </div>
+      <span id="cutout-name"></span>
+      <button id="cutout-guide" type="button" aria-haspopup="dialog">Guide</button>
+      <button id="cutout-models" type="button" class="outline" aria-haspopup="dialog">Models</button>
+      <button id="cutout-exchange" type="button" class="outline" aria-haspopup="dialog" disabled>Export / Import</button>
+      <button id="cutout-apply" type="button" class="primary" aria-haspopup="dialog" disabled>Apply to card</button>
+      <button id="cutout-close" type="button" autofocus>Close ×</button>
+    </header>
+    <div class="desk">
+      <section id="cutout-editor" aria-label="Artwork editor"></section>
+      <aside class="inspector" aria-label="Cutout settings">
+        <section>
+          <div class="row"><h2>Automatic cutout</h2><span class="tag" id="cutout-timing">Run</span></div>
+          <div class="source-row"><span id="cutout-scope">Original</span><span id="cutout-dimensions"></span></div>
+          <label for="cutout-model">Model</label>
+          <select id="cutout-model">
+            <option value="all-four">All four models</option>
+          </select>
+          <div id="cutout-framing" hidden>
+            <label for="cutout-layout">Selected area on the model grid</label>
+            <select id="cutout-layout">
+              <option value="enlarge">Enlarge with neutral padding</option>
+              <option value="canvas">Keep original framing</option>
+            </select>
+          </div>
+          <button type="button" id="cutout-run" class="primary" disabled>Run on whole image</button>
+          <div id="cutout-job" hidden>
+            <button id="cutout-pause" type="button" class="outline">Pause</button>
+            <button id="cutout-cancel" type="button" class="outline">Cancel</button>
+          </div>
+          <p id="cutout-runHelp">Choose a model, or draw on the original to isolate one detail.</p>
+          <div id="cutout-feedback" role="status" aria-live="polite"></div>
+          <label id="cutout-passes" hidden>Saved selections
+            <select id="cutout-saved"></select>
+          </label>
+        </section>
+        <div id="cutout-edgesHome"><section id="cutout-edgeControls">
+          <div class="row"><h2>Preview edges</h2><span class="tag live">Live</span></div>
+          <div class="row situation"><strong id="cutout-version">Automatic defaults</strong><button type="button" id="cutout-reset" disabled>Reset edges</button></div>
+          <div class="row"><label for="cutout-offset">Shrink / grow</label><output for="cutout-offset">0 px</output></div>
+          <input type="range" id="cutout-offset" min="-8" max="8" step="1" value="0" disabled>
+          <div class="row"><label for="cutout-blur">Edge blur</label><output for="cutout-blur">0 px</output></div>
+          <input type="range" id="cutout-blur" min="0" max="4" step="0.1" value="0" disabled>
+          <p id="cutout-edgeHelp">Each run starts unchanged. Adjust the cached mask before accepting.</p>
+          <button type="button" id="cutout-compare" class="outline" disabled aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H3v16h6M15 4h6v16h-6M12 2v20"/></svg>Compare results
+          </button>
+        </section></div>
+      </aside>
+    </div>
+    <div id="cutout-filmstrip"></div>
+    <dialog id="cutout-roles" aria-labelledby="cutout-roles-title">
+      <div class="row"><h2 id="cutout-roles-title">Apply to card</h2><button type="button" data-close>Cancel</button></div>
+      <p id="cutout-affected"></p>
+      <label>Foreground<select id="cutout-foreground"></select></label>
+      <label>Background<select id="cutout-background"></select></label>
+      <p id="cutout-placement"></p>
+      <p id="cutout-review" role="status"></p>
+      <button type="button" class="primary" id="cutout-confirm">Apply selected layers</button>
+    </dialog>
+    <dialog id="cutout-help" aria-labelledby="cutout-guide-title">
+      <div class="row"><h2 id="cutout-guide-title">Build a cutout</h2><button type="button" data-close>Close</button></div>
+      <h3>Start with the original</h3>
+      <p>Run one model or compare all available results. Add models under Models. Without models, draw on the original and choose Keep as drawn. The card’s placement stays separate from this full-size artwork.</p>
+      <h3>Rescue a missing piece</h3>
+      <p>Draw a region with Brush and Lasso. Remove gaps or clear the region to start over. Only selected pixels reach the model. Enlarge fits them to the model grid. Keep original framing preserves their position. Whole clears the region.</p>
+      <h3>Compare and adjust</h3>
+      <p>Scroll or pinch to zoom. Drag any pane to pan all four. Focus a pane to use arrows, + and −, 0 to fit or 1 for native size. Hold Space to see the original. Try growing by 1 px for an ink line or a 0.5 px blur for a hard edge. Reset edges keeps manual edits.</p>
+      <h3>Retouch the layers</h3>
+      <p>In Kept and Foreground, Brush and Lasso start on Remove. In Background, they start on Add. Add moves pixels into the foreground selection and opens the background hole. You can choose either Add or Remove. During a preview, Overlay and Preview edit only the model result inside its region. Kept edits only your earlier selection. Foreground and Background edit the combined cutout anywhere. Accept saves these edits as one undoable step. Reject restores your earlier selection and region.</p>
+      <p>Selection overlay is on by default in every editor view. Mint stripes show kept pixels and gold stripes show the preview or region. Turn the overlay off to inspect the artwork without guides. Animate selection outline controls the moving edge. It pauses while drawing and respects reduced-motion settings. The Compare Overlay view has its own static striped guide. Turn the editor overlay off for a clean grayscale Mask view. Compare Mask and exported files are always clean.</p>
+      <h3>Work up close</h3>
+      <p>Use the wheel to zoom, then drag with the hand tool. Fit resets the view. With the canvas focused, press B for Brush, L for Lasso or hold Alt to reverse a stroke. Undo and Redo during preview apply to that pass alone.</p>
+      <h3>Check the layers</h3>
+      <p>Inspect against different colors, then try the illustrative overframe view. It shows where the subject can cross a border. It cannot recover art beyond the crop. Export keeps the original colors and divides opacity between two layers. Optional edge color cleanup creates a separate foreground.</p>
+      <p>Normal stacking can leave a faint seam where both layers are partly transparent. To reconstruct the source, add the layers’ alpha values and their premultiplied colors. For overframe work, leave the intact original under the frame.</p>
+      <h3>Save your work</h3>
+      <p>Closing or switching cards keeps your draft in the project. Save the project to reopen it later. Apply stages your chosen layers for review in the card editor. Save or add the card there to finish.</p>
+    </dialog>
+    <dialog id="cutout-comparison" aria-labelledby="cutout-compareTitle" aria-describedby="cutout-compareHelp">
+      <header class="cv-header">
+        <svg class="cv-logo" aria-hidden="true" viewBox="0 0 28 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <rect x="1" y="2" width="26" height="20" rx="4"/><path d="M8 2v20M14 2v20M20 2v20"/>
+        </svg>
+        <div><h2 id="cutout-compareTitle">Compare selections</h2><p id="cutout-compareHelp"></p></div>
+        <button class="outline" type="button" data-close>Close <span aria-hidden="true">×</span></button>
+      </header>
+      <div class="cv-controls">
+        <div class="cv-group" role="group" aria-label="Display all results as">
+          <button type="button" data-cv-mode="cutout" aria-pressed="true">Cutout</button>
+          <button type="button" data-cv-mode="mask" aria-pressed="false" title="White keeps pixels, black removes them">Mask</button>
+          <button type="button" data-cv-mode="overlay" aria-pressed="false" title="Selection over source art">Overlay</button>
+          <button type="button" data-cv-mode="original" aria-pressed="false">Original</button>
+        </div>
+        <div class="cv-group cv-swatches" role="group" aria-label="Proof background">
+          <button type="button" data-cv-bg="grid" aria-pressed="true" aria-label="Checkerboard" title="Checkerboard"></button>
+          <button type="button" data-cv-bg="black" aria-pressed="false" aria-label="Black" title="Black"></button>
+          <button type="button" data-cv-bg="white" aria-pressed="false" aria-label="White" title="White"></button>
+          <button type="button" data-cv-bg="violet" aria-pressed="false" aria-label="Violet" title="Violet"></button>
+        </div>
+        <button type="button" data-cv="peek" class="outline" title="Hold to see the source. You can also hold Space over a focused pane.">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          Hold original
+        </button>
+        <div class="cv-zoom">
+          <span class="cv-linked" title="All panes move together">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 7H7a5 5 0 0 0 0 10h3m4 0h3a5 5 0 0 0 0-10h-3M8 12h8"/></svg>
+            Linked
+          </span>
+          <div class="cv-group" role="group" aria-label="Linked zoom">
+            <button type="button" data-cv="minus" aria-label="Zoom out" title="Zoom out (−)">−</button>
+            <output data-cv="zoom" aria-label="Zoom"></output>
+            <button type="button" data-cv="plus" aria-label="Zoom in" title="Zoom in (+)">+</button>
+            <button type="button" data-cv="native" title="One source pixel per CSS pixel (1)">100%</button>
+            <button type="button" data-cv="fit" title="Fit the selected area, or the whole image (0)">Fit</button>
+            <button type="button" data-cv="whole" hidden title="Fit the entire source image">Whole</button>
+          </div>
+        </div>
+      </div>
+      <div id="cutout-comparisonEdgeSlot" hidden></div>
+      <div id="cutout-results"></div>
+      <div class="cv-footer">
+        <span id="cvHelp">Drag to pan · Scroll or pinch to zoom · Double-click to fit</span>
+        <span data-cv="coords"></span>
+        <details id="cvReferences">
+          <summary>Reference images</summary>
+          <div id="cutout-comparisonExtra" class="proofs"></div>
+        </details>
+      </div>
+    </dialog>
   </dialog>
 </body>
 

@@ -1,7 +1,7 @@
 /**
  * The portable project container (C03 v1): a ZIP32 archive with every member stored as is, holding
- * manifest.json and one images/<sha256> member per distinct original. Also the limits and the error
- * type of project files, and the strict JSON reading of the manifest.
+ * manifest.json and one images/<sha256> member per distinct original or encoded mask. Also the
+ * limits and the error type of project files, and the strict JSON reading of the manifest.
  *
  * The reader accepts a narrow ZIP profile and reads by slices: no compression, encryption, data
  * descriptor, ZIP64, volumes, directory, link, extra field or comment, and no byte that is not part
@@ -227,8 +227,8 @@ function endRecord(count, size, offset) {
 }
 
 /**
- * The archive of one manifest (a plain JSON value) and its images, [{ hex, bytes }] in the order of
- * manifest.attachments, as the parts to put one after another: small header arrays and the given
+ * The archive of one manifest (a plain JSON value) and its images, [{ hex, bytes }] in attachment
+ * order followed by unique mask members, as parts to put one after another: small headers and the given
  * image arrays themselves, not copied (`new Blob(parts)` makes the file). Every limit is checked
  * first, and nothing is returned on a refusal. The same input gives the same bytes.
  */

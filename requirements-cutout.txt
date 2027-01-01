@@ -1,0 +1,7 @@
+# Optional CPU inference. Install with wheels on Python 3.12 or later.
+onnxruntime==1.32.0
+numpy==2.6.0
+pillow==13.0.0
+flatbuffers==26.12.11
+packaging==26.4
+protobuf==7.37.1
