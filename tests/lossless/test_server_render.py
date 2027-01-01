@@ -197,6 +197,37 @@ class PendulumPaintTest(unittest.TestCase):
                         else:
                             self.assertIsNone(ImageChops.subtract(ink, effect_panel).getbbox())
 
+    def test_stock_pendulum_cap_shoulders_join_the_reference_rails_smoothly(self):
+        for mode in ("standard", "lossless"):
+            for size in ("medium", "small"):
+                for border in ("normal", "foil", "platinum"):
+                    with self.subTest(mode=mode, size=size, border=border):
+                        model = {"isPendulum": True, "cardCategory": "monster", "frameType": "pendulum-effect",
+                                 "frameStyle": "auto", "pendulumSize": size, "border": border}
+                        plan = renderer.composition_draw_plan(model)
+                        atlas = renderer.load_composition_source(plan["pendulumPanel"], mode)
+                        frame = renderer.load_composition_source(plan["frame"], mode)
+                        trim_id = renderer._artwork_trim_source_id(plan["border"])
+                        trim = renderer.load_composition_source(trim_id, mode) if trim_id else None
+                        finished = renderer._ordinary_frame_surface(frame, trim, plan, model, None, atlas)
+                        panel_y = renderer.pendulum_geometry(size)["panelTop"]
+                        seam_y = range(panel_y + 13, panel_y + 23)
+                        for columns in (range(40, 47), range(766, 775)):
+                            largest_jump = max(
+                                sum(abs(a - b) for a, b in zip(finished.getpixel((x, y))[:3],
+                                                                finished.getpixel((x, y - 1))[:3]))
+                                for x in columns for y in seam_y
+                            )
+                            self.assertLessEqual(largest_jump, 8)
+
+                        # The rails, their caps and their inner paper are still
+                        # the reference overlay at full fidelity across the seam.
+                        visible_band = (47, seam_y.start, 766, seam_y.stop)
+                        with Image.new("RGBA", finished.size) as reference:
+                            renderer._paint_pendulum_panel(reference, atlas, "auto", size, plan["border"])
+                            with reference.crop(visible_band) as expected, finished.crop(visible_band) as actual:
+                                self.assertEqual(actual.tobytes(), expected.tobytes())
+
     def test_scale_stack_fits_its_box_for_every_digit(self):
         font = renderer.get_font("pendulum_scale", renderer._PEND_SCALE_SIZE)
         for style, sides in (("auto", ((55, 113), (701, 757))), ("raviel", ((48, 113), (701, 765)))):

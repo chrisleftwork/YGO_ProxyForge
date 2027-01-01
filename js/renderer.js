@@ -1205,6 +1205,40 @@ function alignStockPendulumArtwork(ctx, size) {
   }
 }
 
+function smoothStockPendulumPanelShoulders(ctx, size) {
+  // Medium and Small have a baked cap wider than the replacement. Remove
+  // only its shoulder outside the x47..766 panel, keeping the atlas's
+  // reference corners, inner rail and paper untouched.
+  const top = pendulumGeometry(size).panelTop - 14;
+  const height = STOCK_PENDULUM_RAIL_BOTTOM[size] + 10 - top;
+  const margin = 5;
+  for (const [left, width, inward] of [[35, 12, 1], [766, 14, -1]]) {
+    const strip = ctx.getImageData(left, top - margin, width, height + 2 * margin);
+    const stride = width * 4;
+    const lower = (height + margin) * stride;
+    for (let row = 0; row < height; row++) {
+      const t = (row + 1) / (height + 1);
+      const taper = Math.min(1, (row + 1) / margin, (height - row) / margin);
+      for (let x = 0; x < width; x++) {
+        const edge = inward === 1 ? x : width - 1 - x;
+        const weight = Math.min(1, edge / 3) * taper;
+        for (let channel = 0; channel < 4; channel++) {
+          const offset = x * 4 + channel;
+          const upperNear = strip.data[(margin - 1) * stride + offset];
+          const upperFar = strip.data[offset];
+          const lowerNear = strip.data[lower + offset];
+          const lowerFar = strip.data[lower + (margin - 1) * stride + offset];
+          const paper = (upperNear * (1 - t) + upperFar * t) * (1 - t)
+            + (lowerFar * (1 - t) + lowerNear * t) * t;
+          const index = (row + margin) * stride + offset;
+          strip.data[index] = Math.round(strip.data[index] * (1 - weight) + paper * weight);
+        }
+      }
+    }
+    ctx.putImageData(strip, left, top - margin);
+  }
+}
+
 function paintNameBox(ctx, atlas) {
   ctx.drawImage(atlas, 0, CARD_HEIGHT, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT,
     0, BACKGROUND_NAME_STRIP_TOP, CARD_WIDTH, BACKGROUND_NAME_STRIP_HEIGHT);
@@ -1245,9 +1279,9 @@ function finishFrameSurface(frame, texture, pendulumSize, {
   if (resizeBackground) paintSizedPendulumBackground(ctx, frame, backgroundTop, pendulumSize);
   else if (backgroundBody) ctx.drawImage(frame, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
   else ctx.drawImage(frame, 0, 0, CARD_WIDTH, CARD_HEIGHT);
-  if (panel && (!style || style === 'auto') && Object.hasOwn(STOCK_PENDULUM_RAIL_BOTTOM, pendulumSize)) {
-    alignStockPendulumArtwork(ctx, pendulumSize);
-  }
+  const alignStockRails = panel && (!style || style === 'auto') &&
+    Object.hasOwn(STOCK_PENDULUM_RAIL_BOTTOM, pendulumSize);
+  if (alignStockRails) alignStockPendulumArtwork(ctx, pendulumSize);
   if (texture) {
     const pixels = ctx.getImageData(0, ARTWORK_TRIM_TOP, CARD_WIDTH, ARTWORK_TRIM_SAMPLE_HEIGHT);
     let samples = artworkTrimTextures.get(texture);
@@ -1257,10 +1291,15 @@ function finishFrameSurface(frame, texture, pendulumSize, {
       samples = sampleCtx.getImageData(0, 0, CARD_WIDTH, 9 * ARTWORK_TRIM_SLOT_HEIGHT).data;
       artworkTrimTextures.set(texture, samples);
     }
-    if (paintArtworkTrim(pixels.data, samples, group, bakedLink, repairLip)) ctx.putImageData(pixels, 0, ARTWORK_TRIM_TOP);
-    else if (!nameBox && !panel && !resizeBackground) return frame;
+    // The shared metal sample is wider at the cap than the visible effect
+    // panel. Keep background metal within the panel's silhouette at that join.
+    const cap = backgroundTop === null ? null : pendulumPanelRects(pendulumSize, backgroundTop === 210);
+    if (paintArtworkTrim(pixels.data, samples, group, bakedLink, repairLip, cap)) {
+      ctx.putImageData(pixels, 0, ARTWORK_TRIM_TOP);
+    } else if (!nameBox && !panel && !resizeBackground) return frame;
   }
   if (nameBox) paintNameBox(ctx, nameBox);
+  if (alignStockRails) smoothStockPendulumPanelShoulders(ctx, pendulumSize);
   if (panel) paintPendulumPanel(ctx, panel, style, pendulumSize, border);
   artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, backgroundTop, repairLip,
     nameBox, panel, style, border, finished });
@@ -1268,7 +1307,7 @@ function finishFrameSurface(frame, texture, pendulumSize, {
   return finished;
 }
 
-function paintArtworkTrim(pixels, samples, group, bakedLink, repairLip) {
+function paintArtworkTrim(pixels, samples, group, bakedLink, repairLip, cap) {
   const stride = 4 * CARD_WIDTH;
   const alpha = (x, y) => pixels[y * stride + x * 4 + 3];
   const middleX = 406;
@@ -1288,16 +1327,20 @@ function paintArtworkTrim(pixels, samples, group, bakedLink, repairLip) {
   const origin = group * ARTWORK_TRIM_SLOT_HEIGHT;
   const markerOffset = 4 * ARTWORK_TRIM_SLOT_HEIGHT * stride;
   const shadowOffset = 5 * ARTWORK_TRIM_SLOT_HEIGHT * stride;
-  const columns = new Int32Array(right - left + 48);
-  for (let n = 0; n < columns.length; n++) {
-    columns[n] = artworkTrimCoordinate(left - 24 + n, left, right, sourceLeft, sourceRight) * 4;
+  const first = left - 24;
+  const end = right + 24;
+  const columns = new Int32Array(end - first);
+  for (let x = first; x < end; x++) {
+    columns[x - first] = artworkTrimCoordinate(x, left, right, sourceLeft, sourceRight) * 4;
   }
   for (let y = top - 24; y < Math.min(bottom + 24, ARTWORK_TRIM_SLOT_HEIGHT); y++) {
     const row = (origin + artworkTrimCoordinate(y, top, bottom, sourceTop, sourceBottom)) * stride;
-    for (let n = 0; n < columns.length; n++) {
-      const x = left - 24 + n;
+    const clipCap = cap && y + ARTWORK_TRIM_TOP >= cap[0][1];
+    const start = clipCap ? Math.max(first, cap[0][0]) : first;
+    const stop = clipCap ? Math.min(end, cap[1][0] + cap[1][2]) : end;
+    for (let x = start; x < stop; x++) {
       const target = y * stride + 4 * x;
-      let sample = row + columns[n];
+      let sample = row + columns[x - first];
       let coverage = samples[sample + 3];
       const shadow = repairLip ? samples[sample + shadowOffset + 3] : 0;
       if ((!coverage && !shadow) || !pixels[target + 3] || (bakedLink && samples[markerOffset + target + 3])) continue;

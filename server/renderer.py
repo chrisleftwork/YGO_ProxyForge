@@ -719,7 +719,7 @@ def _artwork_trim_coordinate(position, start, end, source_start, source_end):
     )
 
 
-def _paint_artwork_trim(pixels, samples, group, baked_link, repair_lip):
+def _paint_artwork_trim(pixels, samples, group, baked_link, repair_lip, cap=None):
     stride = 4 * CARD_WIDTH
     middle_x, middle_y = 406, 525 - _ARTWORK_TRIM_TOP
     if pixels[middle_y * stride + middle_x * 4 + 3] >= 128:
@@ -741,13 +741,18 @@ def _paint_artwork_trim(pixels, samples, group, baked_link, repair_lip):
     origin = group * _ARTWORK_TRIM_SLOT_HEIGHT
     marker_offset = 4 * _ARTWORK_TRIM_SLOT_HEIGHT * stride
     shadow_offset = 5 * _ARTWORK_TRIM_SLOT_HEIGHT * stride
+    first, end = left - 24, right + 24
     columns = [4 * _artwork_trim_coordinate(x, left, right, source_left, source_right)
-               for x in range(left - 24, right + 24)]
+               for x in range(first, end)]
     for y in range(top - 24, min(bottom + 24, _ARTWORK_TRIM_SLOT_HEIGHT)):
         row = (origin + _artwork_trim_coordinate(y, top, bottom, source_top, source_bottom)) * stride
-        for x, column in zip(range(left - 24, right + 24), columns):
+        start, stop = first, end
+        if cap and y + _ARTWORK_TRIM_TOP >= cap[0][1]:
+            start = max(first, cap[0][0])
+            stop = min(end, cap[1][0] + cap[1][2])
+        for x in range(start, stop):
             target = y * stride + x * 4
-            sample = row + column
+            sample = row + columns[x - first]
             coverage = samples[sample + 3]
             shadow = samples[sample + shadow_offset + 3] if repair_lip else 0
             if (not (coverage or shadow) or not pixels[target + 3]
@@ -827,6 +832,38 @@ def _align_stock_pendulum_artwork(frame, size):
                 frame.paste(aligned, bounds[:2])
 
 
+def _smooth_stock_pendulum_panel_shoulders(frame, size):
+    # Match the browser repair only on the excess baked cap, outside the
+    # x47..766 reference panel. Preserve the actual replacement rail.
+    top = pendulum_geometry(size)["panelTop"] - 14
+    height = _STOCK_PENDULUM_RAIL_BOTTOM[size] + 10 - top
+    margin = 5
+    for left, width, inward in ((35, 12, 1), (766, 14, -1)):
+        bounds = (left, top - margin, left + width, top + height + margin)
+        with frame.crop(bounds) as strip:
+            pixels = bytearray(strip.tobytes())
+            stride = width * 4
+            lower = (height + margin) * stride
+            for row in range(height):
+                t = (row + 1) / (height + 1)
+                taper = min(1, (row + 1) / margin, (height - row) / margin)
+                for x in range(width):
+                    edge = x if inward == 1 else width - 1 - x
+                    weight = min(1, edge / 3) * taper
+                    for channel in range(4):
+                        offset = x * 4 + channel
+                        upper_near = pixels[(margin - 1) * stride + offset]
+                        upper_far = pixels[offset]
+                        lower_near = pixels[lower + offset]
+                        lower_far = pixels[lower + (margin - 1) * stride + offset]
+                        paper = ((upper_near * (1 - t) + upper_far * t) * (1 - t)
+                                 + (lower_far * (1 - t) + lower_near * t) * t)
+                        index = (row + margin) * stride + offset
+                        pixels[index] = math.floor(pixels[index] * (1 - weight) + paper * weight + .5)
+            with Image.frombytes("RGBA", strip.size, bytes(pixels)) as clean:
+                frame.paste(clean, bounds[:2])
+
+
 def _paint_name_box(target, atlas):
     with atlas.crop((0, CARD_HEIGHT, CARD_WIDTH, _BACKGROUND_FRAME_SIZE[1])) as panel:
         target.alpha_composite(panel, (0, BACKGROUND_NAME_STRIP_TOP))
@@ -865,13 +902,16 @@ def _finish_frame_surface(frame, texture, *, pendulum_size=None, baked_link=Fals
         finished = _sized_pendulum_background(frame, background_top, pendulum_size)
     else:
         finished = frame.crop(OVERFRAME_RECT) if background_body else frame.copy()
-    if panel is not None and style in (None, "auto") and pendulum_size in _STOCK_PENDULUM_RAIL_BOTTOM:
+    align_stock_rails = panel is not None and style in (None, "auto") and pendulum_size in _STOCK_PENDULUM_RAIL_BOTTOM
+    if align_stock_rails:
         _align_stock_pendulum_artwork(finished, pendulum_size)
     if texture is not None:
         bounds = (0, _ARTWORK_TRIM_TOP, CARD_WIDTH, _ARTWORK_TRIM_TOP + _ARTWORK_TRIM_SAMPLE_HEIGHT)
         with finished.crop(bounds) as strip:
             pixels = bytearray(strip.tobytes())
-        if _paint_artwork_trim(pixels, texture.tobytes(), group, baked_link, repair_lip):
+        # Match the visible effect panel's outer edge where the background cap joins it.
+        cap = _pendulum_panel_rects(pendulum_size, background_top == 210) if background_top is not None else None
+        if _paint_artwork_trim(pixels, texture.tobytes(), group, baked_link, repair_lip, cap):
             with Image.frombytes("RGBA", (CARD_WIDTH, _ARTWORK_TRIM_SAMPLE_HEIGHT), bytes(pixels)) as painted:
                 finished.paste(painted, bounds[:2])
         elif name_box is None and panel is None and not resize_background:
@@ -879,6 +919,8 @@ def _finish_frame_surface(frame, texture, *, pendulum_size=None, baked_link=Fals
             return frame.crop(OVERFRAME_RECT) if background_body else frame
     if name_box is not None:
         _paint_name_box(finished, name_box)
+    if align_stock_rails:
+        _smooth_stock_pendulum_panel_shoulders(finished, pendulum_size)
     if panel is not None:
         _paint_pendulum_panel(finished, panel, style, pendulum_size, border)
     with _ARTWORK_TRIM_LOCK:
