@@ -233,6 +233,20 @@ export function createCompositionDraft({ base: initialBase, saved = {}, resetTo 
     get errors() {
       return { ...errors };
     },
+    // Undo restores invalid input and a manually split pair of equal scales as well
+    // as printable choices. Never roll the revision or generated base back.
+    snapshot() {
+      return { values: pick(values), raw: { ...raw }, errors: { ...errors }, split };
+    },
+    restore(snapshot) {
+      for (const key of Object.keys(values)) delete values[key];
+      Object.assign(values, pick(snapshot.values));
+      raw = { ...snapshot.raw };
+      errors = { ...snapshot.errors };
+      split = snapshot.split;
+      forgetHidden();
+      revision++;
+    },
     /** Counts the changes, for work that must not show once the draft has moved on. */
     get revision() {
       return revision;
@@ -640,6 +654,7 @@ export function mountCompositionControls(container, options) {
       input.disabled = Boolean(input.closest('[hidden]'));
       if (input.disabled || !errors[key]) complain(input, '');
       else complain(input, refusal(spec));
+      if (errors[key] && input.value !== draft.raw[key]) input.value = draft.raw[key];
       // Refused text stays as typed
       if (key !== 'linkRating' && !errors[key]) writeNumber(input, shown[spec.keys[0]]);
     }

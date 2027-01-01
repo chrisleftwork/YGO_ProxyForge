@@ -50,7 +50,10 @@ export const OVERFRAME_RECT = Object.freeze([0, 0, CARD_WIDTH, CARD_HEIGHT]);
 const ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/;
 const LAYER_KEYS = ['zoom', 'dx', 'dy', 'opacity'];
 const MODE_KEYS = ['foreground', 'background', 'frameOpacity'];
-const OPTIONAL_MODE_KEYS = ['frameRegionOpacity', 'backgroundColor', 'backgroundFrame', 'backgroundBorderLinked'];
+export const LAYER_LINKS = Object.freeze(['zoom', 'position', 'opacity']);
+const OPTIONAL_MODE_KEYS = [
+  'frameRegionOpacity', 'backgroundColor', 'backgroundFrame', 'backgroundBorderLinked', 'layerLinks', 'extendedInitialized',
+];
 
 export const LEGACY_BACKGROUND_FRAME_IDS = Object.freeze([
   'normal', 'effect', 'ritual', 'fusion', 'synchro', 'xyz', 'token', 'dark-synchro',
@@ -153,13 +156,18 @@ export function sameBackgroundFrame(a, b) {
     (a.opacity ?? 1) === (b.opacity ?? 1));
 }
 
+const isLayerLinks = (value) => hasExactly(value, LAYER_LINKS) &&
+  LAYER_LINKS.every((key) => typeof value[key] === 'boolean');
+
 export function isModeValues(value) {
   return hasModeKeys(value) && isLayerValues(value.foreground) && isLayerValues(value.background) &&
     isOpacity(value.frameOpacity) &&
     (!Object.hasOwn(value, 'frameRegionOpacity') || isFrameRegionOpacity(value.frameRegionOpacity)) &&
     (!Object.hasOwn(value, 'backgroundColor') || isBackgroundColor(value.backgroundColor)) &&
     (!Object.hasOwn(value, 'backgroundFrame') || isBackgroundFrame(value.backgroundFrame)) &&
-    (!Object.hasOwn(value, 'backgroundBorderLinked') || typeof value.backgroundBorderLinked === 'boolean');
+    (!Object.hasOwn(value, 'backgroundBorderLinked') || typeof value.backgroundBorderLinked === 'boolean') &&
+    (!Object.hasOwn(value, 'layerLinks') || isLayerLinks(value.layerLinks)) &&
+    (!Object.hasOwn(value, 'extendedInitialized') || value.extendedInitialized === true);
 }
 
 /** The least opaque visible frame region selects the protected composition sources. */
@@ -210,6 +218,8 @@ const copyMode = (mode) => ({
   ...(Object.hasOwn(mode, 'backgroundColor') ? { backgroundColor: mode.backgroundColor } : {}),
   ...(Object.hasOwn(mode, 'backgroundFrame') ? { backgroundFrame: { ...mode.backgroundFrame } } : {}),
   ...(Object.hasOwn(mode, 'backgroundBorderLinked') ? { backgroundBorderLinked: mode.backgroundBorderLinked } : {}),
+  ...(mode.layerLinks === undefined ? {} : { layerLinks: { ...mode.layerLinks } }),
+  ...(mode.extendedInitialized === true ? { extendedInitialized: true } : {}),
 });
 
 /** An independent copy of a group's values (a split copy, a draft, a frozen job) */
@@ -230,7 +240,9 @@ export function sameGroupImages(a, b) {
   const sameMode = (x, y) =>
     sameLayer(x.foreground, y.foreground) && sameLayer(x.background, y.background) &&
     x.backgroundColor === y.backgroundColor && sameBackgroundFrame(x.backgroundFrame, y.backgroundFrame) &&
-    x.backgroundBorderLinked === y.backgroundBorderLinked && sameFrameOpacity(x, y);
+    x.backgroundBorderLinked === y.backgroundBorderLinked && x.extendedInitialized === y.extendedInitialized &&
+    (x.layerLinks === undefined || y.layerLinks === undefined ? x.layerLinks === y.layerLinks :
+      LAYER_LINKS.every((key) => x.layerLinks[key] === y.layerLinks[key])) && sameFrameOpacity(x, y);
   return (
     sameSource(a.foreground, b.foreground) &&
     sameSource(a.background, b.background) &&
@@ -498,6 +510,12 @@ export function validateImagesRecord(data, { projectVersion, settingsRevision } 
       if (Object.hasOwn(values, 'backgroundFrame') && !isBackgroundFrame(values.backgroundFrame)) {
         bad(`${path}.${mode}.backgroundFrame`, editGroupId);
       }
+      if (Object.hasOwn(values, 'layerLinks') && !isLayerLinks(values.layerLinks)) {
+        bad(`${path}.${mode}.layerLinks`, editGroupId);
+      }
+      if (Object.hasOwn(values, 'extendedInitialized') && values.extendedInitialized !== true) {
+        bad(`${path}.${mode}.extendedInitialized`, editGroupId);
+      }
       if (Object.hasOwn(values, 'backgroundBorderLinked') && typeof values.backgroundBorderLinked !== 'boolean') {
         bad(`${path}.${mode}.backgroundBorderLinked`, editGroupId);
       }
@@ -562,6 +580,7 @@ function frozenMode(values) {
   Object.freeze(copy.background);
   if (copy.frameRegionOpacity) Object.freeze(copy.frameRegionOpacity);
   if (copy.backgroundFrame) Object.freeze(copy.backgroundFrame);
+  if (copy.layerLinks) Object.freeze(copy.layerLinks);
   return Object.freeze(copy);
 }
 

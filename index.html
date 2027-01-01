@@ -763,9 +763,16 @@
               </label>
             </div>
           </div>
+          <div id="card-edit-preview-controls"></div>
         </div>
 
         <div class="card-edit-fields">
+          <div class="card-edit-tabs" role="group" aria-labelledby="card-edit-title">
+            <button id="card-edit-details-tab" type="button" aria-pressed="true" aria-controls="card-edit-details" data-i18n="editDetails">Card details</button>
+            <button id="card-edit-artwork-tab" type="button" aria-pressed="false" aria-controls="card-edit-artwork" data-i18n="artSection">Artwork</button>
+          </div>
+          <section id="card-edit-details" aria-labelledby="card-edit-details-tab">
+          <details open><summary data-i18n="editIdentity">Name and type</summary>
           <!-- Each field: data-edit-field ties it to its Reset (data-reset-field); js/card_edit.js
                hides the fields a card does not print -->
           <div class="form-group edit-field" data-edit-field="name">
@@ -802,6 +809,8 @@
             <input id="card-edit-typeline" type="text" />
           </div>
 
+          </details>
+          <details open><summary data-i18n="editAppearance">Frame and attributes</summary>
           <div class="form-group edit-field" data-edit-field="frameStyle" hidden>
             <div class="edit-field-head">
               <span id="card-edit-frame-style-label" class="edit-field-label"
@@ -934,6 +943,8 @@
             <button id="card-edit-icon-retry" type="button" class="btn-mini" data-i18n="qualityRetry" hidden>Retry</button>
           </div>
 
+          </details>
+          <details open><summary data-i18n="editEffects">Effects and stats</summary>
           <div class="form-group edit-field" data-edit-field="pendDesc">
             <div class="edit-field-head">
               <label for="card-edit-pend" data-i18n="editPendDescLabel">Pendulum effect</label>
@@ -991,6 +1002,8 @@
 
           <!-- Texts chosen in the sidebar: "As in the sidebar", or the card's own choice; the text
                box shows for Custom text -->
+          </details>
+          <details open><summary data-i18n="editPrinting">Printed details</summary>
           <div class="edit-row" data-edit-row>
             <div class="form-group edit-field" data-edit-field="edition">
               <div class="edit-field-head">
@@ -1062,10 +1075,14 @@
                 aria-labelledby="card-edit-watermark-label" hidden />
             </div>
           </div>
+          </details>
+          </section>
+          <section id="card-edit-artwork" aria-labelledby="card-edit-artwork-tab" hidden></section>
         </div>
       </div>
 
       <div class="btn-row card-edit-actions">
+        <button id="card-edit-undo" type="button" class="btn btn-secondary" data-i18n="editUndo" disabled>Undo</button>
         <button id="card-edit-restore-btn" type="button" class="btn btn-reset-edits" data-i18n="editRestoreBtn">
           Reset all edits
         </button>

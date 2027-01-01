@@ -590,6 +590,76 @@ async function save() {
   await calm();
 }
 
+test('U3: in-place editor keeps changes local and Undo spans both panels', { skip: SKIP }, async () => {
+  await openDeck();
+  const { edit } = await tileButtons(1);
+  await openWith(edit, EDIT);
+  const click = async (selector) => {
+    await focus(selector);
+    await press('Enter');
+  };
+  const defaultView = () => page.eval(`(() => {
+    const dialog = document.querySelector('#card-edit-modal');
+    return dialog.parentElement.matches('.preview-area') && !dialog.matches(':modal') &&
+      !document.getElementById('preview-content').checkVisibility() &&
+      document.getElementById('card-edit-details-tab').getAttribute('aria-pressed') === 'true' &&
+      !dialog.querySelector('#card-edit-details > details:not([open])') &&
+      document.getElementById('card-edit-undo').disabled;
+  })()`);
+  assert.equal(await defaultView(), true);
+  const before = await fieldValue('#card-edit-name');
+  await typeName('First draft');
+  await click('#card-edit-restore-btn');
+  assert.equal(await isOpen(EDIT), true, 'Reset All stays in the draft until Save');
+  assert.equal(await fieldValue('#card-edit-name'), before);
+  await click('#card-edit-undo');
+  assert.equal(await fieldValue('#card-edit-name'), 'First draft');
+  await click('#card-edit-undo');
+  assert.equal(await fieldValue('#card-edit-name'), before);
+  await cancel(EDIT, edit, 1);
+
+  // The synthetic catalog card has no verified image source. Use a fresh
+  // local custom card for the checked foreground and background controls.
+  const add = '#add-custom-card-btn';
+  await openWith(add, EDIT);
+  const customBefore = await fieldValue('#card-edit-name');
+  await typeName('Custom draft');
+  await click('#card-edit-artwork-tab');
+  await page.eval(`(async () => {
+    const input = document.querySelector('.art-ed-source input[type=file]');
+    const transfer = new DataTransfer();
+    transfer.items.add(await __h.photo());
+    input.files = transfer.files;
+    const file = input.files[0];
+    const read = file.arrayBuffer.bind(file);
+    file.arrayBuffer = () => new Promise(resolve => { window.finishPhoto = () => resolve(read()); });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await page.waitFor('typeof finishPhoto === "function"', 5000, 'foreground upload pending');
+  assert.equal(await page.eval("document.getElementById('card-edit-undo').disabled"), true);
+  await page.eval('finishPhoto()');
+  await page.waitFor(`!document.getElementById('card-edit-undo').disabled &&
+    document.querySelector('.art-ed-source .art-ed-status').textContent.includes('PNG')`, 10000, 'upload recorded');
+  await click('#card-edit-undo');
+  assert.equal(await fieldValue('#card-edit-name'), 'Custom draft');
+  const master = '.art-ed-master';
+  assert.equal(await page.eval(`document.querySelector('.art-ed-master').getAttribute('aria-pressed')`), 'true');
+  await click(master);
+  assert.equal(await page.eval(`document.querySelector('.art-ed-master').getAttribute('aria-pressed')`), 'false');
+  await click('#card-edit-undo');
+  assert.equal(await page.eval(`document.querySelector('.art-ed-master').getAttribute('aria-pressed')`), 'true');
+  await click('#card-edit-details-tab');
+  await click('#card-edit-undo');
+  assert.equal(await fieldValue('#card-edit-name'), customBefore);
+  await typeName('Discard this');
+  await cancel(EDIT, add, 1);
+  await openWith(add, EDIT);
+  assert.equal(await defaultView(), true, 'a new editor starts without prior undo entries');
+  assert.equal(await fieldValue('#card-edit-name'), customBefore);
+  await cancel(EDIT, add, 1);
+  assert.deepEqual(page.errors, []);
+});
+
 /** Saved value S, then a typed one dropped by Escape: the editor opens on S again. */
 async function assertDraftDropped(t, context, opener, count) {
   await openWith(opener, EDIT);

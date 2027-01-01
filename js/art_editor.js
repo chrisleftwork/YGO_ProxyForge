@@ -21,6 +21,7 @@ import {
   CONVERTED_CATALOG_PROVENANCE,
   FRAME_REGIONS,
   LAYERS,
+  LAYER_LINKS,
   MODES,
   ORIGINS,
   OFFSET_MAX,
@@ -1395,11 +1396,21 @@ let editorIds = 0;
  * the old root. Legacy commit(docArt) and discard() retain their established roles.
  */
 export function createArtEditor({ container, t, store, getDocument, onChange = () => {}, previewSurface = null,
-  backgroundFrameLabel = (frame) => frame, onMainBorderChange = () => {}, linkOptions = {} }) {
+  backgroundFrameLabel = (frame) => frame, onMainBorderChange = () => {}, linkOptions = {},
+  previewControls = null, onBeforeChange = () => {} }) {
   const uid = `art-ed-${(editorIds += 1)}`;
   const dom = {};
   const images = new Map(); // url -> Promise<HTMLImageElement>
   let session = null;
+  const snapshots = new WeakMap();
+  const fields = { zoom: 'zoom', panX: 'dx', panY: 'dy', opacity: 'opacity' };
+  const linkLabels = { zoom: 'artZoom', position: 'artLinkPosition', opacity: 'artLayerOpacity' };
+  const roleLabels = { foreground: 'artLayerForeground', background: 'artLayerBackground' };
+  const ownerOfControls = (which) => which ? dom.panels[which] : dom;
+  const controls = (name, which) => {
+    const owner = ownerOfControls(which);
+    return [owner[`${name}Range`], owner[`${name}Number`]];
+  };
 
   // ----- DOM
 
@@ -1420,49 +1431,74 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const input = make('input', { type: 'radio', id, name: `${uid}-${group}`, value });
     return make('span', { class: 'art-ed-choice' }, [input, make('label', { for: id, text: key })]);
   };
-  const slider = (name, key, step = '1') => {
-    const id = `${uid}-${name}`;
-    const range = make('input', { type: 'range', id, step, 'data-art-value': name });
+  const slider = (name, key, step = '1', which) => {
+    const id = `${uid}-${name}${which === 'background' ? '-background' : ''}`;
+    const layer = which ? { 'data-art-role': which } : {};
+    const range = make('input', { type: 'range', id, step, 'data-art-value': name, ...layer });
     const number = make('input', {
-      type: 'number', step: 'any', inputmode: 'decimal', 'data-art-value': name, 'data-select-all': '', aria: key,
+      type: 'number', step: 'any', inputmode: 'decimal', 'data-art-value': name, 'data-select-all': '', ...layer, aria: key,
     });
     const row = make('div', { class: 'art-ed-row' }, [make('label', { for: id, text: key }), range, number, make('span', { 'aria-hidden': 'true' }, ['%'])]);
-    dom[`${name}Range`] = range;
-    dom[`${name}Number`] = number;
+    const owner = ownerOfControls(which);
+    owner[`${name}Range`] = range;
+    owner[`${name}Number`] = number;
     return row;
   };
+
+  function layerPanel(which) {
+    const panel = dom.panels[which] = {};
+    const foreground = which === 'foreground';
+    const id = `${uid}-link${foreground ? '' : '-background'}`;
+    panel.fileInput = make('input', { type: 'file', accept: ART_ACCEPT, hidden: '', tabindex: '-1' });
+    panel.fileBtn = button('artChooseFile', 'file');
+    panel.linkInput = make('input', {
+      type: 'text', inputmode: 'url', id, autocomplete: 'off', spellcheck: 'false', 'data-select-all': '',
+    });
+    panel.loadBtn = button('artLoad', 'load');
+    panel.linkLabel = make('label', { for: id, text: foreground ? 'artForegroundLink' : 'artBackgroundLink' });
+    panel.status = make('p', { role: 'status', 'aria-live': 'polite', class: 'art-ed-status' });
+    panel.retryBtn = button('artRetry', 'retry');
+    panel.dismissBtn = button('artDismiss', 'dismiss');
+    panel.removeBtn = button(foreground ? 'artUseCardArt' : 'artRemoveBackground', foreground ? 'use-card' : 'remove-background');
+    panel.override = make('p', { class: 'art-ed-override', text: 'artOverrideHides' });
+    panel.match = button(foreground ? 'artMatchBackground' : 'artMatchForeground', 'match');
+    panel.source = make('div', { class: 'art-ed-source' }, [
+      panel.fileInput, panel.fileBtn, panel.linkLabel, panel.linkInput, panel.loadBtn, panel.status,
+      make('div', { class: 'art-ed-actions' }, [panel.retryBtn, panel.dismissBtn, panel.removeBtn]), panel.override,
+    ]);
+    panel.body = make('section', { class: 'art-ed-panel', 'data-layer-panel': which }, [
+      make('h4', { text: roleLabels[which] }), panel.source,
+      make('div', { class: 'art-ed-placement' }, [
+        slider('zoom', 'artZoom', 'any', which),
+        make('div', { class: 'art-ed-actions' }, [button('artFit', 'fit'), button('artHalve', 'halve'), button('artDouble', 'double')]),
+        slider('panX', 'artPanX', 'any', which),
+        slider('panY', 'artPanY', 'any', which),
+        slider('opacity', 'artLayerOpacity', '1', which),
+        make('div', { class: 'art-ed-actions' }, [button('artResetPlacement', 'reset-placement'), panel.match]),
+      ]),
+    ]);
+    return panel.body;
+  }
 
   function build() {
     dom.heading = make('h3', { id: `${uid}-heading`, text: 'artSection' });
     dom.scope = make('p', { class: 'art-ed-scope' });
-    dom.layer = make('fieldset', { class: 'art-ed-layer' }, [
-      make('legend', { text: 'artLayerLabel' }),
-      radio('layer', 'foreground', 'artLayerForeground'),
-      radio('layer', 'background', 'artLayerBackground'),
+    dom.panels = {};
+    dom.links = Object.fromEntries(LAYER_LINKS.map((key) => [key, make('input', { type: 'checkbox', id: `${uid}-link-${key}` })]));
+    dom.linkSummary = make('span', { class: 'art-ed-linked-summary', 'aria-live': 'polite' });
+    const links = make('fieldset', { class: 'art-ed-links' }, [
+      make('legend', { text: 'artLinkSettings' }),
+      ...LAYER_LINKS.map((key) => make('label', { class: 'art-ed-choice', for: dom.links[key].id },
+        [dom.links[key], make('span', { text: linkLabels[key] })])),
+      dom.linkSummary,
     ]);
-    dom.fileInput = make('input', { type: 'file', accept: ART_ACCEPT, hidden: '', tabindex: '-1' });
-    dom.fileBtn = button('artChooseFile', 'file');
-    dom.linkInput = make('input', {
-      type: 'text', inputmode: 'url', id: `${uid}-link`, autocomplete: 'off', spellcheck: 'false', 'data-select-all': '',
-    });
-    dom.loadBtn = button('artLoad', 'load');
-    dom.linkLabel = make('label', { for: `${uid}-link`, text: 'artLinkLabel' });
-    dom.status = make('p', { role: 'status', 'aria-live': 'polite', class: 'art-ed-status' });
-    dom.retryBtn = button('artRetry', 'retry');
-    dom.dismissBtn = button('artDismiss', 'dismiss');
-    dom.useCardBtn = button('artUseCardArt', 'use-card');
-    dom.removeBgBtn = button('artRemoveBackground', 'remove-background');
-    dom.override = make('p', { class: 'art-ed-override', text: 'artOverrideHides' });
-    dom.source = make('div', { class: 'art-ed-source' }, [
-      dom.fileInput,
-      dom.fileBtn,
-      dom.linkLabel,
-      dom.linkInput,
-      dom.loadBtn,
-      dom.status,
-      make('div', { class: 'art-ed-actions' }, [dom.retryBtn, dom.dismissBtn, dom.useCardBtn, dom.removeBgBtn]),
-      dom.override,
-    ]);
+    dom.master = make('button', { type: 'button', class: 'art-ed-master', 'data-art-action': 'master' });
+    // Lucide Link2 / Unlink2. ISC © Lucide contributors, with Feather portions under MIT © Cole Bemis.
+    dom.master.innerHTML = `<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M9 17H7A5 5 0 0 1 7 7h2m6 0h2a5 5 0 1 1 0 10h-2"/>
+      <path class="art-ed-chain-connect" d="M8 12h8"/>
+    </svg>`;
+    const panels = make('div', { class: 'art-ed-panels' }, [...LAYERS.map(layerPanel), dom.master]);
     const colorField = (name, label, attrs) => {
       const id = `${uid}-background-${name}`;
       const input = make('input', { id, ...attrs });
@@ -1481,7 +1517,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       picker.row, hex.row,
       make('div', { class: 'art-ed-background-rgb' }, rgb.map(({ row }) => row)),
     ]);
-    dom.backgroundColor = make('fieldset', { class: 'art-ed-mode', hidden: '' }, [
+    dom.backgroundColor = make('fieldset', { class: 'art-ed-mode' }, [
       make('legend', { text: 'artBackgroundColor' }),
       make('label', { class: 'art-ed-choice', for: dom.backgroundEnabled.id }, [
         dom.backgroundEnabled, make('span', { text: 'artBackgroundEnableColor' }),
@@ -1499,7 +1535,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.backgroundBorderLinked = make('input', { id: `${uid}-background-border-linked`, type: 'checkbox', disabled: '' });
     dom.backgroundShowNameBox = make('input', { id: `${uid}-background-show-name-box`, type: 'checkbox', disabled: '' });
     dom.backgroundFrameHint = make('p', { class: 'art-ed-scope', text: 'artBackgroundFrameHint', hidden: '' });
-    dom.backgroundFrame = make('div', { class: 'art-ed-background-frame', hidden: '' }, [
+    dom.backgroundFrame = make('div', { class: 'art-ed-background-frame' }, [
       make('label', { class: 'form-group', for: dom.backgroundFrameSelect.id }, [
         make('span', { text: 'artBackgroundFrame' }), dom.backgroundFrameSelect,
       ]),
@@ -1529,29 +1565,43 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.frameParts = make('div', { class: 'art-ed-frame-parts', hidden: '' },
       FRAME_REGIONS.map((name) => slider(name, FRAME_REGION_LABELS[name])));
     dom.placement = make('div', { class: 'art-ed-placement' }, [
-      dom.frameScope,
-      dom.wholeFrame,
-      dom.frameParts,
+      dom.frameScope, dom.wholeFrame, dom.frameParts,
       make('div', { class: 'art-ed-actions' }, [button('artResetFrameOpacity', 'reset-frame')]),
-      slider('zoom', 'artZoom', 'any'),
-      make('div', { class: 'art-ed-actions' }, [button('artFit', 'fit'), button('artHalve', 'halve'), button('artDouble', 'double')]),
-      slider('panX', 'artPanX', 'any'),
-      slider('panY', 'artPanY', 'any'),
-      slider('opacity', 'artLayerOpacity'),
-      make('div', { class: 'art-ed-actions' }, [button('artResetPlacement', 'reset-placement')]),
     ]);
     dom.view = make('canvas', { class: 'art-ed-view', width: '320', height: '320', 'aria-hidden': 'true' });
+    dom.frameView = make('canvas', { class: 'art-ed-frame-view', width: '96', height: '140', 'aria-hidden': 'true' });
     dom.crop = make('p', { role: 'status', 'aria-live': 'polite', class: 'art-ed-crop' });
     dom.limit = make('p', { role: 'status', 'aria-live': 'assertive', class: 'art-ed-limit' });
-    container.replaceChildren(dom.heading, dom.scope, dom.layer, dom.source, dom.mode, dom.backgroundColor, dom.backgroundFrame,
-      dom.placement, dom.view, dom.crop, dom.limit);
+    dom.movementStatus = make('p', { class: 'art-ed-scope', role: 'status' });
+    dom.motionButtons = {
+      foreground: button('artMoveForegroundOnly', 'foreground-only'),
+      background: button('artMoveBackgroundOnly', 'background-only'),
+      both: button('artMoveBoth', 'move-both'),
+    };
+    dom.inspectorTitle = make('h4');
+    dom.inspector = make('section', { class: 'art-ed-position-inspector', hidden: '' }, [
+      dom.inspectorTitle,
+      make('div', { class: 'art-ed-inspector-views' }, [
+        dom.view,
+        make('figure', {}, [dom.frameView, make('figcaption', { text: 'artFramePreview' })]),
+      ]),
+      dom.crop,
+    ]);
+    dom.previewControls = make('div', { class: 'art-ed-preview-controls', hidden: '' }, [
+      dom.movementStatus,
+      make('div', { class: 'art-ed-movement art-ed-actions' }, Object.values(dom.motionButtons)), dom.inspector, dom.limit,
+    ]);
+    dom.panels.background.body.append(dom.backgroundFrame, dom.backgroundColor);
+    container.replaceChildren(dom.heading, dom.scope, dom.mode, links, panels, dom.placement);
+    if (previewControls) previewControls.replaceChildren(dom.previewControls);
+    else container.append(dom.previewControls);
     container.setAttribute('aria-labelledby', dom.heading.id);
     wire();
     translate();
   }
 
   function translate() {
-    for (const node of container.querySelectorAll('[data-i18n]')) node.textContent = t(node.dataset.i18n);
+    for (const node of [...container.querySelectorAll('[data-i18n]'), ...(previewControls?.querySelectorAll('[data-i18n]') ?? [])]) node.textContent = t(node.dataset.i18n);
     for (const node of container.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', t(node.dataset.i18nAria));
     for (const option of dom.backgroundFrameLabels) {
       const label = backgroundFrameLabel(option.value);
@@ -1576,7 +1626,55 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     : opening.failure ? 'failed' : opening.intake.blocked();
   const dest = (m = mode()) => (m === 'overframe' ? [...OVERFRAME_RECT] : [...session.normalRect]);
   const anchor = (m = mode()) => anchorFor({ isPendulum: session.isPendulum }, m);
-  const layerValues = () => session.group[mode()][role()];
+  const layerValues = (which = role()) => modeValues()[which];
+  const opposite = (which) => which === 'foreground' ? 'background' : 'foreground';
+  const isLinked = (key) => modeValues().layerLinks?.[key] !== false;
+  // No geometry is read or copied to the other layer when toggling a link.
+  function setLinks(changes, target = role()) {
+    const links = Object.fromEntries(LAYER_LINKS.map((key) => [key, changes[key] ?? isLinked(key)]));
+    if (LAYER_LINKS.some((key) => links[key] !== isLinked(key))) {
+      onBeforeChange();
+      if (LAYER_LINKS.every((key) => links[key])) delete modeValues().layerLinks;
+      else modeValues().layerLinks = links;
+      session.role = target;
+      session.gesture = null;
+      changed();
+    } else selectLayer(target);
+  }
+
+  function selectLayer(which) {
+    if (session.role === which) return;
+    session.role = which;
+    session.gesture = null;
+    render();
+  }
+
+  function seedExtendedArt() {
+    const values = session.group.overframe;
+    if (values.extendedInitialized) return;
+    values.extendedInitialized = true;
+    // Saved pre-link drafts are already initialized. Preserve even an explicitly
+    // chosen neutral frame when Extended Art was the saved active mode.
+    const defaults = defaultGroupImages();
+    const existing = { ...defaults, overframe: { ...values } };
+    delete existing.overframe.extendedInitialized;
+    if (session.openedExtended || !sameGroupImages(existing, defaults)) return;
+    values.frameRegionOpacity = { outline: 0, title: 0, effect: 0.85 };
+    session.wholeFrameModes.delete('overframe');
+    values.backgroundFrame = {
+      frame: session.backgroundFrame ?? 'normal', border: session.mainBorder, showNameBox: true,
+    };
+  }
+
+  function changeMode(next) {
+    if (next === mode()) return;
+    onBeforeChange();
+    if (mode() === 'overframe' || next === 'overframe') seedExtendedArt();
+    session.group.mode = next;
+    session.gesture = null;
+    changed();
+  }
+
 
   /** The original a role shows: its own source, or for the foreground the tile's base */
   function refOf(which = role()) {
@@ -1620,15 +1718,36 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.limit.textContent = t(`artLimit${kind}`);
   }
 
-  /** Puts a new value for the active layer, or keeps the last valid one and names the limit */
-  function setLayer(next, kind) {
+  /** Both roles either reach the same relative transform or stop at the bound. */
+  function setLayer(next, kind, which = role(), { gesture = null, match = false, history } = {}) {
+    const previous = layerValues(which);
     if (!next) {
       announceLimit(kind);
       return false;
     }
+    if (Object.keys(next).every((key) => next[key] === previous[key])) return true;
+    const other = opposite(which);
+    const oldOther = layerValues(other);
+    const paired = match ? oldOther : adjustLayer(oldOther, {
+      zoom: isLinked('zoom') && next.zoom !== previous.zoom ? oldOther.zoom * (next.zoom / previous.zoom) : oldOther.zoom,
+      dx: isLinked('position') && next.dx !== previous.dx ? oldOther.dx + (next.dx - previous.dx) : oldOther.dx,
+      dy: isLinked('position') && next.dy !== previous.dy ? oldOther.dy + (next.dy - previous.dy) : oldOther.dy,
+      opacity: isLinked('opacity') && next.opacity !== previous.opacity
+        ? Math.min(1, Math.max(0, oldOther.opacity + (next.opacity - previous.opacity))) : oldOther.opacity,
+    });
+    if (!paired) {
+      announceLimit(kind);
+      return false;
+    }
     dom.limit.textContent = '';
-    session.gesture = null;
-    session.group[mode()][role()] = next;
+    if (!gesture?.edited) onBeforeChange(history);
+    session.gesture = gesture;
+    if (gesture) {
+      gesture.placement = next;
+      gesture.edited = true;
+    }
+    modeValues()[which] = next;
+    modeValues()[other] = paired;
     changed();
     return true;
   }
@@ -1654,6 +1773,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       if (session !== current || !current.isCurrent() || result.status !== 'ready') return;
       // An accepted replacement resets placement even when its bytes have the
       // same ID. A gesture on the preceding placement cannot survive that reset.
+      onBeforeChange();
       current.gesture = null;
       current.group[result.role] = { origin: result.source.origin, attachmentId: result.source.id };
       for (const m of MODES) current.group[m][result.role] = defaultLayer();
@@ -1673,16 +1793,16 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     }));
   }
 
-  function loadFile(file) {
+  function loadFile(file, which) {
     if (!file) return; // the picker was cancelled: nothing happens
-    load(role(), (signal) => captureFile(file, { signal }));
+    load(which, (signal) => captureFile(file, { signal }));
   }
 
-  function loadLink() {
-    if (session.localForegroundOnly && role() === 'foreground') return;
-    const text = dom.linkInput.value.trim();
+  function loadLink(which) {
+    if (session.localForegroundOnly && which === 'foreground') return;
+    const text = dom.panels[which].linkInput.value.trim();
     if (!text) return;
-    load(role(), (signal) => captureLink(text, { ...linkOptions, signal }));
+    load(which, (signal) => captureLink(text, { ...linkOptions, signal }));
   }
 
   // ----- Actions
@@ -1691,9 +1811,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (!canEditSources()) return;
     const current = session;
     if (current.base === null && current.group.foreground !== null) {
-      dom.status.textContent = t('artRequiredRenderSourceUnavailable');
+      dom.panels.foreground.status.textContent = t('artRequiredRenderSourceUnavailable');
       return;
     }
+    onBeforeChange();
     current.gesture = null;
     current.intake.reset('foreground');
     if (session !== current || !editable()) return;
@@ -1705,6 +1826,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   function removeBackground() {
     if (!canEditSources()) return;
     const current = session;
+    onBeforeChange();
     current.gesture = null;
     current.intake.reset('background');
     if (session !== current || !editable()) return;
@@ -1713,41 +1835,52 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     changed();
   }
 
-  function zoomTo(zoom) {
-    const size = sizeOf();
+  function zoomTo(zoom, which = role(), pivot, history) {
+    const size = sizeOf(which);
     const d = dest();
-    if (!size) return setLayer(adjustLayer(layerValues(), { zoom }), 'Zoom');
-    const centre = [d[0] + d[2] / 2, d[1] + d[3] / 2];
-    return setLayer(zoomAbout(layerValues(), d, size.w, size.h, anchor(), zoom, centre), 'Zoom');
+    const layer = layerValues(which);
+    const point = pivot ?? [d[0] + d[2] / 2, d[1] + d[3] / 2];
+    const adjusted = size ? zoomAbout(layer, d, size.w, size.h, anchor(), zoom, point) : adjustLayer(layer, { zoom });
+    return setLayer(adjusted, 'Zoom', which, { history });
   }
 
   const actions = {
-    file: () => canEditSources() && dom.fileInput.click(),
+    file: (which) => canEditSources() && dom.panels[which].fileInput.click(),
     load: loadLink,
-    retry: () => attempt((intake) => intake.retry(role())),
+    retry: (which) => attempt((intake) => intake.retry(which)),
     // Cancels a pending load or clears a failure: the last good picture stays
-    dismiss: () => session.intake.cancel(role()),
+    dismiss: (which) => session.intake.cancel(which),
     'use-card': useCardArt,
     'remove-background': removeBackground,
     'reset-frame': () => {
+      onBeforeChange();
       const values = modeValues();
       values.frameOpacity = 1;
       if (values.frameRegionOpacity) values.frameRegionOpacity = uniformFrameRegions(1);
       session.inactiveFrameRegions.delete(mode());
       changed();
     },
-    fit: () => {
-      const size = sizeOf();
-      if (size) setLayer(adjustLayer(layerValues(), { zoom: Math.max(ZOOM_MIN, fitZoom(dest(), size.w, size.h)), dx: 0, dy: 0 }), 'Zoom');
+    fit: (which) => {
+      const size = sizeOf(which);
+      if (size) setLayer(adjustLayer(layerValues(which), { zoom: Math.max(ZOOM_MIN, fitZoom(dest(), size.w, size.h)), dx: 0, dy: 0 }), 'Zoom', which);
     },
-    halve: () => zoomTo(layerValues().zoom / 2),
-    double: () => zoomTo(layerValues().zoom * 2),
-    'reset-placement': () => setLayer(adjustLayer(layerValues(), { zoom: 1, dx: 0, dy: 0 }), 'Zoom'),
+    halve: (which) => zoomTo(layerValues(which).zoom / 2, which),
+    double: (which) => zoomTo(layerValues(which).zoom * 2, which),
+    'reset-placement': (which) => setLayer(adjustLayer(layerValues(which), { zoom: 1, dx: 0, dy: 0 }), 'Zoom', which),
+    match: (which) => setLayer({ ...layerValues(opposite(which)) }, 'Zoom', which, { match: true }),
+    'foreground-only': () => setLinks({ zoom: false, position: false }, 'foreground'),
+    'background-only': () => setLinks({ zoom: false, position: false }, 'background'),
+    'move-both': () => setLinks({ zoom: true, position: true }),
+    master: () => {
+      const next = !LAYER_LINKS.every(isLinked);
+      setLinks({ zoom: next, position: next, opacity: next });
+    },
   };
 
   function changeFrameScope(parts) {
     const values = modeValues();
     if (usesFrameParts() === parts) return;
+    onBeforeChange();
     if (parts) {
       session.wholeFrameModes.delete(mode());
       const prior = session.inactiveFrameRegions.get(mode());
@@ -1766,20 +1899,22 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   // ----- Value controls
 
   /** Applies a control's value in percent. */
-  function applyValue(name, pct) {
+  function applyValue(name, pct, which = role(), history) {
     if (!Number.isFinite(pct)) return render();
     const v = pct / PCT;
     const frameRegion = FRAME_REGIONS.includes(name);
     const backgroundFrame = name === 'backgroundFrameOpacity';
     if (name === 'frame' || frameRegion || backgroundFrame) {
       const values = modeValues();
-      if (backgroundFrame ? role() !== 'background' || !values.backgroundFrame : frameRegion !== usesFrameParts()) return;
+      if (backgroundFrame ? !values.backgroundFrame : frameRegion !== usesFrameParts()) return;
       if (!isOpacity(v)) {
         dom[`${name}Number`].value = fmt(currentPct(name));
         announceLimit('Opacity');
         return render();
       }
       dom.limit.textContent = '';
+      if (currentPct(name) === pct) return;
+      onBeforeChange(history);
       if (backgroundFrame) {
         if (v === 1) delete values.backgroundFrame.opacity;
         else values.backgroundFrame.opacity = v;
@@ -1794,33 +1929,32 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       }
       return changed();
     }
-    const field = { zoom: 'zoom', panX: 'dx', panY: 'dy', opacity: 'opacity' }[name];
     const kind = { zoom: 'Zoom', panX: 'Pan', panY: 'Pan', opacity: 'Opacity' }[name];
-    if (name === 'zoom') return zoomTo(v) || render();
-    return setLayer(adjustLayer(layerValues(), { [field]: v }), kind) || render();
+    if (name === 'zoom') return zoomTo(v, which, undefined, history) || render();
+    return setLayer(adjustLayer(layerValues(which), { [fields[name]]: v }), kind, which, { history }) || render();
   }
 
   /** The percentage a control shows now */
-  function currentPct(name) {
+  function currentPct(name, which = role()) {
     if (name === 'backgroundFrameOpacity') return (modeValues().backgroundFrame?.opacity ?? 1) * PCT;
     if (name === 'frame') return modeValues().frameOpacity * PCT;
     if (FRAME_REGIONS.includes(name)) {
       return (modeValues().frameRegionOpacity?.[name] ?? modeValues().frameOpacity) * PCT;
     }
-    const field = { zoom: 'zoom', panX: 'dx', panY: 'dy', opacity: 'opacity' }[name];
-    return layerValues()[field] * PCT;
+    return layerValues(which)[fields[name]] * PCT;
   }
 
   /** Arrow ±1 percentage point, Page ±10. The zoom minimum occupies the zero step. */
-  function stepValue(name, step) {
-    const next = Math.round(currentPct(name)) + step;
+  function stepValue(name, step, which) {
+    const next = Math.round(currentPct(name, which)) + step;
     return name === 'zoom' && next < 1 ? ZOOM_MIN * PCT : next;
   }
 
-  function rangeEnds(name) {
+  function rangeEnds(name, which) {
     if (name === 'zoom') return [ZOOM_MIN * PCT, ZOOM_MAX * PCT];
     if (name === 'frame' || name === 'opacity' || name === 'backgroundFrameOpacity' || FRAME_REGIONS.includes(name)) return [0, PCT];
-    return [Number(dom[`${name}Range`].min), Number(dom[`${name}Range`].max)];
+    const [range] = controls(name, which);
+    return [Number(range.min), Number(range.max)];
   }
 
   function onValueKey(event) {
@@ -1833,57 +1967,62 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       return;
     }
     if (event.target.type !== 'range') return;
+    const which = event.target.dataset.artRole;
     if (event.key === 'Home' || event.key === 'End') {
       event.preventDefault();
-      const [lo, hi] = rangeEnds(name);
-      applyValue(name, event.key === 'Home' ? lo : hi);
+      const [lo, hi] = rangeEnds(name, which);
+      applyValue(name, event.key === 'Home' ? lo : hi, which);
       return;
     }
     const step = RANGE_KEYS[event.key];
     if (step === undefined) return;
     event.preventDefault();
-    applyValue(name, stepValue(name, step));
+    applyValue(name, stepValue(name, step, which), which);
   }
 
   function onValueInput(event) {
     const input = event.target;
     const name = input.dataset.artValue;
+    const which = input.dataset.artRole;
     if (!name) return;
     if (input.type === 'number') {
-      session.restoredNumbers.delete(name);
+      session.restoredNumbers.delete(input);
       if (session.keepPlacementWhileWaiting) session.pendingNumbers.add(input);
       return;
     }
     if (input.type !== 'range') return;
     const raw = Number(input.value);
+    if (session.rangeAction?.input !== input) session.rangeAction = { input };
+    const history = session.rangeAction;
     if (name === 'zoom') {
       const pct = raw === ZOOM_LOG_MIN ? ZOOM_MIN * PCT : Math.max(1, Math.round(10 ** raw));
-      return applyValue(name, pct);
+      return applyValue(name, pct, which, history);
     }
-    if (input.step === '1') return applyValue(name, raw);
+    if (input.step === '1') return applyValue(name, raw, which, history);
     // Pan limits depend on the picture geometry and can be fractional.
-    const [lo, hi] = rangeEnds(name);
+    const [lo, hi] = rangeEnds(name, which);
     const pct = raw === lo || raw === hi ? raw : Math.max(lo, Math.min(Math.round(raw), hi));
-    applyValue(name, pct);
+    applyValue(name, pct, which, history);
   }
 
   function restoreEmptyNumber(input) {
     const name = input.dataset.artValue;
     if (!name || input.type !== 'number' || Number.isFinite(input.valueAsNumber)) return false;
-    input.value = fmt(currentPct(name));
+    input.value = fmt(currentPct(name, input.dataset.artRole));
     // A later change event must preserve the draft's full precision.
-    session.restoredNumbers.add(name);
+    session.restoredNumbers.add(input);
     return true;
   }
 
   function onValueChange(event) {
     const input = event.target;
     const name = input.dataset.artValue;
+    if (input.type === 'range' && session.rangeAction?.input === input) session.rangeAction = null;
     if (!name || input.type !== 'number') return;
     const typed = session.pendingNumbers.delete(input);
-    if (restoreEmptyNumber(input) || session.restoredNumbers.has(name)) return;
-    if (session.keepPlacementWhileWaiting && !typed && input.value === fmt(currentPct(name))) return;
-    applyValue(name, input.valueAsNumber);
+    if (restoreEmptyNumber(input) || session.restoredNumbers.has(input)) return;
+    if (session.keepPlacementWhileWaiting && !typed && input.value === fmt(currentPct(name, input.dataset.artRole))) return;
+    applyValue(name, input.valueAsNumber, input.dataset.artRole);
   }
 
   function onValueBlur(event) {
@@ -1946,7 +2085,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const placement = layerValues();
     session.gesture = {
       kind, pointerId: event.pointerId, x: event.clientX, y: event.clientY,
-      mode: mode(), role: role(), placement, start: { ...placement }, size, ...extra,
+      mode: mode(), role: role(), placement, start: { ...placement }, oppositeStart: layerValues(opposite(role())), size, ...extra,
     };
   }
 
@@ -1997,9 +2136,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     }
     dom.limit.textContent = '';
     if (!gestureIsCurrent(g)) return endGesture(event);
-    session.group[g.mode][g.role] = next;
-    g.placement = next;
-    changed();
+    if (!setLayer(next, g.kind === 'resize' ? 'Zoom' : 'Pan', g.role, { gesture: g })) endGesture(event);
   }
 
   function endGesture(event) {
@@ -2017,6 +2154,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     event.stopPropagation();
     session.gesture = null;
     session.group[g.mode][g.role] = g.start;
+    session.group[g.mode][opposite(g.role)] = g.oppositeStart;
     changed();
   }
 
@@ -2032,7 +2170,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   }
 
   function setBackgroundColor(input) {
-    if (!canAdjustPlacement() || role() !== 'background' || !modeValues().backgroundColor) return false;
+    if (!canAdjustPlacement() || !modeValues().backgroundColor) return false;
     let color;
     const index = dom.backgroundRGB.indexOf(input);
     if (index !== -1) {
@@ -2047,6 +2185,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     }
     dom.limit.textContent = '';
     if (modeValues().backgroundColor !== color) {
+      onBeforeChange(input);
       modeValues().backgroundColor = color;
       changed();
     }
@@ -2055,13 +2194,14 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   function renderBackgroundColor(focused = document.activeElement) {
     const color = modeValues().backgroundColor;
-    dom.backgroundColor.hidden = role() !== 'background';
     dom.backgroundEnabled.checked = color !== undefined;
-    dom.backgroundFields.hidden = color === undefined;
-    if (color === undefined) return;
-    dom.backgroundPicker.value = color;
-    if (focused !== dom.backgroundHex) dom.backgroundHex.value = color;
-    colorChannels(color).forEach((value, index) => {
+    const enabled = color !== undefined;
+    dom.backgroundFields.hidden = false;
+    for (const input of [dom.backgroundPicker, dom.backgroundHex, ...dom.backgroundRGB]) input.disabled = !enabled;
+    const displayed = color ?? session.lastBackgroundColors.get(mode()) ?? DEFAULT_BACKGROUND_COLOR;
+    dom.backgroundPicker.value = displayed;
+    if (focused !== dom.backgroundHex) dom.backgroundHex.value = displayed;
+    colorChannels(displayed).forEach((value, index) => {
       const input = dom.backgroundRGB[index];
       if (focused !== input) input.value = value;
     });
@@ -2080,7 +2220,6 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   function renderBackgroundFrame() {
     const { backgroundFrame: selection, backgroundBorderLinked } = modeValues();
-    dom.backgroundFrame.hidden = role() !== 'background';
     dom.backgroundFrameSelect.value = selection?.frame ?? '';
     dom.backgroundBorderSelect.value = selection?.border ?? (backgroundBorderLinked === false ? 'normal' : session.mainBorder);
     dom.backgroundBorderSelect.disabled = selection === undefined;
@@ -2095,7 +2234,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   }
 
   function setBackgroundFrame(input) {
-    if (!canAdjustPlacement() || role() !== 'background' ||
+    if (!canAdjustPlacement() ||
         (input.tagName === 'SELECT' && input.selectedIndex < 0)) {
       if (session && !session.closing) renderBackgroundFrame();
       return;
@@ -2105,15 +2244,18 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (input === dom.backgroundFrameSelect) {
       if (input.value === '') {
         if (!current) return;
+        onBeforeChange();
         delete values.backgroundFrame;
       } else {
         if (!BACKGROUND_FRAME_IDS.includes(input.value)) return renderBackgroundFrame();
         if (current?.frame === input.value) return;
+        onBeforeChange();
         const border = values.backgroundBorderLinked === false ? 'normal' : session.mainBorder;
         values.backgroundFrame = { border, ...current, frame: input.value };
       }
     } else if (input === dom.backgroundBorderLinked) {
       if (!current) return renderBackgroundFrame();
+      onBeforeChange();
       if (input.checked) {
         delete values.backgroundBorderLinked;
         current.border = session.mainBorder;
@@ -2122,11 +2264,13 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       }
     } else if (input === dom.backgroundShowNameBox) {
       if (!current) return renderBackgroundFrame();
+      onBeforeChange();
       if (input.checked) current.showNameBox = true;
       else delete current.showNameBox;
     } else {
       if (!current || !BACKGROUND_FRAME_BORDERS.includes(input.value)) return renderBackgroundFrame();
       if (current.border === input.value) return;
+      onBeforeChange();
       if (values.backgroundBorderLinked === false) {
         current.border = input.value;
       } else {
@@ -2139,7 +2283,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   function wire() {
     dom.backgroundEnabled.addEventListener('change', () => {
-      if (!canAdjustPlacement() || role() !== 'background') return;
+      if (!canAdjustPlacement()) return;
+      onBeforeChange();
       const values = modeValues();
       if (dom.backgroundEnabled.checked) {
         values.backgroundColor = session.lastBackgroundColors.get(mode()) ?? DEFAULT_BACKGROUND_COLOR;
@@ -2158,7 +2303,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     for (const input of [dom.backgroundHex, ...dom.backgroundRGB]) {
       input.addEventListener('input', () => setBackgroundColor(input));
       const finishInput = () => {
-        if (!canAdjustPlacement() || role() !== 'background' || !modeValues().backgroundColor) return;
+        if (!canAdjustPlacement() || !modeValues().backgroundColor) return;
         if (!setBackgroundColor(input)) {
           dom.limit.textContent = t(input === dom.backgroundHex ? 'artBackgroundHexInvalid' : 'artBackgroundRGBInvalid');
         }
@@ -2171,49 +2316,63 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         finishInput();
       });
     }
-    container.addEventListener('click', (event) => {
+    const onAction = (event) => {
       const button = event.target.closest('[data-art-action]');
-      if (!button) return;
-      const action = button.dataset.artAction;
-      if (dom.source.contains(button)) {
-        if (editable() || (action === 'dismiss' && canAdjustPlacement() && session.intake.pending(role()))) {
-          actions[action]();
-        }
-      } else if (canAdjustPlacement()) {
-        actions[action]();
-      }
-    });
-    dom.fileInput.addEventListener('change', (event) => {
-      const file = event.target.files?.[0];
-      // Cleared at once, so picking the same file again still counts as a pick
-      event.target.value = '';
-      if (editable()) loadFile(file);
-    });
-    dom.linkInput.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter') return;
-      event.preventDefault();
-      if (editable()) loadLink();
-    });
+      if (!button || !canAdjustPlacement()) return;
+      const which = button.closest('[data-layer-panel]')?.dataset.layerPanel ?? role();
+      if (dom.panels[which].source.contains(button) && !canEditSources()) return;
+      actions[button.dataset.artAction]?.(which);
+    };
+    container.addEventListener('click', onAction);
+    if (!container.contains(dom.previewControls)) dom.previewControls.addEventListener('click', onAction);
+    for (const which of LAYERS) {
+      const panel = dom.panels[which];
+      panel.body.addEventListener('pointerdown', () => {
+        if (canAdjustPlacement() && !(isLinked('zoom') && isLinked('position'))) selectLayer(which);
+      });
+      panel.fileInput.addEventListener('change', (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (canEditSources()) loadFile(file, which);
+      });
+      panel.linkInput.addEventListener('input', () => {
+        if (!canEditSources() || session.urls[which] === panel.linkInput.value) return;
+        onBeforeChange(panel.linkInput);
+        session.urls[which] = panel.linkInput.value;
+      });
+      panel.linkInput.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        if (canEditSources()) loadLink(which);
+      });
+    }
     container.addEventListener('keydown', (event) => canAdjustPlacement() && onValueKey(event));
     container.addEventListener('input', (event) => canAdjustPlacement() && onValueInput(event));
     container.addEventListener('focusout', (event) => canAdjustPlacement() && onValueBlur(event));
     container.addEventListener('change', (event) => {
       if (!canAdjustPlacement()) return;
       const input = event.target;
-      if (input.type === 'radio' && input.name === `${uid}-layer`) {
-        if (session.role !== input.value) session.gesture = null;
-        session.role = input.value;
-        render();
-      } else if (input.type === 'radio' && input.name === `${uid}-mode`) {
-        if (session.group.mode !== input.value) session.gesture = null;
-        session.group.mode = input.value;
-        changed();
-      } else if (input.type === 'radio' && input.name === `${uid}-frame-scope`) {
-        if (input.checked) changeFrameScope(input.value === 'parts');
-      } else {
-        onValueChange(event);
-      }
+      const link = LAYER_LINKS.find((key) => dom.links[key] === input);
+      if (link) setLinks({ [link]: input.checked });
+      else if (input.type === 'radio' && input.name === `${uid}-mode` && input.checked) changeMode(input.value);
+      else if (input.type === 'radio' && input.name === `${uid}-frame-scope` && input.checked) changeFrameScope(input.value === 'parts');
+      else onValueChange(event);
     });
+    previewSurface?.addEventListener('wheel', (event) => {
+      if (!canAdjustPlacement() || event.ctrlKey || !event.deltaY || !sizeOf()) return;
+      const bounds = previewSurface.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return;
+      event.preventDefault();
+      const now = performance.now();
+      const previous = session.wheelAction;
+      const key = previous && now - previous.time < 240 && previous.role === role() && previous.mode === mode()
+        ? previous.key : {};
+      session.wheelAction = { key, time: now, role: role(), mode: mode() };
+      const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1);
+      const zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, layerValues().zoom * Math.exp(-pixels * 0.0016)));
+      const point = [(event.clientX - bounds.left) * 813 / bounds.width, (event.clientY - bounds.top) * 1185 / bounds.height];
+      zoomTo(zoom, role(), point, key);
+    }, { passive: false });
     dom.view.addEventListener('pointerdown', (event) => canAdjustPlacement() && onViewDown(event));
     for (const target of [dom.view, previewSurface].filter(Boolean)) {
       target.addEventListener('pointermove', (event) => canAdjustPlacement() && moveGesture(event));
@@ -2286,9 +2445,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     }
   }
 
-  function setValueControl(name, pct, [lo, hi]) {
-    const range = dom[`${name}Range`];
-    const number = dom[`${name}Number`];
+  function setValueControl(name, pct, [lo, hi], which) {
+    const [range, number] = controls(name, which);
     let sliderPct = range.step === '1' ? Math.round(pct) : pct;
     if (name === 'zoom') {
       sliderPct = Math.round(pct) || ZOOM_MIN * PCT;
@@ -2308,40 +2466,68 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (!session || session.closing) return;
     translate();
     const s = session;
-    dom.source.hidden = s.artSource?.kind === 'converted-placement';
+    dom.previewControls.hidden = false;
     dom.scope.textContent = s.shared ? t('artScopeShared', { count: s.copies }) : t('artScopeOwn');
-    for (const input of dom.layer.querySelectorAll('input')) input.checked = input.value === s.role;
     for (const input of dom.mode.querySelectorAll('input')) input.checked = input.value === s.group.mode;
-
+    const linked = LAYER_LINKS.filter(isLinked).length;
+    for (const key of LAYER_LINKS) dom.links[key].checked = isLinked(key);
+    const allLinked = linked === LAYER_LINKS.length;
+    dom.master.dataset.linked = allLinked ? 'all' : linked ? 'mixed' : 'none';
+    dom.master.setAttribute('aria-pressed', allLinked ? 'true' : linked ? 'mixed' : 'false');
+    dom.master.setAttribute('aria-label', t(allLinked ? 'artUnlinkAll' : 'artLinkAll'));
+    dom.master.title = dom.master.getAttribute('aria-label');
+    dom.master.querySelector('.art-ed-chain-connect').style.display = linked ? '' : 'none';
+    dom.linkSummary.textContent = `${t('artLinkedCount')} ${linked}/${LAYER_LINKS.length}`;
+    const movingBoth = isLinked('zoom') && isLinked('position');
     const which = role();
-    const localForeground = s.localForegroundOnly && which === 'foreground';
-    dom.linkLabel.hidden = localForeground;
-    dom.linkInput.hidden = localForeground;
-    dom.loadBtn.hidden = localForeground;
-    const error = s.intake.failure(which) ?? s.failure;
-    const v = viewOf(which);
-    if (s.intake.pending(which)) dom.status.textContent = t('artStatusLoading');
-    else if (error) dom.status.textContent = failureText(error);
-    else if (v && v.ref && s.store.has(v.ref.attachmentId)) {
-      const row = s.store.row(v.ref.attachmentId);
-      dom.status.textContent = t('artStatusLoaded', { type: row.mime.replace('image/', '').toUpperCase(), width: row.widthPx, height: row.heightPx });
-    } else dom.status.textContent = '';
-    dom.retryBtn.hidden = !(error && error.retryable);
-    const pending = s.intake.pending(which);
-    dom.dismissBtn.hidden = !error && !pending;
-    dom.dismissBtn.dataset.i18n = pending ? 'artCancelLoad' : 'artDismiss';
-    dom.dismissBtn.textContent = t(dom.dismissBtn.dataset.i18n);
-    dom.useCardBtn.hidden = which !== 'foreground';
-    dom.useCardBtn.disabled = !s.group.foreground && !s.intake.pending('foreground') && !s.intake.failure('foreground');
+    const activeLayer = which === 'foreground' ? 'Foreground' : 'Background';
+    dom.movementStatus.textContent = `${t(isLinked('position') ? 'artDragBoth' : `artDrag${activeLayer}`)} · ${t(isLinked('zoom') ? 'artZoomBoth' : `artZoom${activeLayer}`)}`;
+    dom.motionButtons.both.hidden = movingBoth;
+    dom.inspector.hidden = movingBoth;
+    dom.inspectorTitle.textContent = t(`artImagePosition${activeLayer}`);
+    const fg = layerValues('foreground');
+    const bg = layerValues('background');
+    const equal = ['zoom', 'dx', 'dy', 'opacity'].every((key) => fg[key] === bg[key]);
+    for (const layer of LAYERS) {
+      const panel = dom.panels[layer];
+      panel.body.dataset.active = String(!movingBoth && layer === which);
+      panel.source.hidden = s.artSource?.kind === 'converted-placement';
+      const localOnly = s.localForegroundOnly && layer === 'foreground';
+      panel.linkLabel.hidden = localOnly;
+      panel.linkInput.hidden = localOnly;
+      panel.loadBtn.hidden = localOnly;
+      if (document.activeElement !== panel.linkInput) panel.linkInput.value = s.urls[layer];
+      const error = s.intake.failure(layer) ?? s.failure;
+      const pending = s.intake.pending(layer);
+      const v = viewOf(layer);
+      if (pending) panel.status.textContent = t('artStatusLoading');
+      else if (error) panel.status.textContent = failureText(error);
+      else if (v?.ref && s.store.has(v.ref.attachmentId)) {
+        const row = s.store.row(v.ref.attachmentId);
+        panel.status.textContent = t('artStatusLoaded', { type: row.mime.replace('image/', '').toUpperCase(), width: row.widthPx, height: row.heightPx });
+      } else panel.status.textContent = '';
+      panel.retryBtn.hidden = !(error && error.retryable);
+      panel.dismissBtn.hidden = !error && !pending;
+      panel.dismissBtn.dataset.i18n = pending ? 'artCancelLoad' : 'artDismiss';
+      panel.dismissBtn.textContent = t(panel.dismissBtn.dataset.i18n);
+      panel.removeBtn.disabled = !s.group[layer] && !pending && !error;
+      panel.override.hidden = !(layer === 'foreground' && s.group.foreground && s.base);
+      panel.match.hidden = equal;
+      const values = layerValues(layer);
+      const size = sizeOf(layer);
+      const limits = size ? panLimits(dest(), size.w, size.h, values) : { dx: [Math.min(-1, values.dx), Math.max(1, values.dx)], dy: [Math.min(-1, values.dy), Math.max(1, values.dy)] };
+      setValueControl('zoom', values.zoom * PCT, [ZOOM_MIN * PCT, ZOOM_MAX * PCT], layer);
+      setValueControl('panX', values.dx * PCT, limits.dx.map((n) => Math.max(-OFFSET_MAX, n) * PCT), layer);
+      setValueControl('panY', values.dy * PCT, limits.dy.map((n) => Math.max(-OFFSET_MAX, n) * PCT), layer);
+      setValueControl('opacity', values.opacity * PCT, [0, PCT], layer);
+      for (const name of ['zoom', 'panX', 'panY', 'opacity']) {
+        for (const input of controls(name, layer)) input.disabled = !size;
+      }
+    }
     renderBackgroundColor();
     renderBackgroundFrame();
-    dom.removeBgBtn.hidden = which !== 'background';
-    dom.removeBgBtn.disabled = !s.group.background && !s.intake.pending('background') && !s.intake.failure('background');
-    dom.override.hidden = !(which === 'foreground' && s.group.foreground && s.base);
-
     const values = layerValues();
     const size = sizeOf(which);
-    const limits = size ? panLimits(dest(), size.w, size.h, values) : { dx: [Math.min(-1, values.dx), Math.max(1, values.dx)], dy: [Math.min(-1, values.dy), Math.max(1, values.dy)] };
     const partsSelected = usesFrameParts();
     for (const input of dom.frameScope.querySelectorAll('input')) {
       input.checked = input.value === (partsSelected ? 'parts' : 'whole');
@@ -2351,21 +2537,22 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     for (const name of ['frame', ...FRAME_REGIONS]) {
       setValueControl(name, currentPct(name), [0, PCT]);
     }
-    setValueControl('zoom', values.zoom * PCT, [ZOOM_MIN * PCT, ZOOM_MAX * PCT]);
-    setValueControl('panX', values.dx * PCT, limits.dx.map((n) => Math.max(-OFFSET_MAX, n) * PCT));
-    setValueControl('panY', values.dy * PCT, limits.dy.map((n) => Math.max(-OFFSET_MAX, n) * PCT));
-    setValueControl('opacity', values.opacity * PCT, [0, PCT]);
-    const placeable = Boolean(size);
-    for (const name of ['zoom', 'panX', 'panY', 'opacity']) {
-      dom[`${name}Range`].disabled = !placeable;
-      dom[`${name}Number`].disabled = !placeable;
-    }
     if (size) {
       const [x, y, w, h] = cropOf(dest(), size.w, size.h, values, anchor());
       dom.crop.textContent = t('artCropSummary', { x: fmt(x), y: fmt(y), w: fmt(w), h: fmt(h), width: size.w, height: size.h });
     } else dom.crop.textContent = '';
     prune();
-    drawView();
+    if (!movingBoth || (s.legacyUrl && !s.legacySize)) drawView();
+    refreshFramePreview();
+  }
+
+  function refreshFramePreview() {
+    if (!session || dom.inspector.hidden || !previewSurface) return;
+    const ctx = dom.frameView.getContext('2d');
+    ctx.clearRect(0, 0, dom.frameView.width, dom.frameView.height);
+    if (previewSurface.width && previewSurface.height) {
+      ctx.drawImage(previewSurface, 0, 0, dom.frameView.width, dom.frameView.height);
+    }
   }
 
   /** Keep the two shown originals and the current tile's reset base; release replaced pictures. */
@@ -2416,6 +2603,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       throw failure;
     }
     session = null;
+    dom.previewControls.hidden = true;
     images.clear();
     dom.limit.textContent = '';
   }
@@ -2465,7 +2653,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         binding: context.binding,
         isCurrent,
         // Pending and failed change whether Save may run: the dialog hears of every change
-        onChange: () => session === opening && !opening.closing && changed(),
+        onChange: () => session === opening && !opening.closing && !opening.restoring && changed(),
       });
       opening = {
         tileId: context.tileId,
@@ -2478,6 +2666,9 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
           Boolean(source && base === null && initial.foreground?.origin === 'upload'),
         keepPlacementWhileWaiting: Boolean(source && token.kind !== 'prospective' && context.keepPlacementWhileWaiting),
         group: initial,
+        urls: { foreground: '', background: '' },
+        openedExtended: initial.mode === 'overframe',
+        backgroundFrame: BACKGROUND_FRAME_IDS.includes(context.backgroundFrame) ? context.backgroundFrame : 'normal',
         // Neutral frames show Separate parts without adding a saved artwork edit.
         wholeFrameModes: new Set(MODES.filter((m) => !initial[m].frameRegionOpacity && initial[m].frameOpacity !== 1)),
         inactiveFrameRegions: new Map(),
@@ -2511,12 +2702,12 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
           opening.view.set(ids);
           if (!isCurrent()) throw new ArtStateError('changed', { reason: 'editor-owner' });
         }
-        dom.linkInput.value = '';
+        for (const panel of Object.values(dom.panels)) panel.linkInput.value = '';
         if (context.focus === 'reset') useCardArt();
         render();
         if (source && !isCurrent()) throw new ArtStateError('changed', { reason: 'editor-owner' });
-        if (context.focus === 'file') dom.fileBtn.focus();
-        else if (context.focus === 'reset') dom.layer.querySelector('input:checked')?.focus();
+        if (context.focus === 'file') dom.panels.foreground.fileBtn.focus();
+        else if (context.focus === 'reset') dom.panels.foreground.fileBtn.focus();
       } catch (error) {
         try {
           end();
@@ -2555,15 +2746,17 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       return 'current';
     },
     /** The dialog's card type or Pendulum size changed: reproject, never rewrite the values */
-    setGeometry({ normalRect, isPendulum }) {
+    setGeometry({ normalRect, isPendulum, backgroundFrame }) {
       if (!session) return;
       const nextPendulum = Boolean(isPendulum);
       if (session.isPendulum !== nextPendulum || session.normalRect.length !== normalRect.length ||
           session.normalRect.some((value, i) => value !== normalRect[i])) session.gesture = null;
       session.normalRect = [...normalRect];
       session.isPendulum = nextPendulum;
+      if (BACKGROUND_FRAME_IDS.includes(backgroundFrame)) session.backgroundFrame = backgroundFrame;
       render();
     },
+    refreshFramePreview,
     /** Sync the linked frames after a composition border choice or Reset. */
     setMainBorder(border) {
       if (!canAdjustPlacement() || session.mainBorder === border) return;
@@ -2604,6 +2797,73 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       ? 'stale' : blocked(session) : null),
     /** The draft's values, for a caller that commits several things in one revision */
     draft: () => (session ? { tileId: session.tileId, editGroupId: session.editGroupId, group: cloneGroupImages(session.group) } : null),
+    snapshot() {
+      const current = session;
+      if (!current || current.closing) return null;
+      const group = cloneGroupImages(current.group);
+      const ids = [...new Set(LAYERS.map((layer) => group[layer]?.attachmentId).filter(Boolean))];
+      const holder = current.store.holder('editor-undo');
+      try {
+        holder.set(ids);
+      } catch (error) {
+        holder.release();
+        throw error;
+      }
+      const token = Object.freeze({});
+      snapshots.set(token, {
+        group, ids, holder, store: current.store,
+        tileId: current.tileId, editGroupId: current.editGroupId,
+        reservation: current.artSource?.reservation,
+        role: current.role, urls: { ...current.urls }, openedExtended: current.openedExtended,
+        lastBackgroundColors: new Map(current.lastBackgroundColors), wholeFrameModes: new Set(current.wholeFrameModes),
+        inactiveFrameRegions: new Map([...current.inactiveFrameRegions].map(([mode, values]) => [mode, { ...values }])),
+      });
+      return token;
+    },
+    restore(token) {
+      const saved = snapshots.get(token);
+      const current = session;
+      if (!saved || !current || !editable() || saved.tileId !== current.tileId ||
+          saved.editGroupId !== current.editGroupId || saved.reservation !== current.artSource?.reservation) return false;
+      const imported = saved.store === current.store ? null : current.store.checkedHolder(
+        saved.ids.map((id) => ({ ...saved.store.row(id), bytes: saved.store.bytes(id) })), { label: 'editor-undo-transfer' },
+      );
+      try {
+        const existing = [current.base, current.group.foreground, current.group.background].filter(Boolean)
+          .map((ref) => ref.attachmentId).filter((id) => current.store.has(id));
+        current.view.set(new Set([...existing, ...saved.ids]));
+        current.restoring = true;
+        for (const layer of LAYERS) current.intake.cancel(layer);
+        current.group = cloneGroupImages(saved.group);
+        current.role = saved.role;
+        current.urls = { ...saved.urls };
+        for (const [layer, panel] of Object.entries(dom.panels)) panel.linkInput.value = current.urls[layer];
+        current.openedExtended = saved.openedExtended;
+        current.lastBackgroundColors = new Map(saved.lastBackgroundColors);
+        current.wholeFrameModes = new Set(saved.wholeFrameModes);
+        current.inactiveFrameRegions = new Map(saved.inactiveFrameRegions);
+        current.gesture = null;
+        current.rangeAction = null;
+        current.wheelAction = null;
+        current.pendingNumbers.clear();
+        current.restoredNumbers.clear();
+        current.failure = null;
+      } finally {
+        current.restoring = false;
+        imported?.release();
+      }
+      for (const input of container.querySelectorAll('input[data-art-value][type="number"]')) {
+        input.value = fmt(currentPct(input.dataset.artValue, input.dataset.artRole));
+      }
+      changed();
+      return true;
+    },
+    releaseSnapshot(token) {
+      const saved = snapshots.get(token);
+      if (!saved) return;
+      saved.holder.release();
+      snapshots.delete(token);
+    },
     /** Snapshot an exact current editor draft for the host's document transaction.
      * All named group originals are copied while this opening holds them. The
      * host can retain the returned group and use values() as the new groupOf

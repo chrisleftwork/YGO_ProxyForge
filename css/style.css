@@ -2383,3 +2383,220 @@ select:focus {
 .project-status { margin: 0; font-size: 0.85rem; overflow-wrap: anywhere; }
 .project-status:empty { display: none; }
 .project-modal-list { margin: 0.5rem 0 1rem; padding-left: 1.2rem; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
+
+/* The shared card editor occupies the Cards / Print Preview column. Keep the
+   sidebar as context when there is room for it and both artwork columns. */
+.preview-area.editing-card {
+  min-width: 0;
+  padding: 12px;
+}
+.preview-area.editing-card > :not(#card-edit-modal) { display: none; }
+.app-shell:has(.editing-card) { grid-template-columns: 320px minmax(0, 1fr); }
+.app-shell:has(.editing-card) > .sidebar { opacity: .58; }
+#card-edit-modal {
+  position: static;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  scroll-margin-top: 12px;
+}
+#card-edit-modal[open] .modal-card {
+  height: calc(100dvh - 24px);
+  max-height: none;
+  overflow: auto;
+  padding: clamp(10px, 1.2vw, 20px);
+  gap: 12px;
+}
+#card-edit-modal .modal-header { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+#card-edit-modal .modal-header h2 { font-size: 1.12rem; }
+#card-edit-modal .card-edit-layout {
+  grid-template-columns: clamp(270px, 26vw, 355px) minmax(0, 1fr);
+  align-items: stretch;
+  min-height: 0;
+  flex: 1 0 220px;
+}
+#card-edit-modal .card-edit-preview {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  overflow: auto;
+  padding: 3px 6px;
+}
+#card-edit-modal .card-edit-preview .proxy-canvas {
+  display: block;
+  width: min(100%, max(256px, 45dvh));
+  margin-inline: auto;
+  box-shadow: 0 4px 14px #0004;
+}
+#card-edit-modal .card-edit-fields {
+  min-height: 0;
+  min-width: 0;
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+  container-type: inline-size;
+}
+.card-edit-tabs {
+  display: flex;
+  gap: 6px;
+  align-self: start;
+  padding: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.card-edit-tabs button,
+.art-ed-preview-controls button {
+  font: inherit;
+  font-weight: 600;
+  font-size: .83rem;
+  padding: 7px 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: var(--bg-button, var(--bg-panel));
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.card-edit-tabs button:hover:not(:disabled), .art-ed-preview-controls button:hover:not(:disabled) {
+  color: var(--text-main);
+  border-color: var(--border);
+}
+.card-edit-tabs button[aria-pressed=true],
+.art-ed-preview-controls button[aria-pressed=true] {
+  color: var(--text-main);
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 20%, var(--bg-panel));
+}
+.card-edit-tabs button:disabled { opacity: .5; cursor: default; }
+#card-edit-details, #card-edit-artwork {
+  min-width: 0;
+  overflow-y: auto;
+  padding: 3px 8px 5px 3px;
+  overscroll-behavior: contain;
+}
+#card-edit-details.is-away { display: none; }
+#card-edit-details > details, .art-ed-panel, .art-ed-links {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-input) 30%, var(--bg-panel));
+  padding: 12px;
+  min-width: 0;
+}
+#card-edit-details > details + details { margin-top: 12px; }
+#card-edit-details > details > summary {
+  font-size: .87rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+#card-edit-details > details > :not(summary) { margin-top: 13px; }
+#card-edit-modal .card-edit-actions {
+  margin-top: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  flex-wrap: wrap;
+}
+#card-edit-modal .card-edit-actions .btn { flex: none; max-width: 100%; }
+#card-edit-undo { margin-right: auto; }
+#card-edit-modal .card-edit-art { border-top: 0; padding-top: 0; }
+.card-edit-art > div > h3 { position: absolute; clip-path: inset(50%); }
+.art-ed-links {
+  display: flex;
+  align-items: center;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+.art-ed-links legend { font-size: .84rem; font-weight: 600; }
+.art-ed-linked-summary { color: var(--text-muted); font-size: .78rem; }
+.art-ed-panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  position: relative;
+  min-width: 0;
+}
+.art-ed-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+}
+.art-ed-panel h4 { margin: 0; font-size: .9rem; }
+.art-ed-panel[data-active=true] {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 6%, var(--bg-panel));
+}
+.art-ed-panel .art-ed-placement { margin-top: auto; }
+.card-edit-art .art-ed-master {
+  position: absolute;
+  top: 28px;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  box-shadow: 0 2px 9px #0004;
+}
+.card-edit-art .art-ed-master[aria-pressed=true] {
+  color: var(--primary);
+  border-color: currentColor;
+}
+.art-ed-master:not([aria-pressed=true]) .art-ed-chain-connect { display: none; }
+.art-ed-panel .art-ed-row {
+  grid-template-columns: minmax(0, 1fr) minmax(4.5rem, 5.5rem) auto;
+}
+.art-ed-panel .art-ed-row label { grid-column: 1 / -1; }
+.art-ed-preview-controls { text-align: center; font-size: .8rem; }
+.art-ed-preview-controls p { margin: 8px auto; }
+.art-ed-movement { justify-content: center; }
+.art-ed-movement button { flex: 1; border-color: var(--border); padding: 7px 5px; font-size: .78rem; }
+.art-ed-inspector-views {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.art-ed-inspector-views figure { margin: 0; }
+.art-ed-frame-view { width: 69%; height: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  #card-edit-modal[open] { animation: card-workspace-arrive .2s ease-out; }
+  @keyframes card-workspace-arrive {
+    from { opacity: .5; transform: translateY(12px); }
+  }
+}
+@media (max-width: 1240px) {
+  .app-shell:has(.editing-card) { grid-template-columns: minmax(0, 1fr); }
+  .app-shell:has(.editing-card) > .sidebar { display: none; }
+}
+@container (max-width: 530px) {
+  .art-ed-panels, .edit-row { grid-template-columns: minmax(0, 1fr); }
+  .card-edit-art .art-ed-master { top: 50%; left: auto; right: 8px; transform: translateY(-50%); }
+  .art-ed-row { grid-template-columns: minmax(0, 1fr) minmax(4.5rem, 5.5rem) auto; }
+  .art-ed-row label { grid-column: 1 / -1; }
+}
+@media (max-width: 780px) {
+  .preview-area.editing-card { padding: 0; }
+  #card-edit-modal[open] .modal-card { height: 100dvh; border-radius: 0; }
+  #card-edit-modal .card-edit-layout {
+    display: block;
+    overflow-y: auto;
+    min-height: 160px;
+    flex-basis: 160px;
+  }
+  #card-edit-modal .card-edit-preview {
+    width: min(100%, 330px);
+    margin: 0 auto 16px;
+    overflow: visible;
+  }
+  #card-edit-modal .card-edit-preview .proxy-canvas { width: min(100%, 225px); }
+  #card-edit-details, #card-edit-artwork { overflow: visible; }
+  #card-edit-modal .card-edit-actions .btn { font-size: .8rem; padding: 7px 9px; }
+}

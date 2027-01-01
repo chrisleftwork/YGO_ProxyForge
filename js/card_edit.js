@@ -442,6 +442,195 @@ export function applyCardText(model, sidebar, edits = {}) {
   return model;
 }
 
+// Each opening owns its Undo stack. History never contains a live document,
+// a prospective reservation or a renderer. The artwork editor retains only
+// the sources needed to reproduce a step, independently of the current type.
+let workspace = null;
+
+function syncUndo() {
+  dom.undo.disabled = !workspace?.history.length || workspace.restoring || saving ||
+    Boolean(custom?.prospective?.pending || custom?.upload) ||
+    // Undo requires a current source. Don't cancel pending intake or
+    // consume history while the same card's source is being renewed.
+    Boolean(artOpening?.ready && ['pending', 'stale'].includes(artEditor.blocked()));
+}
+
+function releaseStep(step) {
+  if (step.art) artEditor.releaseSnapshot(step.art);
+  const url = step.custom?.art;
+  if (url && url !== custom?.art && url !== editingItem?.customArtUrl &&
+      !workspace?.history.some((entry) => entry.custom?.art === url)) releaseObjectUrl(url);
+}
+
+function rememberChange(group = null) {
+  const owner = workspace;
+  if (!owner || owner.restoring || saving || !composition || !owner.fields || !stillOpen(openings)) return;
+  const now = performance.now();
+  if (group && owner.group === group && now - owner.time < 800) {
+    owner.time = now;
+    return;
+  }
+  const step = {
+    fields: owner.fields,
+    base: formBase,
+    manual: { ...manualDraft },
+    typography: { ...typographyDraft },
+    fit: { ...fitChoices },
+    composition: composition.draft.snapshot(),
+    custom: custom && {
+      type: custom.type, artIndex: custom.artIndex, art: custom.art, bases: { ...custom.bases },
+      lastShown: { ...custom.lastShown }, values: { ...custom.values }, untouched: { ...custom.untouched },
+      savedTypeLine: { ...custom.savedTypeLine }, userTypeLine: { ...custom.userTypeLine },
+      untouchedManual: { ...custom.untouchedManual },
+    },
+    art: artOpening?.ready && artEditor.open ? artEditor.snapshot() : null,
+  };
+  owner.history.push(step);
+  owner.group = group;
+  owner.time = now;
+  if (owner.history.length > 100) releaseStep(owner.history.shift());
+  syncUndo();
+}
+
+async function undoEdit() {
+  const owner = workspace;
+  syncUndo();
+  if (!owner || dom.undo.disabled || saving || !stillOpen(openings)) return;
+  const step = owner.history.at(-1);
+  if (!step) return;
+  owner.restoring = true;
+  owner.group = null;
+  syncUndo();
+  try {
+    if (custom?.prospective) {
+      const { type, artIndex } = step.custom;
+      // Recreate a live proposal. A past descriptor can never authorize Save.
+      const cycle = artIndex !== custom.artIndex;
+      if (cycle || type !== custom.type || !artOpening?.ready) {
+        await switchProspectiveType(type, cycle ? artIndex : null);
+        if (owner !== workspace || !artOpening?.ready || custom.type !== type || custom.artIndex !== artIndex) return;
+      }
+    }
+    if (step.art && artEditor.restore(step.art) === false) {
+      setArtNotice(dom.saveNotice, 'artEditorUnavailable');
+      return;
+    }
+    if (custom) {
+      const previous = custom.art;
+      const activeBase = dialogBase();
+      Object.assign(custom, step.custom);
+      if (custom.prospective) custom.bases[custom.type] = activeBase;
+      if (previous && previous !== custom.art && previous !== editingItem.customArtUrl &&
+          !owner.history.some((entry) => entry.custom?.art === previous)) releaseObjectUrl(previous);
+      selectCustomType(custom.type);
+      dom.artResetBtn.hidden = !custom.art || Boolean(artOpening);
+      syncArtSwitch();
+      if (artOpening && !custom.prospective?.tx.loadArtChoice) dom.artSwitch.hidden = true;
+    }
+    const base = dialogBase();
+    manualDraft = step.manual;
+    typographyDraft = step.typography;
+    showFieldsFor(base, host.getLang());
+    // Generated fields can change behind the editor (e.g. late Token stats).
+    // Keep following them unless this step had an explicit user value.
+    const fields = { ...step.fields };
+    if (step.base && step.base !== base) {
+      for (const field of FIELDS) {
+        if (!field.applies(base) || Object.hasOwn(step.manual, field.id)) continue;
+        if (!field.applies(step.base) || field.keys.every((key) => sameValue(fields[key], step.base[key]))) {
+          Object.assign(fields, fieldValues(base, field));
+        }
+      }
+    }
+    writeForm(base, fields);
+    Object.assign(fitChoices, step.fit);
+    composition.draft.rebase(compositionBase(base));
+    composition.draft.restore(step.composition);
+    composition.ui.render();
+    syncRows();
+    mountDialogTypography(host.getLang());
+    invalidateTextFit();
+    releaseStep(owner.history.pop());
+    refreshEditState();
+  } catch (error) {
+    console.warn('[CardEdit] Undo could not restore artwork:', error);
+    if (workspace === owner) setArtNotice(dom.saveNotice, 'artEditorUnavailable');
+  } finally {
+    owner.restoring = false;
+    syncUndo();
+  }
+}
+
+function selectEditorPanel(artwork) {
+  dom.detailsTab.setAttribute('aria-pressed', String(!artwork));
+  dom.artworkTab.setAttribute('aria-pressed', String(artwork));
+  // Composition uses [hidden] to distinguish fields a card cannot print
+  // from those on the other tab. Tabs never change which fields are valid.
+  dom.details.classList.toggle('is-away', artwork);
+  dom.artwork.hidden = !artwork;
+  if (workspace) workspace.group = null;
+}
+
+function openWorkspace() {
+  const sidebar = document.querySelector('.sidebar');
+  const opener = document.activeElement;
+  workspace = { opener, x: window.scrollX, y: window.scrollY, history: [], locked: [] };
+  for (const section of dom.details.querySelectorAll(':scope > details')) section.open = true;
+  selectEditorPanel(false);
+  syncUndo();
+  for (const node of [sidebar, ...dom.modal.parentElement.children]) {
+    if (!node || node === dom.modal || node.inert) continue;
+    workspace.locked.push(node);
+    node.inert = true;
+  }
+  dom.modal.parentElement.classList.add('editing-card');
+  dom.modal.show();
+  dom.modal.scrollIntoView({ block: 'start', behavior: 'instant' });
+  dom.details.scrollTop = dom.artwork.scrollTop = dom.previewRail.scrollTop = 0;
+  dom.form.scrollTop = 0;
+  dom.form.querySelector('.card-edit-layout').scrollTop = 0;
+  dom.detailsTab.focus({ preventScroll: true });
+}
+
+function releaseWorkspace() {
+  if (!workspace) return;
+  const { opener, x, y, history, locked } = workspace;
+  while (history.length) releaseStep(history.pop());
+  workspace = null;
+  dom.modal.parentElement.classList.remove('editing-card');
+  for (const node of locked) node.inert = false;
+  if (opener?.isConnected) opener.focus({ preventScroll: true });
+  window.scrollTo({ left: x, top: y, behavior: 'instant' });
+}
+
+function wireWorkspace() {
+  dom.detailsTab.addEventListener('click', () => selectEditorPanel(false));
+  dom.artworkTab.addEventListener('click', () => selectEditorPanel(true));
+  dom.undo.addEventListener('click', undoEdit);
+  dom.form.addEventListener('focusout', () => { if (workspace) workspace.group = null; });
+  dom.form.addEventListener('pointerdown', () => { if (workspace) workspace.group = null; }, true);
+  dom.form.addEventListener('invalid', (event) => {
+    if (!dom.details.contains(event.target)) return;
+    selectEditorPanel(false);
+    const section = event.target.closest('details');
+    if (section) section.open = true;
+  }, true);
+  dom.details.addEventListener('input', ({ target }) => {
+    if (dom.nameStyle.contains(target) || dom.pendulumSize.contains(target) ||
+        target.closest('[data-effect-syntax]')) return;
+    rememberChange(target.matches('textarea, input[type="text"], input[type="number"]') ? target : null);
+  }, true);
+  dom.details.addEventListener('click', ({ target }) => {
+    if (target.closest('[data-arrow], [data-hide-arrow]')) rememberChange();
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+        !dom.modal.open || document.querySelector('dialog:modal') || (custom?.prospective && saving)) return;
+    event.preventDefault();
+    closeDialog('dismiss');
+  });
+}
+
 function baseOf(item) {
   return item.baseModel || item.model;
 }
@@ -767,7 +956,10 @@ function draftPendulumSize(base) {
 }
 
 function draftArtGeometry(model) {
+  const style = composition.draft.effective().frameStyle;
+  const frame = style && style !== 'auto' && model.cardCategory === 'monster' ? style : model.frameType;
   return {
+    backgroundFrame: frame === 'legendary-stats' ? 'legendary' : frame,
     normalRect: artRect({ ...model, pendulumSize: draftPendulumSize(model) }),
     isPendulum: isPendulum(model),
   };
@@ -812,6 +1004,7 @@ function mountDialogTypography(lang) {
   const updateSize = (field, value) => {
     if (!isCurrent()) return;
     const base = dialogBase();
+    rememberChange();
     const before = draftPendulumSize(base);
     if (value === undefined) delete draft[field];
     else draft[field] = value;
@@ -832,6 +1025,7 @@ function mountDialogTypography(lang) {
     },
     onChange(field, value) {
       if (!isCurrent()) return;
+      rememberChange();
       draft[field] = value;
       refreshTypography();
     },
@@ -887,6 +1081,7 @@ function mountEffectSyntax(key, lang, isCurrent) {
   const applies = FIELDS.find(({ id }) => id === key).applies;
   const block = document.createElement('div');
   const label = document.createElement('label');
+  block.dataset.effectSyntax = '';
   const toggle = document.createElement('input');
   toggle.type = 'checkbox';
   toggle.checked = typographyDraft[flag] === true;
@@ -955,6 +1150,7 @@ function mountEffectSyntax(key, lang, isCurrent) {
       copy.focus();
       return;
     }
+    rememberChange();
     commit(enabled);
   });
   copy.addEventListener('click', () => {
@@ -965,6 +1161,7 @@ function mountEffectSyntax(key, lang, isCurrent) {
       dismiss(current());
       return;
     }
+    rememberChange();
     manualDraft[key] = request.raw;
     dismiss();
     commit(true);
@@ -1021,7 +1218,9 @@ function checkedPreviewReady(base = null) {
 }
 
 function syncSaveButton() {
+  syncUndo();
   dom.nameStyle.inert = saving || Boolean(custom?.prospective?.pending);
+  dom.previewControls.inert = dom.nameStyle.inert;
   dom.pendulumSize.inert = dom.nameStyle.inert;
   dom.saveBtn.disabled = dom.nameStyle.inert || Boolean(custom?.upload) ||
     Boolean(custom?.prospective && !artOpening?.ready) ||
@@ -1272,6 +1471,7 @@ function refreshEditState() {
   syncDraftArtwork(base);
   const untouched = untouchedValues();
   const values = readForm(base);
+  if (workspace) workspace.fields = values;
   let anyEdited = Object.keys(manualDraft).length > 0 || Object.keys(typographyDraft).length > 0;
   for (const field of FIELDS) {
     const el = fieldEl(field.id);
@@ -1428,6 +1628,7 @@ async function drawPreview() {
         const pctx = dom.preview.getContext('2d');
         pctx.clearRect(0, 0, dom.preview.width, dom.preview.height);
         pctx.drawImage(previewCanvas, 0, 0);
+        if (artOpening?.ready) artEditor.refreshFramePreview?.();
         const exact = results.every((result) => !result.failures?.length);
         checkedPreview = sources.titlePlan || model.nameOutline === true || changedCheckedCustomType() !== null ? {
           current: () => current() && currentGeneration() && lang === host.getLang(),
@@ -1605,6 +1806,7 @@ function invalidateTextFit() {
 function chooseTextFit(box, action, undo) {
   const fit = lastFit[box];
   if (!stillOpen(openings) || !fit || (action === 'accept' && fit.approvable === false)) return;
+  rememberChange();
   let accepted = fitApprovals(fitChoices, box);
   if (action === 'shrink') fitChoices[`${box}Shrink`] = true;
   if (action === 'accept') accepted.push(fit.approval);
@@ -1626,6 +1828,7 @@ function chooseTextFit(box, action, undo) {
 function resetField(id) {
   if (!editingItem || !composition) return;
   rebaseForm();
+  rememberChange();
   if (COMPOSITION_FIELD_IDS.includes(id)) {
     composition.ui.resetField(id);
   } else {
@@ -1738,6 +1941,7 @@ async function stepCustomArt(delta) {
   if (artOpening) return;
   cancelCustomUpload();
   syncSaveButton();
+  rememberChange();
   opened.artIndex = artIndex;
   syncArtSwitch();
   const bases = await mapCustomBases(editingItem.cardJson, artIndex);
@@ -1790,7 +1994,7 @@ async function uploadCustomArt(file) {
  */
 function setCustomArt(url) {
   if (artOpening || !custom || custom.prospective) return;
-  if (custom.art && custom.art !== editingItem.customArtUrl) releaseObjectUrl(custom.art);
+  rememberChange();
   custom.art = url;
   dom.artResetBtn.hidden = !url;
   refreshEditState();
@@ -1940,6 +2144,7 @@ function switchCustomType(type) {
     return;
   }
   if (type === custom.type) return;
+  rememberChange();
   applyCustomType(type);
   refreshEditState();
 }
@@ -2040,6 +2245,7 @@ async function switchProspectiveType(type, artIndex = null) {
     return;
   }
 
+  rememberChange();
   state.pending = true;
   draftRevision++;
   syncProspectiveControls();
@@ -2156,8 +2362,13 @@ function mountArtEditor() {
   dom.artPreviewNotice = notice();
   dom.artSection = section;
   dom.artEditorContainer = container;
-  section.append(dom.artCommitNotice, dom.artPreviewNotice, container);
-  dom.form.querySelector('.card-edit-fields').append(section);
+  // Keep commit feedback by Save even when the preview rail has scrolled.
+  dom.artCommitNotice.id = 'card-edit-art-commit-notice';
+  dom.artCommitNotice.className = 'edit-hint is-warning';
+  dom.saveNotice.after(dom.artCommitNotice);
+  dom.previewStatus.after(dom.artPreviewNotice);
+  section.append(container);
+  dom.artwork.append(section);
   artEditor = createArtEditor({
     container,
     t: (key, params) => t(host.getLang(), key, params),
@@ -2165,6 +2376,9 @@ function mountArtEditor() {
       ? t(host.getLang(), FRAME_STYLE_LABELS[frame])
       : CUSTOM_CARD_TYPES[frame]?.label?.(host.getLang()) ?? frame,
     previewSurface: dom.preview,
+    previewRail: dom.previewRail,
+    previewControls: dom.previewControls,
+    onBeforeChange: rememberChange,
     onMainBorderChange(border) {
       if (saving || !artOpening?.ready || !artOpening.current()) return false;
       composition.draft.apply({ type: 'set', key: 'border', value: border });
@@ -2172,7 +2386,10 @@ function mountArtEditor() {
       return true;
     },
     onChange() {
-      if (!artOpening?.ready || !artOpening.current()) return;
+      // The artwork snapshot and the composition (including its linked border)
+      // must be back together before the dialog can request its next paint.
+      syncUndo();
+      if (workspace?.restoring || !artOpening?.ready || !artOpening.current()) return;
       setArtNotice(dom.artCommitNotice, null);
       refreshEditState();
     },
@@ -2510,7 +2727,7 @@ export async function openCardEditDialog(item, options = null) {
 
   if (checkedArt) {
     clearPublishedPreview(lang);
-    if (!dom.modal.open) dom.modal.showModal();
+    if (!dom.modal.open) openWorkspace();
     if (!currentOpening()) return;
     startArtOpening(artSource, item, base, custom?.prospective?.descriptor);
   } else if (initialArtUnavailable) {
@@ -2528,8 +2745,10 @@ export async function openCardEditDialog(item, options = null) {
     clearPublishedPreview(lang);
   }
 
-  if (!dom.modal.open) dom.modal.showModal();
+  if (!dom.modal.open) openWorkspace();
   if (!currentOpening()) return;
+  dom.artworkTab.disabled = !dom.artSection || dom.artSection.hidden;
+  dom.previewControls.hidden = !artOpening?.ready;
   mountDialogTypography(lang);
   refreshEditState();
   loadVisiblePickerImages();
@@ -2587,13 +2806,18 @@ function closeDialog(reason = 'dismiss') {
   dom.customBox.inert = false;
   setArtNotice(dom.saveNotice, null);
   retireArtOpening();
-  if (dom.artSection) dom.artSection.hidden = true;
+  if (dom.artSection) {
+    dom.artSection.hidden = true;
+    setArtNotice(dom.artCommitNotice, null);
+    setArtNotice(dom.artPreviewNotice, null);
+  }
   dom.editFields.inert = false;
   dom.closeBtn.disabled = false;
   dom.cancelBtn.disabled = false;
   showHistoryNote(null);
   const wasOpen = dom.modal.open;
   if (wasOpen) dom.modal.close();
+  releaseWorkspace();
   if (custom?.art && custom.art !== item?.customArtUrl) releaseObjectUrl(custom.art);
   composition?.ui.destroy();
   composition = null;
@@ -2886,6 +3110,8 @@ async function saveEdits() {
   rebaseForm();
   if (!sameOpening() || !stillOpen(opening)) return;
   if (!composition.draft.validity().ok) {
+    selectEditorPanel(false);
+    for (const section of dom.details.querySelectorAll(':scope > details')) section.open = true;
     composition.ui.focusFirstInvalid();
     return;
   }
@@ -2931,11 +3157,8 @@ async function saveEdits() {
   await commitUnboundEdit(edits, base);
 }
 
-/**
- * Reset all edits. An ordinary group checks its replacement layout, clears its edit record and
- * closes the dialog without a separate Save. On a split copy still being made (F6), Reset All
- * clears the split draft and leaves it open for Save or Cancel.
- */
+// Reset is an undoable text/composition draft action, including on a shared
+// group. Artwork has its own reset. Only Save writes the group's edits.
 async function resetAllEdits() {
   const item = editingItem;
   if (!item || !composition || saving || custom?.prospective) return;
@@ -2954,34 +3177,27 @@ async function resetAllEdits() {
     closeDialog('dismiss');
     return;
   }
-  if (transaction?.pending) {
-    const base = dialogBase();
-    manualDraft = {};
-    for (const key of Object.keys(typographyDraft)) delete typographyDraft[key];
-    for (const key of EFFECT_BOXES) clearEffectFit(key);
-    for (const field of FIELDS) {
-      if (field.applies(base)) field.write(fieldValues(base, field));
-    }
-    composition.draft.resetAll();
-    if (custom) {
-      custom.values = { ...base };
-      custom.untouched = { ...base };
-      custom.untouchedManual = {};
-      custom.lastShown = Object.fromEntries(FIELDS.map((field) => [field.id, custom.type]));
-      custom.savedTypeLine = { line: base.typeLine, type: custom.type };
-      custom.userTypeLine = { ...custom.savedTypeLine };
-    }
-    composition.ui.render();
-    nameStyleControls?.render();
-    invalidateTextFit();
-    refreshEditState();
-    return;
+  rememberChange();
+  const base = dialogBase();
+  manualDraft = {};
+  for (const key of Object.keys(typographyDraft)) delete typographyDraft[key];
+  for (const key of EFFECT_BOXES) clearEffectFit(key);
+  for (const field of FIELDS) {
+    if (field.applies(base)) field.write(fieldValues(base, field));
   }
-  if (artOpening) {
-    await commitBoundArt({}, null);
-    return;
+  composition.draft.resetAll();
+  if (custom) {
+    custom.values = { ...base };
+    custom.untouched = { ...base };
+    custom.untouchedManual = {};
+    custom.lastShown = Object.fromEntries(FIELDS.map((field) => [field.id, custom.type]));
+    custom.savedTypeLine = { line: base.typeLine, type: custom.type };
+    custom.userTypeLine = { ...custom.savedTypeLine };
   }
-  await commitUnboundEdit({}, dialogBase(), { resetAll: true });
+  composition.ui.render();
+  nameStyleControls?.render();
+  invalidateTextFit();
+  refreshEditState();
 }
 
 /**
@@ -3008,7 +3224,17 @@ export function initCardEditDialog(options) {
   const $ = (id) => document.getElementById(id);
   dom.modal = $('card-edit-modal');
   if (!dom.modal) return;
+  // Keep dialog.open as the host's transaction boundary. show() lays the
+  // editor out inside the workspace without a top-layer overlay or backdrop.
+  document.querySelector('.preview-area').prepend(dom.modal);
   dom.form = $('card-edit-form');
+  dom.details = $('card-edit-details');
+  dom.artwork = $('card-edit-artwork');
+  dom.previewRail = dom.form.querySelector('.card-edit-preview');
+  dom.previewControls = $('card-edit-preview-controls');
+  dom.detailsTab = $('card-edit-details-tab');
+  dom.artworkTab = $('card-edit-artwork-tab');
+  dom.undo = $('card-edit-undo');
   dom.editFields = dom.form.querySelector('.card-edit-fields');
   dom.title = $('card-edit-title');
   dom.intro = $('card-edit-intro');
@@ -3071,6 +3297,7 @@ export function initCardEditDialog(options) {
   dom.watermarkTextChoice = $('card-edit-watermark');
   dom.watermarkTextCustom = $('card-edit-watermark-custom');
 
+  wireWorkspace();
   wireInputSelection();
 
   // The P07 preview pan target is outside the inert editor fields. Capture
@@ -3169,10 +3396,6 @@ export function initCardEditDialog(options) {
 
   dom.closeBtn.addEventListener('click', () => closeDialog('dismiss'));
   dom.cancelBtn.addEventListener('click', () => closeDialog('dismiss'));
-  dom.modal.addEventListener('click', (e) => {
-    // The second click of a double click on a card (which opened the dialog) is not meant for it
-    if (e.target === dom.modal && e.detail < 2 && !(custom?.prospective && saving)) closeDialog('dismiss');
-  });
   dom.modal.addEventListener('cancel', (e) => {
     if (custom?.prospective && saving) e.preventDefault();
   });
