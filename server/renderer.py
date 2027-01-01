@@ -660,8 +660,8 @@ _ARTWORK_TRIM_APERTURES = (
 )
 _ARTWORK_TRIM_GROUPS = {"large": 1, "medium": 2, "small": 3}
 _BACKGROUND_FRAME_SIZE = (CARD_WIDTH, CARD_HEIGHT + BACKGROUND_NAME_STRIP_HEIGHT)
-# tools/gen_pendulum_panels.py packs six paper styles by size, then two finish strips.
-_PENDULUM_PANEL_RECT = (35, 726, 743, 160)
+# tools/gen_pendulum_panels.py packs the paper styles, wide finish strips and narrow stock-Large strips.
+_PENDULUM_PANEL_RECT = (27, 726, 759, 160)
 _PENDULUM_PANEL_BOTTOM = _PENDULUM_PANEL_RECT[1] + _PENDULUM_PANEL_RECT[3]
 
 
@@ -673,7 +673,8 @@ def _paint_pendulum_panel(target, atlas, style, pendulum_size, border):
     with atlas.crop((0, body_slot * h, w, (body_slot + 1) * h)) as body:
         target.alpha_composite(body, (x, y))
     if border in ("border:foil", "border:platinum"):
-        finish_slot = (6 if border == "border:foil" else 7) * 3 + size
+        finish = 0 if border == "border:foil" else 1
+        finish_slot = 24 + finish if style_slot == 0 and size == 0 else (6 + finish) * 3 + size
         with atlas.crop((0, finish_slot * h, w, (finish_slot + 1) * h)) as finish:
             target.alpha_composite(finish, (x, y))
 _ARTWORK_TRIM_CACHE = OrderedDict()

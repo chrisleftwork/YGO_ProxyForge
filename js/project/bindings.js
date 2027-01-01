@@ -1831,7 +1831,9 @@ async function installedAppearanceRequirements(need, listed, images, ctx) {
     ? Math.max(revision, item.appearance.revision) : revision, 0);
   const changes = appearances.filter((item) => item.appearance.revision > lastListed ||
     (['border:artwork-foil', 'border:artwork-platinum'].includes(item.id) &&
-      byKey.get(requireKey(item))?.version === 'artwork-trims-c6e7c8fa6709'));
+      byKey.get(requireKey(item))?.version === 'artwork-trims-c6e7c8fa6709') ||
+    (item.id === 'border:pendulum-panel' &&
+      byKey.get(requireKey(item))?.version === 'pendulum-panels-c6e7c8fa6709'));
   const selected = new Set(images.byEdit.map((row) => row[row.mode]?.backgroundFrame?.frame));
   const namePanels = new Set(listed.map(styledFrameOf).filter(Boolean));
   for (const frame of namePanels) {

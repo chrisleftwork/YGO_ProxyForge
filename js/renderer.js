@@ -1094,8 +1094,8 @@ const ARTWORK_TRIM_APERTURES = [
   [26, 28, 728, 553],
   [26, 28, 728, 594],  // small
 ];
-// tools/gen_pendulum_panels.py packs six paper styles by size, followed by two finish strips.
-const PENDULUM_PANEL_RECT = [35, 726, 743, 160];
+// tools/gen_pendulum_panels.py packs the paper styles, wide finish strips and narrow stock-Large strips.
+const PENDULUM_PANEL_RECT = [27, 726, 759, 160];
 const PENDULUM_PANEL_BOTTOM = PENDULUM_PANEL_RECT[1] + PENDULUM_PANEL_RECT[3];
 const PENDULUM_PANEL_SIZE_SLOTS = { large: 0, medium: 1, small: 2 };
 
@@ -1105,8 +1105,9 @@ function paintPendulumPanel(ctx, atlas, style, pendulumSize, border) {
   const styleSlot = Math.max(0, FRAME_STYLE_KEYS.indexOf(style ?? 'auto'));
   ctx.drawImage(atlas, 0, (styleSlot * 3 + size) * h, w, h, x, y, w, h);
   if (border === 'border:foil' || border === 'border:platinum') {
-    const finishSlot = border === 'border:foil' ? 6 : 7;
-    ctx.drawImage(atlas, 0, (finishSlot * 3 + size) * h, w, h, x, y, w, h);
+    const finish = border === 'border:foil' ? 0 : 1;
+    const slot = styleSlot === 0 && size === 0 ? 24 + finish : (6 + finish) * 3 + size;
+    ctx.drawImage(atlas, 0, slot * h, w, h, x, y, w, h);
   }
 }
 const ARTWORK_TRIM_GROUPS = { large: 1, medium: 2, small: 3 };

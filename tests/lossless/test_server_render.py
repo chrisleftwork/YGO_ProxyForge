@@ -101,6 +101,20 @@ class FittedTextTest(unittest.TestCase):
                 self.assertEqual(renderer.measure_card_text(rendered)[0]["lost"], lost)
                 self.assertEqual(renderer.measure_card_text(dict(rendered, pendDescShrink=True))[0]["lost"], 0)
 
+    def test_pendulum_finish_rails_meet_both_wide_artwork_edges(self):
+        atlas = renderer.load_composition_source(renderer.PENDULUM_PANEL_SOURCE)
+        for size, size_slot in (("medium", 1), ("small", 2)):
+            for path in (f"frame:pendulum-effect/{size}", f"frame:style/raviel/pendulum/{size}"):
+                with self.subTest(asset=path):
+                    frame = renderer.load_composition_source(path, "lossless")
+                    art = [x for x in range(30, 783) if frame.getpixel((x, 525))[3] < 128]
+                    self.assertEqual((art[0], art[-1] + 1), (48, 765))
+                    for finish in (6, 7):
+                        tile_y = (finish * 3 + size_slot) * 160 + 94
+                        left = [x for x in range(35, 60) if atlas.getpixel((x - 27, tile_y))[3] >= 160]
+                        right = [x for x in range(753, 775) if atlas.getpixel((x - 27, tile_y))[3] >= 160]
+                        self.assertEqual((left[-1] + 1, right[0]), (art[0], art[-1] + 1))
+
     def test_minimum_size_overflow_and_tight_spacing(self):
         base = {"cardCategory": "monster", "frameType": "pendulum-effect", "isPendulum": True,
                 "pendDesc": "\n".join(f"Sample {i+1}" for i in range(12))}

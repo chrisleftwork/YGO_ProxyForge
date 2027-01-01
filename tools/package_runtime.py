@@ -769,9 +769,9 @@ VERSION_OVERRIDES.update({
 # Shared Pendulum surfaces packed from the reference rails and gems.
 PENDULUM_PANEL_SOURCE = 'border:pendulum-panel'
 PENDULUM_PANEL_PATH = 'pendulum panels/panels.webp'
-PENDULUM_PANEL_SHA256 = '9b30756f8642fe9fd16f4230257a51113a3a328a2c251014f3291fe598ebf51e'
+PENDULUM_PANEL_SHA256 = 'd6792cc00f35d514af9a8976446cb5e42c6cf619cb4e2613ea5f9077da4b29b6'
 VERSION_OVERRIDES[("render", PENDULUM_PANEL_SOURCE)] = (
-    'pendulum-panels-c6e7c8fa6709', {f"assets/{PENDULUM_PANEL_PATH}": PENDULUM_PANEL_SHA256},
+    'pendulum-panels-c6e7c8fa6709-v2', {f"assets/{PENDULUM_PANEL_PATH}": PENDULUM_PANEL_SHA256},
 )
 
 # Shared reference foil overlays packed by gen_effect_borders.py.
