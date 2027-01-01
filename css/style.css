@@ -1524,25 +1524,25 @@ select:focus {
   min-height: 21px;
 }
 
-.edit-field-head:has(.edit-field-outline) {
+.edit-field-head:has(.edit-field-outline:not([hidden])) {
   flex-wrap: wrap;
   justify-content: flex-start;
   gap: 4px 8px;
 }
 
-.edit-field-head:has(.edit-field-outline) > :first-child {
+.edit-field-head:has(.edit-field-outline:not([hidden])) > :first-child {
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
 
-.edit-field-head > .edit-field-outline {
+.edit-field-head > .edit-field-outline:not([hidden]) {
   align-items: center;
   display: inline-flex;
   gap: 4px;
   white-space: nowrap;
 }
 
-.edit-field-head:has(.edit-field-outline) > .btn-field-reset {
+.edit-field-head:has(.edit-field-outline:not([hidden])) > .btn-field-reset {
   margin-inline-start: auto;
 }
 
