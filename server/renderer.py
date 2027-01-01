@@ -27,7 +27,7 @@ from .art_placement import (
     is_background_frame, is_frame_region_opacity, is_image_source, is_layer_values, is_mode_values, is_opacity,
 )
 from .typography import (
-    OrdinaryTextUnavailable, SMALL_CAPS_ACCENT_STYLE, layout_planned_effect_box, ordinary_face_policy,
+    OrdinaryTextUnavailable, SMALL_CAPS_ACCENT_STYLE, layout_planned_effect_box, line_capacity, ordinary_face_policy,
     ordinary_small_caps_accent_paint, parse_effect_text, plan_ordinary_roles, resolve_edition,
     small_caps_accent_capital,
 )
@@ -1310,21 +1310,23 @@ def _layout_fitted_text(
     max_size: int,
     min_size: int,
     spacing: float = 1.15,
-) -> tuple[ImageFont.FreeTypeFont, list[str], int, int]:
+) -> tuple[ImageFont.FreeTypeFont, list[str], float, int]:
     """Lays text out in a box as _draw_fitted_text draws it: the largest size from max_size down
-    to min_size whose lines fit max_h, else min_size, with lines spacing times the size apart. A
-    line prints while it ends at most 6 px below the box. Returns (font, lines, line height, how
-    many lines print) (mirrors layoutFittedText in js/renderer.js)."""
+    to min_size whose lines fit max_h, else min_size. Above the minimum, use fractional line
+    spacing. At the minimum, use rounded spacing and allow lines to end 6 px below the box.
+    Returns (font, lines, line height, how many lines print)."""
     chosen_font = get_font(font_key, min_size)
     chosen_lines: list[str] = []
     chosen_lh = int(round(min_size * spacing))
     for size in range(max_size, min_size - 1, -1):
         font = get_font(font_key, size)
         lines = _wrap_text(draw, text, font, width)
-        lh = int(round(size * spacing))
+        lh = size * spacing if size > min_size else int(round(size * spacing))
         chosen_font, chosen_lines, chosen_lh = font, lines, lh
-        if len(lines) * lh <= max_h:
+        if len(lines) <= line_capacity(max_h, size) or size == min_size:
             break
+    if chosen_font.size > min_size:
+        return chosen_font, chosen_lines, chosen_lh, len(chosen_lines)
     shown = 0
     while shown < len(chosen_lines) and not y + shown * chosen_lh + chosen_lh > y + max_h + 6:
         shown += 1
@@ -1347,7 +1349,7 @@ def _lines_with_text(lines: list[str]) -> int:
 
 def _layout_fitted_box(
     draw: ImageDraw.ImageDraw, box: dict[str, Any]
-) -> tuple[ImageFont.FreeTypeFont, list[str], int, int, bool]:
+) -> tuple[ImageFont.FreeTypeFont, list[str], float, int, bool]:
     """Lays a box (see _fitted_text_boxes) out as _layout_fitted_text does. Text that loses lines
     even at the box's smallest size is laid out again with tighter lines when the card asks to
     shrink it: only the line spacing changes, the letters keep that size. Returns
@@ -1365,7 +1367,7 @@ def _draw_fitted_text(draw: ImageDraw.ImageDraw, box: dict[str, Any]) -> None:
     its min_size that fits it."""
     font, lines, lh, shown, _ = _layout_fitted_box(draw, box)
     for idx, line in enumerate(lines[:shown]):
-        _draw_text(draw, (box["x"], box["y"] + idx * lh), line, font, "#111111", "la")
+        _draw_text(draw, (box["x"], box["y"] + round(idx * lh)), line, font, "#111111", "la")
 
 
 def _prints_type_line(model: dict[str, Any]) -> bool:
@@ -1439,8 +1441,8 @@ def measure_card_text(model: dict[str, Any]) -> list[dict[str, Any]]:
         count = _lines_with_text(lines)
         # Above the smallest size the whole text must fit the box; at the smallest, lines print
         # while they end at most 6 px below it (as _layout_fitted_text)
-        full_lh, min_lh = int(round(max_size * 1.15)), int(round(min_size * 1.15))
-        capacity_full = max_h // full_lh
+        min_lh = int(round(min_size * 1.15))
+        capacity_full = line_capacity(max_h, max_size)
         capacity_min = 0
         while not y + capacity_min * min_lh + min_lh > y + max_h + 6:
             capacity_min += 1

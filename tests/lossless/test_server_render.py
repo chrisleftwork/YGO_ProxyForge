@@ -24,7 +24,7 @@ from _support import (
     run_probe,
     scratch_app,
 )
-from PIL import Image
+from PIL import Image, ImageDraw
 from reportlab import rl_config
 
 from server import config, renderer
@@ -51,6 +51,48 @@ def _digest(img: Image.Image) -> str:
 
 def _with_mode(payload: dict, mode) -> dict:
     return {**payload, "options": {**payload["options"], "assetMode": mode}}
+
+
+class FittedTextTest(unittest.TestCase):
+    def test_fractional_fit_and_paint(self):
+        pendulum = {"cardCategory": "monster", "frameType": "pendulum-effect", "isPendulum": True}
+        effect = {"cardCategory": "monster", "frameType": "effect"}
+        typed = {"typeLine": "[ Spellcaster / Effect ]"}
+        cases = [
+            (pendulum, "pendDesc", 4, 21, 4),
+            (pendulum, "pendDesc", 5, 20, 4),
+            (pendulum, "pendDesc", 6, 17, 4),
+            (effect, "desc", 6, 24, 5),
+            (pendulum | typed, "desc", 7, 15, 4),
+            (effect | typed, "desc", 6, 19, 4),
+        ]
+        for base, key, count, size, capacity in cases:
+            with self.subTest(key=key, count=count, base=base):
+                model = {**base, key: "\n".join(f"Sample {i+1}" for i in range(count))}
+                measured = next(row for row in renderer.measure_card_text(model) if row["key"] == key)
+                self.assertEqual((measured["size"], measured["lines"], measured["lost"], measured["capacityFull"]),
+                                 (size, count, 0, capacity))
+                box = next(box for box in renderer._fitted_text_boxes(model) if box["key"] == key)
+                actual = Image.new("RGBA", (813, 1185))
+                expected = Image.new("RGBA", actual.size)
+                renderer._draw_fitted_text(ImageDraw.Draw(actual), box)
+                draw = ImageDraw.Draw(expected)
+                font = renderer.get_font(box["font_key"], size)
+                pitch = size * 1.15
+                for i, line in enumerate(model[key].split("\n")):
+                    renderer._draw_text(draw, (box["x"], box["y"] + round(i * pitch)),
+                                        line, font, "#111111", "la")
+                self.assertEqual(actual.tobytes(), expected.tobytes())
+
+    def test_minimum_size_overflow_and_tight_spacing(self):
+        base = {"cardCategory": "monster", "frameType": "pendulum-effect", "isPendulum": True,
+                "pendDesc": "\n".join(f"Sample {i+1}" for i in range(12))}
+        for shrink, lost, tight in ((False, 3, False), (True, 1, True)):
+            with self.subTest(shrink=shrink):
+                model = {**base, "pendDescShrink": shrink}
+                row = next(row for row in renderer.measure_card_text(model) if row["key"] == "pendDesc")
+                self.assertEqual((row["size"], row["capacityMin"], row["lost"], row["tight"], row["omitted"]),
+                                 (11, 9, lost, tight, lost * 8))
 
 
 class DefaultMatchesBaselineTest(unittest.TestCase):
