@@ -33,6 +33,7 @@ from .typography import (
 )
 from .config import (
     SHARED_BORDER_SOURCES,
+    PENDULUM_PANEL_SOURCE,
     ARTWORK_CACHE_DIR,
     ASSETS_DIR,
     ATTRIBUTE_FILES,
@@ -82,10 +83,8 @@ ATTR_LABEL_MAX_WIDTH = 80
 
 # Pendulum layout (813x1185 space), matching LAYOUT_CONFIG.pendulum in js/renderer.js
 _PEND_ART = (48, 210, 717, 533)  # top matched to real Pendulum scans
-_PEND_TEXT = (130, 752, 553, 120)  # x, y, width, max height
-_PEND_SCALE_X = (84.5, 728.5)
-_PEND_SCALE_Y = 862
-_PEND_SCALE_SIZE = 50
+_PEND_SCALE_X = (84.4, 728)
+_PEND_SCALE_SIZE = 57
 _PEND_EFFECT_Y = 899
 _PEND_EFFECT_MAX_H = 160
 
@@ -113,6 +112,9 @@ SPELL_TRAP_ICONS_BY_CATEGORY = {
 }
 PENDULUM_SIZES = ("large", "medium", "small")
 PENDULUM_SIZE_OFFSETS = {"large": 0, "medium": 24, "small": 48}
+_PEND_PANEL_TOP = {"large": 737, "medium": 759, "small": 787}
+_PEND_TEXT_INSET = {"large": 15, "medium": 16, "small": 19}
+_PEND_SCALE_BASELINE = {"large": 865, "medium": 849, "small": 873}
 MAX_LEVEL = 13
 MAX_MANUAL_LINK_RATING = 8
 LINK_MARKER_RECTS = {
@@ -265,12 +267,14 @@ def validate_composition_model(model: dict[str, Any]) -> None:
         raise CompositionModelError("linkRating", "range")
 
 
-def pendulum_geometry(size: str | None = None) -> dict[str, tuple[int, int, int, int]]:
-    """The C05 art and Pendulum Effect boxes, matching pendulumGeometry in js/model.js."""
-    d = PENDULUM_SIZE_OFFSETS.get(size, 0)
+def pendulum_geometry(size: str | None = None) -> dict[str, tuple[int, int, int, int] | int]:
+    """The C05 art, text and scale geometry, matching pendulumGeometry in js/model.js."""
+    size = size if size in PENDULUM_SIZE_OFFSETS else "large"
     ax, ay, aw, ah = _PEND_ART
-    tx, ty, tw, th = _PEND_TEXT
-    return {"art": (ax, ay, aw, ah + d), "pendDesc": (tx, ty + d, tw, th - d)}
+    panel_top = _PEND_PANEL_TOP[size]
+    y = panel_top + _PEND_TEXT_INSET[size]
+    return {"art": (ax, ay, aw, ah + PENDULUM_SIZE_OFFSETS[size]),
+            "pendDesc": (129, y, 555, 872 - y), "panelTop": panel_top, "scaleBaselineY": _PEND_SCALE_BASELINE[size]}
 
 
 def star_rects(model: dict[str, Any]) -> list[tuple[int, int, int, int]]:
@@ -428,6 +432,8 @@ def composition_draw_plan(model: dict[str, Any], watermark: dict[str, Any] | Non
     }
     if plan["frame"].startswith("frame:style/"):
         plan["styledNameBox"] = f"frame:background/{style}"
+    if model.get("isPendulum"):
+        plan["pendulumPanel"] = PENDULUM_PANEL_SOURCE
     if border != "normal":
         plan["effectBorder"] = f"border:effect-{border}"
     if background_frame is not None:
@@ -475,6 +481,7 @@ def composition_source_entries(model: dict[str, Any], watermark: dict[str, Any] 
     entries = [
         (plan["frame"], "frame"),
         (plan.get("styledNameBox"), "frame"),
+        (plan.get("pendulumPanel"), "border"),
         (plan.get("backgroundFrame", {}).get("frame"), "frame"),
         (plan.get("backgroundFrame", {}).get("border"), "border"),
         (_artwork_trim_source_id(plan.get("backgroundFrame", {}).get("border")), "border"),
@@ -653,7 +660,22 @@ _ARTWORK_TRIM_APERTURES = (
 )
 _ARTWORK_TRIM_GROUPS = {"large": 1, "medium": 2, "small": 3}
 _BACKGROUND_FRAME_SIZE = (CARD_WIDTH, CARD_HEIGHT + BACKGROUND_NAME_STRIP_HEIGHT)
-_PENDULUM_TRIM_WIDTH = 8
+# tools/gen_pendulum_panels.py packs six paper styles by size, then two finish strips.
+_PENDULUM_PANEL_RECT = (35, 726, 743, 160)
+_PENDULUM_PANEL_BOTTOM = _PENDULUM_PANEL_RECT[1] + _PENDULUM_PANEL_RECT[3]
+
+
+def _paint_pendulum_panel(target, atlas, style, pendulum_size, border):
+    x, y, w, h = _PENDULUM_PANEL_RECT
+    size = PENDULUM_SIZES.index(pendulum_size or "large")
+    style_slot = FRAME_STYLE_KEYS.index(style or "auto")
+    body_slot = style_slot * 3 + size
+    with atlas.crop((0, body_slot * h, w, (body_slot + 1) * h)) as body:
+        target.alpha_composite(body, (x, y))
+    if border in ("border:foil", "border:platinum"):
+        finish_slot = (6 if border == "border:foil" else 7) * 3 + size
+        with atlas.crop((0, finish_slot * h, w, (finish_slot + 1) * h)) as finish:
+            target.alpha_composite(finish, (x, y))
 _ARTWORK_TRIM_CACHE = OrderedDict()
 _ARTWORK_TRIM_LOCK = threading.Lock()
 
@@ -734,11 +756,12 @@ def _paint_name_box(target, atlas):
 
 
 def _finish_frame_surface(frame, texture, *, pendulum_size=None, baked_link=False, background_body=False,
-                          repair_lip=True, name_box=None):
-    if texture is None and name_box is None:
+                          repair_lip=True, name_box=None, panel=None, style=None, border=None):
+    if texture is None and name_box is None and panel is None:
         return frame.crop(OVERFRAME_RECT) if background_body else frame
     group = _ARTWORK_TRIM_GROUPS.get(pendulum_size, 0)
-    key = (id(frame), id(texture), group, baked_link, background_body, repair_lip, id(name_box))
+    key = (id(frame), id(texture), group, baked_link, background_body, repair_lip, id(name_box),
+           id(panel), style, border)
     with _ARTWORK_TRIM_LOCK:
         cached = _ARTWORK_TRIM_CACHE.get(key)
         if cached is not None:
@@ -750,7 +773,7 @@ def _finish_frame_surface(frame, texture, *, pendulum_size=None, baked_link=Fals
         with frame.crop(bounds) as strip:
             pixels = bytearray(strip.tobytes())
         if not _paint_artwork_trim(pixels, texture.tobytes(), group, baked_link, repair_lip):
-            if name_box is None:
+            if name_box is None and panel is None:
                 return frame.crop(OVERFRAME_RECT) if background_body else frame
             pixels = None
 
@@ -760,21 +783,23 @@ def _finish_frame_surface(frame, texture, *, pendulum_size=None, baked_link=Fals
             finished.paste(painted, bounds[:2])
     if name_box is not None:
         _paint_name_box(finished, name_box)
+    if panel is not None:
+        _paint_pendulum_panel(finished, panel, style, pendulum_size, border)
     with _ARTWORK_TRIM_LOCK:
-        _ARTWORK_TRIM_CACHE[key] = (frame, texture, name_box, finished)
+        _ARTWORK_TRIM_CACHE[key] = (frame, texture, name_box, panel, finished)
         if len(_ARTWORK_TRIM_CACHE) > 4:
             _ARTWORK_TRIM_CACHE.popitem(last=False)
     return finished
 
 
-def _ordinary_frame_surface(frame, texture, plan, model, name_box):
+def _ordinary_frame_surface(frame, texture, plan, model, name_box, panel):
     asset_id = plan["frame"]
     return _finish_frame_surface(
         frame, texture, pendulum_size=(model.get("pendulumSize") or "large") if model.get("isPendulum") else None,
         baked_link=(asset_id.startswith("frame:link/") and
                     asset_id != "frame:link/base" and not plan.get("linkProtection")),
         repair_lip=not asset_id.startswith("frame:style/"),
-        name_box=name_box,
+        name_box=name_box, panel=panel, style=model.get("frameStyle"), border=plan["border"],
     )
 
 
@@ -849,7 +874,7 @@ _EFFECT_PANEL_RECTS = {
 }
 
 
-def _effect_panel_rects(model, artwork_trim_width):
+def _effect_panel_rects(model, *, lower_only=False):
     style = model.get("frameStyle") or "auto"
     styled = style != "auto"
     is_pendulum = model.get("isPendulum")
@@ -860,25 +885,23 @@ def _effect_panel_rects(model, artwork_trim_width):
         main_panel = _EFFECT_PANEL_RECTS[key]
     else:
         main_panel = _EFFECT_PANEL_RECTS["stock"]
-    effect_rects = main_panel
-    if is_pendulum:
-        size = model.get("pendulumSize") or "large"
-        position = ({"large": 743 if styled else 737, "medium": 767, "small": 791}[size]
-                    + artwork_trim_width)
-        # Match the browser's ownership of the central textbox and shared divider.
-        x, w = (102, 608) if styled else (109, 596)
-        effect_rects = ((x, position, w, main_panel[0][1] - position), *main_panel)
-
-    return effect_rects
+    if not is_pendulum:
+        return main_panel
+    if lower_only:
+        return tuple((x, max(y, _PENDULUM_PANEL_BOTTOM), w, y + h - max(y, _PENDULUM_PANEL_BOTTOM))
+                     for x, y, w, h in main_panel if y + h > _PENDULUM_PANEL_BOTTOM)
+    # Keep the side scale columns with the outline, as in the browser renderer.
+    panel_top = pendulum_geometry(model.get("pendulumSize"))["panelTop"]
+    return ((109, panel_top, 596, main_panel[0][1] - panel_top), *main_panel)
 
 
-def _frame_region_passes(model, regions, frame_clip, artwork_trim_width=0):
+def _frame_region_passes(model, regions, frame_clip):
     left, top, width, height = frame_clip or OVERFRAME_RECT
     right = left + width
     # Match the browser: the styled bevel includes the bottom row, and Rebirth starts higher.
     style = model.get("frameStyle") or "auto"
     title_rects = [(44, 46, 726, 93)] if style == "rebirth" else [(44, 47, 726, 92 if style != "auto" else 91)]
-    effect_rects = _effect_panel_rects(model, artwork_trim_width)
+    effect_rects = _effect_panel_rects(model)
     outline_rects = []
     y = top
     for x, start, w, h in (*title_rects, *effect_rects):
@@ -890,7 +913,7 @@ def _frame_region_passes(model, regions, frame_clip, artwork_trim_width=0):
     return ((regions["outline"], outline_rects), (regions["title"], title_rects), (regions["effect"], effect_rects))
 
 
-def _finish_effect_border(frame, atlas, model, artwork_trim_width):
+def _finish_effect_border(frame, atlas, model):
     style = model.get("frameStyle") or "auto"
     styled = style != "auto"
     # Match the atlas order in tools/gen_effect_borders.py and the browser.
@@ -907,7 +930,7 @@ def _finish_effect_border(frame, atlas, model, artwork_trim_width):
         original = stack.enter_context(frame.crop((left, top, left + width, top + height)))
         mask = stack.enter_context(Image.new("L", (width, height)))
         draw = ImageDraw.Draw(mask)
-        for x, y, w, h in _effect_panel_rects(model, artwork_trim_width):
+        for x, y, w, h in _effect_panel_rects(model, lower_only=True):
             draw.rectangle((x - left, y - top, x + w - 1 - left, y + h - 1 - top), fill=255)
         alpha = stack.enter_context(foil.getchannel("A"))
         coverage = stack.enter_context(ImageChops.multiply(alpha, mask))
@@ -1641,10 +1664,9 @@ def render_card_image(
     # 2. Frame layer: the stock frame, a Link lit set, the marker-free Link base or a frame style
     texture = sources.get(_artwork_trim_source_id(plan["border"]))
     frame_img = _ordinary_frame_surface(sources[plan["frame"]], texture, plan, model,
-                                        sources.get(plan.get("styledNameBox")))
+                                        sources.get(plan.get("styledNameBox")), sources.get(plan.get("pendulumPanel")))
     if plan.get("effectBorder"):
-        with _finish_effect_border(frame_img, sources[plan["effectBorder"]], model,
-                                   _PENDULUM_TRIM_WIDTH if texture is not None else 0) as finished:
+        with _finish_effect_border(frame_img, sources[plan["effectBorder"]], model) as finished:
             canvas.paste(finished, (0, 0), finished)
     else:
         canvas.paste(frame_img, (0, 0), frame_img)
@@ -1713,10 +1735,11 @@ def render_card_image(
         # An omitted side uses the legacy shared scale; None explicitly leaves that side blank.
         shared_scale = model.get("pendScale")
         scale_font = get_font("pendulum_scale", _PEND_SCALE_SIZE)
+        scale_baseline = pendulum_geometry(model.get("pendulumSize"))["scaleBaselineY"]
         for sx, key in zip(_PEND_SCALE_X, ("pendScaleLeft", "pendScaleRight")):
             scale = model.get(key, shared_scale)
             if scale is not None:
-                draw.text((sx, _PEND_SCALE_Y), str(scale), font=scale_font, fill="#111111", anchor="ms")
+                draw.text((sx, scale_baseline), str(scale), font=scale_font, fill="#111111", anchor="ms")
         if model.get("pendDesc"):
             _draw_fitted_text(draw, _fitted_text_boxes(model)[0])
 
@@ -1977,11 +2000,11 @@ def project_ordinary_roles(model: dict, watermark: dict, edition_plan: dict,
                 literal("spellTrapHeader", "typeLine", i + 1, word, dict(shared, partKind="word"))
             literal("spellTrapHeader", "typeLine", len(words) + 1, "]", dict(shared, partKind="close"))
     if model["isPendulum"]:
-        if model["pendScaleLeft"] is not None:
-            literal("pendScaleLeft", "pendScaleLeft", 0, str(model["pendScaleLeft"]), fixed(84.5, 862, 50, "center-baseline"))
-        if model["pendScaleRight"] is not None:
-            literal("pendScaleRight", "pendScaleRight", 0, str(model["pendScaleRight"]), fixed(728.5, 862, 50, "center-baseline"))
-        effect("pendDesc", pendulum_geometry(model["pendulumSize"])["pendDesc"], 11, 21, False)
+        geometry = pendulum_geometry(model["pendulumSize"])
+        for x, role in zip(_PEND_SCALE_X, ("pendScaleLeft", "pendScaleRight")):
+            if model[role] is not None:
+                literal(role, role, 0, str(model[role]), fixed(x, geometry["scaleBaselineY"], _PEND_SCALE_SIZE, "center-baseline"))
+        effect("pendDesc", geometry["pendDesc"], 11, 21, False)
     if title_plan is None:
         literal("legacyTitle", "name", 0, model["name"], fixed(60, 114, 80, "left-baseline", 618, 0.76))
     printed_type = model["cardCategory"] in ("monster", "skill") and model["typeLine"].strip(_ORDINARY_TRIM) != ""
@@ -4754,19 +4777,22 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         trim_id = _artwork_trim_source_id(plan["border"])
         texture = source(trim_id) if trim_id else None
         name_box = plan.get("styledNameBox")
+        panel = plan.get("pendulumPanel")
         full_frame = _ordinary_frame_surface(source(plan["frame"]), texture, plan, model,
-                                              source(name_box) if name_box else None)
+                                              source(name_box) if name_box else None,
+                                              source(panel) if panel else None)
         if name_box:
             complete(name_box)
+        if panel:
+            complete(panel)
         if trim_id:
             complete(trim_id)
-        trim_width = _PENDULUM_TRIM_WIDTH if texture is not None else 0
         effect_border = plan.get("effectBorder")
         effect_frame = None
         if effect_border:
             effect_opacity = frame_opacity if frame_regions is None else frame_regions["effect"]
             if effect_opacity > 0:
-                effect_frame = own(_finish_effect_border(full_frame, source(effect_border), model, trim_width))
+                effect_frame = own(_finish_effect_border(full_frame, source(effect_border), model))
                 full_frame = effect_frame
             complete(effect_border)
         if frame_clip is None and frame_regions is None:
@@ -4778,7 +4804,7 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                 full_frame, stat_ink = _split_frame_stat_ink(full_frame, frame_protection, own, close_image)
                 owns_frame = True
             if frame_regions is not None and any(value != frame_opacity for value in frame_regions.values()):
-                passes = _frame_region_passes(model, frame_regions, frame_clip, trim_width)
+                passes = _frame_region_passes(model, frame_regions, frame_clip)
             else:
                 passes = ((frame_opacity, (frame_clip,)),)
             for opacity, rects in passes:

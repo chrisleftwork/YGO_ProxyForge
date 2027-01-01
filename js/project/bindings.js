@@ -1801,6 +1801,7 @@ function checkRequiredTriples(need, listed, declaration, issues) {
 }
 
 const BACKGROUND_FRAME_PREFIX = 'frame:background/';
+const STOCK_PENDULUM_FRAME = /^frame:pendulum-(?:effect|fusion|normal|ritual|synchro|xyz)(?:\/(?:medium|small))?$/;
 const STYLED_FRAME_REQUIREMENT = /^frame:style\/([^/]+)\/(?:monster|link|pendulum(?:\/(?:medium|small))?)$/;
 
 function styledFrameOf(req) {
@@ -1809,8 +1810,10 @@ function styledFrameOf(req) {
   return STYLED_BACKGROUND_FRAME_IDS.includes(frame) ? frame : null;
 }
 
-export function mayNeedStyledNameBox(req) {
-  return styledFrameOf(req) !== null;
+export function mayNeedCheckedAppearance(req) {
+  if (styledFrameOf(req) !== null) return true;
+  if (req.kind !== 'frame' || !STOCK_PENDULUM_FRAME.test(req.id)) return false;
+  return req.version === (req.id.includes('/') ? 'p05-assets-1339d0bed968' : 's1-1f055b9');
 }
 
 function checkedBackgroundFrameRow(row, id, version) {

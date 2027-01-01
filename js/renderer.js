@@ -19,7 +19,7 @@ import {
   sourcesError,
 } from './assets.js';
 import * as assetSources from './assets.js';
-import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError, FRAME_STYLE_KEYS } from './model.js';
+import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError, FRAME_STYLE_KEYS, PENDULUM_SCALE_FONT_SIZE } from './model.js';
 import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isModeValues,
   checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError, frameIsOpaque,
   BACKGROUND_NAME_STRIP_TOP, BACKGROUND_NAME_STRIP_HEIGHT, framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity } from './art_placement.js';
@@ -84,16 +84,11 @@ export const LAYOUT_CONFIG = {
   },
   // Pendulum box: scale columns at the sides, Pendulum Effect text in the middle
   pendulum: {
-    textX: 130,
-    textY: 752,
-    textWidth: 553,
-    textMaxHeight: 120,
     maxFontSize: 21,
     minFontSize: 11,
-    scaleLeftCenterX: 84.5,
-    scaleRightCenterX: 728.5,
-    scaleBaselineY: 862,
-    scaleFontSize: 50,
+    scaleLeftCenterX: 84.4,
+    scaleRightCenterX: 728,
+    scaleFontSize: PENDULUM_SCALE_FONT_SIZE,
     scaleFontFamily: '"YGOPendulumScale", "YGOSmallCapsBold", Georgia, serif',
     // Monster text box sits a little lower on Pendulum frames
     effectBoxY: 899,
@@ -1033,7 +1028,7 @@ const EFFECT_PANEL_RECTS = Object.freeze({
   styledPendulum: [[40, 876, 732, 3], [39, 879, 734, 245], [42, 1124, 728, 3]],
 });
 
-function effectPanelRects(model, artworkTrimWidth) {
+function effectPanelRects(model, { lowerOnly = false } = {}) {
   const style = model.frameStyle ?? 'auto';
   const styled = style !== 'auto';
   let mainPanel = EFFECT_PANEL_RECTS.stock;
@@ -1042,26 +1037,24 @@ function effectPanelRects(model, artworkTrimWidth) {
     mainPanel = model.isPendulum ? EFFECT_PANEL_RECTS.styledPendulum :
       style === 'rebirth' ? EFFECT_PANEL_RECTS.rebirth : EFFECT_PANEL_RECTS.styled;
   }
-  let effectRects = mainPanel;
-  if (model.isPendulum) {
-    const position = { large: styled ? 743 : 737, medium: 767, small: 791 }[model.pendulumSize ?? 'large'] +
-      artworkTrimWidth;
-    // End at the main panel so the shadow at the shared divider stays with
-    // the central textbox. Its outer scale panels remain with the outline.
-    const [x, w] = styled ? [102, 608] : [109, 596];
-    effectRects = [[x, position, w, mainPanel[0][1] - position], ...mainPanel];
+  if (!model.isPendulum) return mainPanel;
+  if (lowerOnly) {
+    return mainPanel.filter(([, y, , h]) => y + h > PENDULUM_PANEL_BOTTOM)
+      .map(([x, y, w, h]) => [x, Math.max(y, PENDULUM_PANEL_BOTTOM), w, y + h - Math.max(y, PENDULUM_PANEL_BOTTOM)]);
   }
-
-  return effectRects;
+  // Protect the scale columns as part of the outline. The central Pendulum
+  // effect includes the bevel between its text and the pictures.
+  const { panelTop } = pendulumGeometry(model.pendulumSize);
+  return [[109, panelTop, 596, mainPanel[0][1] - panelTop], ...mainPanel];
 }
 
-function frameRegionPasses(model, regions, frameClip, artworkTrimWidth) {
+function frameRegionPasses(model, regions, frameClip) {
   const [left, top, width, height] = frameClip ?? OVERFRAME_RECT;
   const right = left + width;
   // The styled bevel reaches the bottom row; Rebirth's painted panel also starts one row higher.
   const styled = model.frameStyle && model.frameStyle !== 'auto';
   const titleRects = [model.frameStyle === 'rebirth' ? [44, 46, 726, 93] : [44, 47, 726, styled ? 92 : 91]];
-  const effectRects = effectPanelRects(model, artworkTrimWidth);
+  const effectRects = effectPanelRects(model);
   // Tile the remainder around the two panel masks. Each native pixel belongs
   // to one pass, so equal opacities cannot stack or leave a gap.
   const outlineRects = [];
@@ -1075,8 +1068,8 @@ function frameRegionPasses(model, regions, frameClip, artworkTrimWidth) {
   return [[regions.outline, outlineRects], [regions.title, titleRects], [regions.effect, effectRects]];
 }
 
-function paintFrameRegions(ctx, frame, model, regions, frameClip, artworkTrimWidth) {
-  for (const [opacity, rects] of frameRegionPasses(model, regions, frameClip, artworkTrimWidth)) {
+function paintFrameRegions(ctx, frame, model, regions, frameClip) {
+  for (const [opacity, rects] of frameRegionPasses(model, regions, frameClip)) {
     if (opacity === 0) continue;
     ctx.save();
     try {
@@ -1101,7 +1094,21 @@ const ARTWORK_TRIM_APERTURES = [
   [26, 28, 728, 553],
   [26, 28, 728, 594],  // small
 ];
-const PENDULUM_TRIM_WIDTH = 8;
+// tools/gen_pendulum_panels.py packs six paper styles by size, followed by two finish strips.
+const PENDULUM_PANEL_RECT = [35, 726, 743, 160];
+const PENDULUM_PANEL_BOTTOM = PENDULUM_PANEL_RECT[1] + PENDULUM_PANEL_RECT[3];
+const PENDULUM_PANEL_SIZE_SLOTS = { large: 0, medium: 1, small: 2 };
+
+function paintPendulumPanel(ctx, atlas, style, pendulumSize, border) {
+  const [x, y, w, h] = PENDULUM_PANEL_RECT;
+  const size = PENDULUM_PANEL_SIZE_SLOTS[pendulumSize ?? 'large'];
+  const styleSlot = Math.max(0, FRAME_STYLE_KEYS.indexOf(style ?? 'auto'));
+  ctx.drawImage(atlas, 0, (styleSlot * 3 + size) * h, w, h, x, y, w, h);
+  if (border === 'border:foil' || border === 'border:platinum') {
+    const finishSlot = border === 'border:foil' ? 6 : 7;
+    ctx.drawImage(atlas, 0, (finishSlot * 3 + size) * h, w, h, x, y, w, h);
+  }
+}
 const ARTWORK_TRIM_GROUPS = { large: 1, medium: 2, small: 3 };
 const artworkTrimCache = [];
 const artworkTrimTextures = new WeakMap();
@@ -1122,14 +1129,14 @@ function paintNameBox(ctx, atlas) {
 }
 
 function finishFrameSurface(frame, texture, pendulumSize, {
-  bakedLink = false, backgroundBody = false, repairLip = true, nameBox = null,
+  bakedLink = false, backgroundBody = false, repairLip = true, nameBox = null, panel = null, style = null, border = null,
 } = {}) {
-  if (!frame || (!texture && !nameBox)) return frame;
+  if (!frame || (!texture && !nameBox && !panel)) return frame;
   const group = ARTWORK_TRIM_GROUPS[pendulumSize] ?? 0;
   const cached = artworkTrimCache.findIndex((entry) =>
     entry.frame === frame && entry.texture === texture && entry.group === group &&
     entry.bakedLink === bakedLink && entry.backgroundBody === backgroundBody && entry.repairLip === repairLip &&
-    entry.nameBox === nameBox);
+    entry.nameBox === nameBox && entry.panel === panel && entry.style === style && entry.border === border);
   if (cached >= 0) {
     const [entry] = artworkTrimCache.splice(cached, 1);
     artworkTrimCache.push(entry);
@@ -1150,10 +1157,11 @@ function finishFrameSurface(frame, texture, pendulumSize, {
       artworkTrimTextures.set(texture, samples);
     }
     if (paintArtworkTrim(pixels.data, samples, group, bakedLink, repairLip)) ctx.putImageData(pixels, 0, ARTWORK_TRIM_TOP);
-    else if (!nameBox) return frame;
+    else if (!nameBox && !panel) return frame;
   }
   if (nameBox) paintNameBox(ctx, nameBox);
-  artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, repairLip, nameBox, finished });
+  if (panel) paintPendulumPanel(ctx, panel, style, pendulumSize, border);
+  artworkTrimCache.push({ frame, texture, group, bakedLink, backgroundBody, repairLip, nameBox, panel, style, border, finished });
   if (artworkTrimCache.length > 4) artworkTrimCache.shift();
   return finished;
 }
@@ -1224,7 +1232,7 @@ function paintArtworkTrim(pixels, samples, group, bakedLink, repairLip) {
   return true;
 }
 
-function finishEffectBorder(frame, atlas, model, artworkTrimWidth, makeCanvas) {
+function finishEffectBorder(frame, atlas, model, makeCanvas) {
   if (!frame || !atlas) return frame;
   const style = model.frameStyle ?? 'auto';
   const styled = style !== 'auto';
@@ -1239,7 +1247,7 @@ function finishEffectBorder(frame, atlas, model, artworkTrimWidth, makeCanvas) {
   ctx.save();
   try {
     ctx.beginPath();
-    for (const rect of effectPanelRects(model, artworkTrimWidth)) ctx.rect(...rect);
+    for (const rect of effectPanelRects(model, { lowerOnly: true })) ctx.rect(...rect);
     ctx.clip();
     ctx.globalCompositeOperation = 'source-atop';
     ctx.drawImage(atlas, 0, slot * 400, 743, 400, 35, 730, 743, 400);
@@ -1256,10 +1264,12 @@ function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = ink
     bakedLink: plan.frame.startsWith('frame:link/') && plan.frame !== 'frame:link/base' && !plan.linkProtection,
     repairLip: !plan.frame.startsWith('frame:style/'),
     nameBox: plan.styledNameBox ? image(plan.styledNameBox) : null,
+    panel: plan.pendulumPanel ? image(plan.pendulumPanel) : null,
+    style: model.frameStyle,
+    border: plan.border,
   });
-  const effectTrimWidth = texture ? PENDULUM_TRIM_WIDTH : 0;
   const finished = plan.effectBorder && (plan.frameRegions?.effect ?? opacity) > 0
-    ? finishEffectBorder(frame, image(plan.effectBorder), model, effectTrimWidth, makeCanvas)
+    ? finishEffectBorder(frame, image(plan.effectBorder), model, makeCanvas)
     : frame;
   const protection = plan.frameProtection;
   const stats = protection?.inkBands.length ? splitFrameStatInk(finished, protection, makeCanvas) : null;
@@ -1267,7 +1277,7 @@ function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = ink
   const body = stats?.body ?? finished;
   const regions = plan.frameRegions;
   if (regions && Object.values(regions).some((value) => value !== opacity)) {
-    paintFrameRegions(ctx, body, model, regions, frameClip, effectTrimWidth);
+    paintFrameRegions(ctx, body, model, regions, frameClip);
   } else {
     ctx.save();
     try {
@@ -1635,6 +1645,7 @@ function drawFittedText(ctx, box) {
 function renderPendulumLayer(ctx, model) {
   if (!model.isPendulum) return;
   const cfg = LAYOUT_CONFIG.pendulum;
+  const { scaleBaselineY } = pendulumGeometry(model.pendulumSize);
 
   // An omitted side uses the legacy shared scale; null explicitly leaves that side blank.
   const leftScale = model.pendScaleLeft === undefined ? model.pendScale : model.pendScaleLeft;
@@ -1645,7 +1656,7 @@ function renderPendulumLayer(ctx, model) {
     ctx.font = `${cfg.scaleFontSize}px ${cfg.scaleFontFamily}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(String(leftScale), cfg.scaleLeftCenterX, cfg.scaleBaselineY);
+    ctx.fillText(String(leftScale), cfg.scaleLeftCenterX, scaleBaselineY);
     ctx.restore();
   }
   if (rightScale !== null && rightScale !== undefined) {
@@ -1654,7 +1665,7 @@ function renderPendulumLayer(ctx, model) {
     ctx.font = `${cfg.scaleFontSize}px ${cfg.scaleFontFamily}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(String(rightScale), cfg.scaleRightCenterX, cfg.scaleBaselineY);
+    ctx.fillText(String(rightScale), cfg.scaleRightCenterX, scaleBaselineY);
     ctx.restore();
   }
 
@@ -4901,6 +4912,8 @@ async function composeOwnedCheckedFront(front, material, {
     completeImage(artworkTrimSourceId(plan.backgroundFrame?.border));
     renderFrameAndBorder(ctx, model, plan, image, frameOpacity, makeCanvas);
     completeImage(plan.frame);
+    completeImage(plan.styledNameBox);
+    completeImage(plan.pendulumPanel);
     completeImage(plan.border);
     completeImage(artworkTrimSourceId(plan.border));
     completeImage(plan.effectBorder);

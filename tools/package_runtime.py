@@ -766,6 +766,14 @@ VERSION_OVERRIDES.update({
     for aid, (rel, digest) in ARTWORK_TRIM_SOURCES.items()
 })
 
+# Shared Pendulum surfaces packed from the reference rails and gems.
+PENDULUM_PANEL_SOURCE = 'border:pendulum-panel'
+PENDULUM_PANEL_PATH = 'pendulum panels/panels.webp'
+PENDULUM_PANEL_SHA256 = '9b30756f8642fe9fd16f4230257a51113a3a328a2c251014f3291fe598ebf51e'
+VERSION_OVERRIDES[("render", PENDULUM_PANEL_SOURCE)] = (
+    'pendulum-panels-c6e7c8fa6709', {f"assets/{PENDULUM_PANEL_PATH}": PENDULUM_PANEL_SHA256},
+)
+
 # Shared reference foil overlays packed by gen_effect_borders.py.
 EFFECT_BORDER_VERSION = "effect-borders-c6e7c8fa6709"
 EFFECT_BORDER_SOURCES = {
@@ -1110,6 +1118,7 @@ def c04_sources() -> list[tuple[str, str, bool]]:
     out += [(aid, rel, True) for aid, (rel, _standard_sha, _master_sha) in PROTECTED_LINK_VARIANT_SOURCES.items()]
     out += [(aid, rel, False) for aid, (rel, _digest) in ARTWORK_TRIM_SOURCES.items()]
     out += [(aid, rel, False) for aid, (rel, _digest) in EFFECT_BORDER_SOURCES.items()]
+    out.append((PENDULUM_PANEL_SOURCE, PENDULUM_PANEL_PATH, False))
     out += [(aid, rel, False) for aid, (rel, _digest) in NAME_PATTERN_SOURCES.items()]
     return out
 

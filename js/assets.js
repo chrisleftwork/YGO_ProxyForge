@@ -254,6 +254,11 @@ for (const [finish, sha256] of [
     version: ARTWORK_TRIM_VERSION, digests: { shared: sha256 }, appearanceRevision: 1 });
 }
 
+SOURCES.set('border:pendulum-panel', {
+  rel: 'pendulum panels/panels.webp', paired: false, version: 'pendulum-panels-c6e7c8fa6709',
+  digests: { shared: '9b30756f8642fe9fd16f4230257a51113a3a328a2c251014f3291fe598ebf51e' }, appearanceRevision: 3,
+});
+
 const EFFECT_BORDER_VERSION = 'effect-borders-c6e7c8fa6709';
 for (const [finish, sha256] of [
   ['foil', 'e2815861851a90f97723eaba4ed3b5f6a16c9a68ddd8114f94085d80a25f144c'],

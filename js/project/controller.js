@@ -86,7 +86,7 @@ import {
   checkDocument,
   checkOpenDocument,
   isLegacyBackgroundFrameRequirement,
-  mayNeedStyledNameBox,
+  mayNeedCheckedAppearance,
   copyInstalledBytes,
   deckFromRecord,
   deckRecordOf,
@@ -1043,7 +1043,7 @@ export function createProjectController(host, {
         checkPreparation();
         const identifyDeclaration = input.records.quality?.assetMode === 'lossless' ||
           input.requires.some((requirement) => isLegacyBackgroundFrameRequirement(requirement) ||
-            mayNeedStyledNameBox(requirement) || (requirement.kind === 'render' && artworkTrimSourceId(requirement.id) !== null));
+            mayNeedCheckedAppearance(requirement) || (requirement.kind === 'render' && artworkTrimSourceId(requirement.id) !== null));
         const { declaration, declarationSha256 } = input.requires.length > 0
           ? await loadDeclaration(readCurrent ?? readFile(), identifyDeclaration)
           : { declaration: null, declarationSha256: null };

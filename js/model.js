@@ -938,6 +938,11 @@ export const LINK_MARKER_RECTS = Object.freeze({
 });
 // Pendulum box sizes (C08 pendulumSize): the window grows and the panel's top edge moves down by d
 export const PENDULUM_SIZE_OFFSETS = Object.freeze({ large: 0, medium: 24, small: 48 });
+export const PENDULUM_SCALE_FONT_SIZE = 57;
+const PENDULUM_PANEL_TOP = Object.freeze({ large: 737, medium: 759, small: 787 });
+const PENDULUM_TEXT_INSET = Object.freeze({ large: 15, medium: 16, small: 19 });
+const PENDULUM_SCALE_BASELINE = Object.freeze({ large: 865, medium: 849, small: 873 });
+export const PENDULUM_PANEL_SOURCE = 'border:pendulum-panel';
 
 /** floor(value + 0.5): how C05 rounds an edge when integer coordinates are needed */
 export function roundEdge(value) {
@@ -955,12 +960,19 @@ export function starRects(model) {
 }
 
 /**
- * The Pendulum art window and Pendulum Effect box for a C08 pendulumSize (large when absent,
- * including legacy cards): large/medium/small give art heights 533/557/581 and boxes 120/96/72.
+ * The text fits between the scale columns while the surface extends under
+ * both of them. Keep the artwork placement coordinates of existing projects.
  */
 export function pendulumGeometry(size = 'large') {
-  const d = PENDULUM_SIZE_OFFSETS[size] ?? 0;
-  return { art: [48, 210, 717, 533 + d], pendDesc: [130, 752 + d, 553, 120 - d], scaleBaselineY: 862 };
+  const matchingSize = Object.hasOwn(PENDULUM_SIZE_OFFSETS, size) ? size : 'large';
+  const panelTop = PENDULUM_PANEL_TOP[matchingSize];
+  const y = panelTop + PENDULUM_TEXT_INSET[matchingSize];
+  return {
+    art: [48, 210, 717, 533 + PENDULUM_SIZE_OFFSETS[matchingSize]],
+    pendDesc: [129, y, 555, 872 - y],
+    panelTop,
+    scaleBaselineY: PENDULUM_SCALE_BASELINE[matchingSize],
+  };
 }
 
 /** The art destination of a model in normal mode (C07 overframe uses OVERFRAME_RECT on every type) */
@@ -1798,6 +1810,7 @@ export function compositionDrawPlan(model, watermark = null,
   return {
     frame,
     ...(frame.startsWith('frame:style/') ? { styledNameBox: `frame:background/${style}` } : {}),
+    ...(model.isPendulum ? { pendulumPanel: PENDULUM_PANEL_SOURCE } : {}),
     ...(backgroundFrame ? { backgroundFrame: {
       frame: `frame:background/${backgroundFrame.frame}`, border: `border:${backgroundFrame.border}`,
       ...(backgroundFrame.showNameBox ? { showNameBox: true } : {}),
@@ -1858,6 +1871,7 @@ function compositionImageEntries(plan, patternId) {
   const entries = [
     [plan.frame, 'frame'],
     [plan.styledNameBox, 'frame'],
+    [plan.pendulumPanel, 'border'],
     [plan.backgroundFrame?.frame, 'frame'],
     [plan.backgroundFrame?.border, 'border'],
     [artworkTrimSourceId(plan.backgroundFrame?.border), 'border'],
@@ -2214,11 +2228,12 @@ function buildOrdinaryRoles(model, watermark, editionPlan, drawPlan, titlePlan, 
     }
   }
   if (model.isPendulum) {
+    const { scaleBaselineY, pendDesc } = pendulumGeometry(model.pendulumSize);
     if (model.pendScaleLeft !== null) literal('pendScaleLeft', 'pendScaleLeft', 0, String(model.pendScaleLeft),
-      fixed(84.5, 862, 50, 'center-baseline'));
+      fixed(84.4, scaleBaselineY, PENDULUM_SCALE_FONT_SIZE, 'center-baseline'));
     if (model.pendScaleRight !== null) literal('pendScaleRight', 'pendScaleRight', 0, String(model.pendScaleRight),
-      fixed(728.5, 862, 50, 'center-baseline'));
-    effect('pendDesc', pendulumGeometry(model.pendulumSize).pendDesc, 11, 21, false);
+      fixed(728, scaleBaselineY, PENDULUM_SCALE_FONT_SIZE, 'center-baseline'));
+    effect('pendDesc', pendDesc, 11, 21, false);
   }
   if (titlePlan === null) literal('legacyTitle', 'name', 0, model.name, fixed(60, 114, 80, 'left-baseline', 618, 0.76));
   const printedType = (model.cardCategory === 'monster' || model.cardCategory === 'skill') && ordinaryTrim(model.typeLine) !== '';

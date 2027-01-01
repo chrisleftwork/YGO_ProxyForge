@@ -84,6 +84,23 @@ class FittedTextTest(unittest.TestCase):
                                         line, font, "#111111", "la")
                 self.assertEqual(actual.tobytes(), expected.tobytes())
 
+    def test_pendulum_box_sizes_keep_artwork_and_fit_with_scale_columns(self):
+        model = {"name": "Fixture", "cardCategory": "monster", "frameType": "pendulum-effect",
+                 "isPendulum": True, "frameStyle": "zarc", "pendScaleLeft": 2, "pendScaleRight": 9,
+                 "pendDesc": "\n".join(f"Sample {i}" for i in range(6))}
+        for size, art_height, text_top, scale_y, lost in (
+            ("large", 533, 752, 865, 0), ("medium", 557, 775, 849, 0), ("small", 581, 806, 873, 1),
+        ):
+            with self.subTest(size=size):
+                rendered = dict(model, pendulumSize=size)
+                geometry = renderer.pendulum_geometry(size)
+                self.assertEqual(geometry["art"], (48, 210, 717, art_height))
+                self.assertEqual(geometry["pendDesc"], (129, text_top, 555, 872 - text_top))
+                self.assertEqual(geometry["scaleBaselineY"], scale_y)
+                self.assertIn(renderer.PENDULUM_PANEL_SOURCE, renderer.composition_sources(rendered))
+                self.assertEqual(renderer.measure_card_text(rendered)[0]["lost"], lost)
+                self.assertEqual(renderer.measure_card_text(dict(rendered, pendDescShrink=True))[0]["lost"], 0)
+
     def test_minimum_size_overflow_and_tight_spacing(self):
         base = {"cardCategory": "monster", "frameType": "pendulum-effect", "isPendulum": True,
                 "pendDesc": "\n".join(f"Sample {i+1}" for i in range(12))}
