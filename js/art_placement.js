@@ -61,10 +61,8 @@ export const LEGACY_BACKGROUND_FRAME_IDS = Object.freeze([
   'legendary', 'obelisk', 'slifer', 'ra', 'spell', 'trap', 'skill', 'link',
   'pendulum-normal', 'pendulum-effect', 'pendulum-ritual', 'pendulum-fusion', 'pendulum-synchro', 'pendulum-xyz',
 ]);
-export const BACKGROUND_FRAME_IDS = Object.freeze([
-  ...LEGACY_BACKGROUND_FRAME_IDS,
-  'raviel', 'uria', 'hamon', 'zarc', 'rebirth',
-]);
+export const STYLED_BACKGROUND_FRAME_IDS = Object.freeze(['raviel', 'uria', 'hamon', 'zarc', 'rebirth']);
+export const BACKGROUND_FRAME_IDS = Object.freeze([...LEGACY_BACKGROUND_FRAME_IDS, ...STYLED_BACKGROUND_FRAME_IDS]);
 // The optional lossless panel occupies a separate strip under the original card-size body.
 export const BACKGROUND_NAME_STRIP_TOP = 45;
 export const BACKGROUND_NAME_STRIP_HEIGHT = 95;

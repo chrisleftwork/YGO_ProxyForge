@@ -706,12 +706,12 @@ VERSION_OVERRIDES.update({
 })
 
 # Text-free paper frames are shared by standard and Hi-Fi drawing.
-# tools/gen_background_frames.py recreates them from the supplied SVG paper and styled Hi-Fi frames.
+# tools/gen_background_frames.py recreates them from SVG paper, Hi-Fi frames and ygocarder name layers.
 BACKGROUND_FRAME_SHA256 = {
     "dark-synchro": "bd841201d4cbf3ef4460c830b0ede3cf3cf217cf882390fd65bb85adac4f6344",
     "effect": "a244b62051519b095caa4d82c4fff4e4f77226243a89a2361ae52dbf524bb4e0",
     "fusion": "f89bf5d39b9a49d7b2aefa26c84f3cb412c2ce8ea475e61bebcefdf2bc70dd1f",
-    "hamon": "975c80f4748a77c9b441bda14a3157a0b72716f5d0d58a25a42a695be40fc026",
+    "hamon": "66734a9e3f5d1989bd6573c0c1dd1dcc49c311dd0a8f1ebda1a27c025617e05a",
     "legendary": "0e07483bb8d1a8d03ac836dfdfbee60b64e9f9b040ffec0e8df06c7453fd46a6",
     "link": "23b78b7d0e72f256d67d7ca59581b5f9e282c9831bab2093b0a80a8365c37246",
     "normal": "f49344ef4f74fa012e3cac13c36d8baaaf16bbbaf942cfbbba78108e73e8d1ee",
@@ -723,8 +723,8 @@ BACKGROUND_FRAME_SHA256 = {
     "pendulum-synchro": "8d004f39e4fa958afaa2d547125b8b1fa510a49b5db424f41d7d44ddbd9ce234",
     "pendulum-xyz": "1f3d7b542a1f29524b07f398633008c7555d2e8d88625dcedb0c3241dfef8e45",
     "ra": "c71525afbb8a54dec8b7da5c6a51750abb90d703a1a3ef7338a2651beab938f3",
-    "raviel": "8e28fa5889dd63a9c5be1875d3ee334ac2b057181b660db1f97799611dae6463",
-    "rebirth": "c796b55c1c66bd9343ab748b2a47fb5bb8a4666a331e85f805e2771cbc02d1b4",
+    "raviel": "3b4459c1cac442d4eff222479dc42ef59e633d58f0399f12f49ccdc1f32030ef",
+    "rebirth": "026daaa2aa55d6622c7140e627f58382491933cbb33ccdcbb74d5eb1fb1c591e",
     "ritual": "492d9a03e12b8f8410775a2a305d8ea57bd8042ab84f05579f5ae958e15c7b67",
     "skill": "ef0621e5ed368cc8d430266c7d44f1d9bf0f66e803c2b064074e967393fd0774",
     "slifer": "d9f7dd13b7bab3bd3a098fe55fb421a2199d708a5f0a8790e1d09ed2236f6e22",
@@ -732,16 +732,20 @@ BACKGROUND_FRAME_SHA256 = {
     "synchro": "466a49334b9200edd57a637874a4f644b1395fb0f45743d32124a7260b396dd2",
     "token": "54abc09baa58224b4eeb72684515513ef0fe226ae6872e33a3628813e537a060",
     "trap": "e5ccb90fd1b527858283c16944f05ada847cc492eb7ec698fb2cd419dbd17819",
-    "uria": "4cc1da6e4e03dc6778445b21709fd1394a3673d3b77e5eac5efcc60bbb2fc3bb",
+    "uria": "10df84616224d635daf71c96823be3c4481f931716fa2b289402f2148c63ec2f",
     "xyz": "d57edf849ebdc56b1d390f9f6030f0dad7a3d1b1e1cb81c396186876adce8afe",
-    "zarc": "fbda106bab3eef23d52fdeedb02df595b74e1880612cc9695fee1115a8e972b2",
+    "zarc": "1133df8888256d73f916199f4616b65e14e0aa35af9ef4a321ece15444863c37",
 }
 BACKGROUND_FRAME_SOURCES = [
     (f"frame:background/{name}", f"background frames/Card-{name}.webp", digest)
     for name, digest in BACKGROUND_FRAME_SHA256.items()
 ]
+STYLED_BACKGROUND_FRAMES = {"raviel", "uria", "hamon", "zarc", "rebirth"}
 VERSION_OVERRIDES.update({
-    ("frame", aid): ("background-frames-3", {f"assets/{rel}": digest})
+    ("frame", aid): (
+        "background-frames-4" if aid.rsplit("/", 1)[-1] in STYLED_BACKGROUND_FRAMES else "background-frames-3",
+        {f"assets/{rel}": digest},
+    )
     for aid, rel, digest in BACKGROUND_FRAME_SOURCES
 })
 

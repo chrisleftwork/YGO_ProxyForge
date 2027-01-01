@@ -2,7 +2,8 @@
 """Build blank background frame sheets from supplied SVGs and Hi-Fi frames.
 
 Pass the directory containing Card-Xyz, Link, Pendulum and Yugioh Card Frames
-to regenerate the stock sheets as well. Requires Pillow. The three finished
+to regenerate the stock sheets as well. The styled name boxes use the
+ygocarder image directory at --ygocarder. Requires Pillow. The three finished
 rims are separate existing runtime assets.
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ SIZE = (813, 1185)
 REPO = Path(__file__).resolve().parents[1]
 HIFI_FRAMES = REPO / "assets/lossless frames"
 LINK_TRIM_SOURCE = HIFI_FRAMES / "link frames/Card-link-base.webp"
+YGOCARDER_IMAGES = REPO.parent / "ygocarder/public/asset/image"
 
 # The body occupies the first 1185 rows. The optional name panel is stored
 # below it, with transparent pixels around the crop and the same x coordinate.
@@ -169,10 +171,32 @@ def save_with_name_box(background: Image.Image, donor: Path, name: str, output: 
         if hifi.size != SIZE or background.size != SIZE:
             raise ValueError(f"Unexpected frame dimensions for {name}")
         panel = hifi.crop(box).convert("RGBA")
+    strip = Image.new("RGBA", (SIZE[0], NAME_STRIP_HEIGHT))
+    strip.paste(panel, (left, top - NAME_STRIP_TOP))
+    save_atlas(background, strip, output)
+
+
+def save_atlas(background: Image.Image, strip: Image.Image, output: Path) -> None:
     atlas = Image.new("RGBA", (SIZE[0], SIZE[1] + NAME_STRIP_HEIGHT))
     atlas.paste(background, (0, 0))
-    atlas.paste(panel, (left, SIZE[1] + top - NAME_STRIP_TOP))
+    atlas.paste(strip, (0, SIZE[1]))
     atlas.save(output, lossless=True, exact=True, method=6)
+
+
+def styled_name_strip(source: Path, name: str) -> Image.Image:
+    # ygocarder draws the name art and then its normal bevel as separate layers
+    # (src/draw/predefined-section/layout.ts, drawNameBackground/drawNameBorder).
+    # Use their unaltered pixels rather than cropping the composited main card.
+    with Image.open(source / f"background/background-name-{name}.png") as layer:
+        panel = layer.convert("RGBA")
+    with Image.open(source / "frame/name-border-normal.png") as layer:
+        border = layer.convert("RGBA")
+    panel.alpha_composite(border)
+    trim = (0, NAME_STRIP_TOP, SIZE[0], NAME_STRIP_TOP + NAME_STRIP_HEIGHT)
+    left, top, right, bottom = panel.getchannel("A").getbbox()
+    if not (trim[0] <= left < right <= trim[2] and trim[1] <= top < bottom <= trim[3]):
+        raise ValueError(f"Name panel exceeds strip for {name}")
+    return panel.crop(trim)
 
 
 def extend_paper_through_panel(background: Image.Image, panel: tuple[int, int, int, int],
@@ -207,7 +231,7 @@ def extend_patterned_paper(paper: Image.Image) -> Image.Image:
     return background
 
 
-def make_styled_frames(output: Path) -> None:
+def make_styled_frames(output: Path, ygocarder: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     for name in STYLED_FRAMES:
         donor = HIFI_FRAMES / f"Card-style-{name}-monster.webp"
@@ -221,7 +245,7 @@ def make_styled_frames(output: Path) -> None:
             background = quilt_paper(donor_patches(paper, "stock"), name)
         restore_artwork_trim(background, paper, aperture, 22, 7)
         background.putalpha(aperture)
-        save_with_name_box(background, donor, name, output / f"Card-{name}.webp")
+        save_atlas(background, styled_name_strip(ygocarder, name), output / f"Card-{name}.webp")
 
 
 def make_frames(source: Path, output: Path) -> None:
@@ -257,10 +281,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, nargs="?", help="Directory containing the four sets of source SVGs")
     parser.add_argument("--out", type=Path, default=REPO / "assets/background frames")
+    parser.add_argument("--ygocarder", type=Path, default=YGOCARDER_IMAGES, help="ygocarder public/asset/image directory")
     args = parser.parse_args()
     if args.source is not None:
         make_frames(args.source, args.out)
-    make_styled_frames(args.out)
+    make_styled_frames(args.out, args.ygocarder)
 
 
 if __name__ == "__main__":

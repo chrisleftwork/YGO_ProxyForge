@@ -27,7 +27,7 @@ import { hasImageMaterialCustody } from './controller.js';
 import { validateDeck, defaultKeyOf, DeckStateError, SECTIONS, KINDS } from '../deck_state.js';
 import { formatSetCode } from '../catalog.js';
 import { transferredRestoredOriginal } from '../art_editor.js';
-import { LEGACY_BACKGROUND_FRAME_IDS, hasUploadedForeground } from '../art_placement.js';
+import { LEGACY_BACKGROUND_FRAME_IDS, STYLED_BACKGROUND_FRAME_IDS, hasUploadedForeground } from '../art_placement.js';
 import { rebuildProjectSelection } from '../selection.js';
 import { olderProjectReference } from './reference_lineage.js';
 import {
@@ -1820,13 +1820,23 @@ async function installedAppearanceRequirements(need, listed, ctx) {
   return Object.freeze(changes.map(({ kind, id, version }) => Object.freeze({ kind, id, version })));
 }
 
-export function isLegacyBackgroundFrameRequirement(req) {
-  return req.kind === 'frame' && ['background-frames-1', 'background-frames-2'].includes(req.version) &&
-    req.id.startsWith(BACKGROUND_FRAME_PREFIX) &&
-    LEGACY_BACKGROUND_FRAME_IDS.includes(req.id.slice(BACKGROUND_FRAME_PREFIX.length));
+function replacementBackgroundFrameVersion(req) {
+  if (req.kind !== 'frame' || !req.id.startsWith(BACKGROUND_FRAME_PREFIX)) return null;
+  const frame = req.id.slice(BACKGROUND_FRAME_PREFIX.length);
+  if (req.version === 'background-frames-3' && STYLED_BACKGROUND_FRAME_IDS.includes(frame)) {
+    return 'background-frames-4';
+  }
+  if (['background-frames-1', 'background-frames-2'].includes(req.version) && LEGACY_BACKGROUND_FRAME_IDS.includes(frame)) {
+    return 'background-frames-3';
+  }
+  return null;
 }
 
-/** The two older background revisions encode the same selections as the current frame assets. */
+export function isLegacyBackgroundFrameRequirement(req) {
+  return replacementBackgroundFrameVersion(req) !== null;
+}
+
+/** Older background revisions encode the same selections as the current frame assets. */
 async function installedBackgroundFrameRequirements(requires, ctx) {
   const legacy = requires.filter(isLegacyBackgroundFrameRequirement);
   if (legacy.length === 0) return [];
@@ -1836,7 +1846,7 @@ async function installedBackgroundFrameRequirements(requires, ctx) {
   const installed = [];
   for (const req of legacy) {
     const row = ctx.declaration?.get(requireKey(req));
-    if (row?.version !== 'background-frames-3' || row.kind !== req.kind || row.id !== req.id ||
+    if (row?.version !== replacementBackgroundFrameVersion(req) || row.kind !== req.kind || row.id !== req.id ||
         row.files.length !== 1 || row.files[0].path !== `assets/${sourcePath(req.id, VARIANT_SHARED)}`) continue;
     installed.push(Object.freeze({ kind: req.kind, id: req.id, version: row.version }));
   }
