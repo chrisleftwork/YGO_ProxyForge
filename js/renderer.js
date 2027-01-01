@@ -1042,13 +1042,23 @@ function effectPanelRects(model, { lowerOnly = false } = {}) {
   return [...pendulumPanelRects(model.pendulumSize ?? 'large', styled), ...lower];
 }
 
-function frameRegionPasses(model, regions, frameClip) {
+function pendulumLowerPanelRects(styled) {
+  // On the baked lower box, the neutral metal ends before the colored
+  // cardstock fringe. Keep those pixels in the outline, not the effect box.
+  const [left, right] = styled ? [39, 773] : [47, 766];
+  return [[left, PENDULUM_PANEL_BOTTOM, right - left, 1121 - PENDULUM_PANEL_BOTTOM],
+    [left + 1, 1121, right - left - 2, 1], [left + 2, 1122, right - left - 4, 1]];
+}
+
+function frameRegionPasses(model, regions, frameClip, isolatedPendulum = false) {
   const [left, top, width, height] = frameClip ?? OVERFRAME_RECT;
   const right = left + width;
   // The styled bevel reaches the bottom row; Rebirth's painted panel also starts one row higher.
   const styled = model.frameStyle && model.frameStyle !== 'auto';
   const titleRects = [model.frameStyle === 'rebirth' ? [44, 46, 726, 93] : [44, 47, 726, styled ? 92 : 91]];
-  const effectRects = effectPanelRects(model);
+  const lower = isolatedPendulum ? pendulumLowerPanelRects(styled) : null;
+  const effectRects = lower
+    ? [...pendulumPanelRects(model.pendulumSize ?? 'large', styled), ...lower] : effectPanelRects(model);
   // Tile the remainder around the two panel masks. Each native pixel belongs
   // to one pass, so equal opacities cannot stack or leave a gap.
   const outlineRects = [];
@@ -1068,11 +1078,12 @@ function frameRegionPasses(model, regions, frameClip) {
     y = start + h;
   }
   outlineRects.push([left, y, width, top + height - y]);
-  return [[regions.outline, outlineRects], [regions.title, titleRects], [regions.effect, effectRects]];
+  return [[regions.outline, outlineRects], [regions.title, titleRects], [regions.effect, lower ?? effectRects]];
 }
 
-function paintFrameRegions(ctx, frame, model, regions, frameClip) {
-  for (const [opacity, rects] of frameRegionPasses(model, regions, frameClip)) {
+function paintFrameRegions(ctx, frame, model, regions, frameClip, panel, border, makeCanvas) {
+  const isolatedPendulum = Boolean(panel) && regions.effect !== regions.outline;
+  for (const [opacity, rects] of frameRegionPasses(model, regions, frameClip, isolatedPendulum)) {
     if (opacity === 0) continue;
     ctx.save();
     try {
@@ -1081,6 +1092,22 @@ function paintFrameRegions(ctx, frame, model, regions, frameClip) {
       for (const rect of rects) ctx.rect(...rect);
       ctx.clip();
       renderFrameLayer(ctx, frame);
+    } finally {
+      ctx.restore();
+    }
+  }
+  if (isolatedPendulum && regions.effect > 0) {
+    // The atlas has a transparent bevel. Painting it from the already
+    // flattened frame lets dark artwork rails show beside the scale caps.
+    const [x, y, width, height] = PENDULUM_PANEL_RECT;
+    const layer = makeCanvas(width, height);
+    const layerCtx = layer.getContext('2d');
+    layerCtx.translate(-x, -y);
+    paintPendulumPanel(layerCtx, panel, model.frameStyle, model.pendulumSize, border);
+    ctx.save();
+    try {
+      ctx.globalAlpha = regions.effect;
+      ctx.drawImage(layer, x, y);
     } finally {
       ctx.restore();
     }
@@ -1405,11 +1432,12 @@ function finishEffectBorder(frame, atlas, model, makeCanvas) {
 function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = inkCanvas) {
   const trim = artworkTrimSourceId(plan.border);
   const texture = trim ? image(trim) : null;
+  const panel = plan.pendulumPanel ? image(plan.pendulumPanel) : null;
   const frame = finishFrameSurface(image(plan.frame), texture, model.isPendulum ? model.pendulumSize ?? 'large' : null, {
     bakedLink: plan.frame.startsWith('frame:link/') && plan.frame !== 'frame:link/base' && !plan.linkProtection,
     repairLip: !plan.frame.startsWith('frame:style/'),
     nameBox: plan.styledNameBox ? image(plan.styledNameBox) : null,
-    panel: plan.pendulumPanel ? image(plan.pendulumPanel) : null,
+    panel,
     style: model.frameStyle,
     border: plan.border,
   });
@@ -1422,7 +1450,7 @@ function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = ink
   const body = stats?.body ?? finished;
   const regions = plan.frameRegions;
   if (regions && Object.values(regions).some((value) => value !== opacity)) {
-    paintFrameRegions(ctx, body, model, regions, frameClip);
+    paintFrameRegions(ctx, body, model, regions, frameClip, panel, plan.border, makeCanvas);
   } else {
     ctx.save();
     try {

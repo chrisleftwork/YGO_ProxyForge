@@ -692,18 +692,18 @@ def _pendulum_panel_rects(size, styled):
     return tuple(rects)
 
 
-def _paint_pendulum_panel(target, atlas, style, pendulum_size, border):
-    x, y, w, h = _PENDULUM_PANEL_RECT
+def _paint_pendulum_panel(target, atlas, style, pendulum_size, border, position=_PENDULUM_PANEL_RECT[:2]):
+    _, _, w, h = _PENDULUM_PANEL_RECT
     size = PENDULUM_SIZES.index(pendulum_size or "large")
     style_slot = FRAME_STYLE_KEYS.index(style or "auto")
     body_slot = style_slot * 3 + size
     with atlas.crop((0, body_slot * h, w, (body_slot + 1) * h)) as body:
-        target.alpha_composite(body, (x, y))
+        target.alpha_composite(body, position)
     if border in ("border:foil", "border:platinum"):
         finish = 0 if border == "border:foil" else 1
         finish_slot = ((8 if style_slot == 0 else 6) + finish) * 3 + size
         with atlas.crop((0, finish_slot * h, w, (finish_slot + 1) * h)) as finish:
-            target.alpha_composite(finish, (x, y))
+            target.alpha_composite(finish, position)
 _ARTWORK_TRIM_CACHE = OrderedDict()
 _ARTWORK_TRIM_LOCK = threading.Lock()
 
@@ -1032,13 +1032,22 @@ def _effect_panel_rects(model, *, lower_only=False):
     return (*_pendulum_panel_rects(model.get("pendulumSize") or "large", styled), *lower)
 
 
-def _frame_region_passes(model, regions, frame_clip):
+def _pendulum_lower_panel_rects(styled):
+    # Keep the colored cardstock beyond the neutral baked lower rail in the outline.
+    left, right = (39, 773) if styled else (47, 766)
+    return ((left, _PENDULUM_PANEL_BOTTOM, right - left, 1121 - _PENDULUM_PANEL_BOTTOM),
+            (left + 1, 1121, right - left - 2, 1), (left + 2, 1122, right - left - 4, 1))
+
+
+def _frame_region_passes(model, regions, frame_clip, *, isolated_pendulum=False):
     left, top, width, height = frame_clip or OVERFRAME_RECT
     right = left + width
     # Match the browser: the styled bevel includes the bottom row, and Rebirth starts higher.
     style = model.get("frameStyle") or "auto"
     title_rects = [(44, 46, 726, 93)] if style == "rebirth" else [(44, 47, 726, 92 if style != "auto" else 91)]
-    effect_rects = _effect_panel_rects(model)
+    lower = _pendulum_lower_panel_rects(style != "auto") if isolated_pendulum else None
+    effect_rects = ((*_pendulum_panel_rects(model.get("pendulumSize") or "large", style != "auto"), *lower)
+                    if lower else _effect_panel_rects(model))
     outline_rects = []
     y = top
     for (start, h), band in groupby((*title_rects, *effect_rects), lambda rect: (rect[1], rect[3])):
@@ -1053,7 +1062,7 @@ def _frame_region_passes(model, regions, frame_clip):
             outline_rects.append((x, start, right - x, h))
         y = start + h
     outline_rects.append((left, y, width, top + height - y))
-    return ((regions["outline"], outline_rects), (regions["title"], title_rects), (regions["effect"], effect_rects))
+    return ((regions["outline"], outline_rects), (regions["title"], title_rects), (regions["effect"], lower or effect_rects))
 
 
 def _finish_effect_border(frame, atlas, model):
@@ -4948,9 +4957,9 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         texture = source(trim_id) if trim_id else None
         name_box = plan.get("styledNameBox")
         panel = plan.get("pendulumPanel")
+        panel_atlas = source(panel) if panel else None
         full_frame = _ordinary_frame_surface(source(plan["frame"]), texture, plan, model,
-                                              source(name_box) if name_box else None,
-                                              source(panel) if panel else None)
+                                              source(name_box) if name_box else None, panel_atlas)
         if name_box:
             complete(name_box)
         if panel:
@@ -4973,8 +4982,10 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             if frame_protection and frame_protection["inkBands"]:
                 full_frame, stat_ink = _split_frame_stat_ink(full_frame, frame_protection, own, close_image)
                 owns_frame = True
+            isolated_pendulum = False
             if frame_regions is not None and any(value != frame_opacity for value in frame_regions.values()):
-                passes = _frame_region_passes(model, frame_regions, frame_clip)
+                isolated_pendulum = panel_atlas is not None and frame_regions["effect"] != frame_regions["outline"]
+                passes = _frame_region_passes(model, frame_regions, frame_clip, isolated_pendulum=isolated_pendulum)
             else:
                 passes = ((frame_opacity, (frame_clip,)),)
             for opacity, rects in passes:
@@ -4985,6 +4996,12 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                     body = own(full_frame.crop((x, y, x + w, y + h)))
                     draw_image(body, rect, opacity)
                     close_image(body)
+            if isolated_pendulum and frame_regions["effect"] > 0:
+                x, y, width, height = _PENDULUM_PANEL_RECT
+                with Image.new("RGBA", (width, height)) as effect_panel:
+                    _paint_pendulum_panel(effect_panel, panel_atlas, model.get("frameStyle"), model.get("pendulumSize"),
+                                          plan["border"], (0, 0))
+                    draw_image(effect_panel, (x, y, width, height), frame_regions["effect"])
             if owns_frame:
                 close_image(full_frame)
             complete(plan["frame"])

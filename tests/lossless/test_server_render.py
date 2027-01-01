@@ -197,6 +197,37 @@ class PendulumPaintTest(unittest.TestCase):
                         else:
                             self.assertIsNone(ImageChops.subtract(ink, effect_panel).getbbox())
 
+    def test_isolated_pendulum_effect_has_transparent_caps_and_no_cardstock_fringe(self):
+        atlas = renderer.load_composition_source(renderer.PENDULUM_PANEL_SOURCE)
+        x, y, width, height = renderer._PENDULUM_PANEL_RECT
+        for size, cap_top in (("large", 726), ("medium", 747), ("small", 775)):
+            for style, left, right in (("auto", 47, 766), ("raviel", 39, 773)):
+                for border in ("normal", "foil", "platinum"):
+                    with self.subTest(size=size, style=style, border=border), ExitStack() as stack:
+                        model = {"isPendulum": True, "cardCategory": "monster", "frameType": "pendulum-effect",
+                                 "frameStyle": style, "pendulumSize": size, "border": border}
+                        plan = renderer.composition_draw_plan(model)
+                        frame = renderer.load_composition_source(plan["frame"])
+                        full = renderer._ordinary_frame_surface(frame, None, plan, model, None, atlas)
+                        regions = {"outline": 0, "title": 0, "effect": .85}
+                        *_, (_, lower_rects) = renderer._frame_region_passes(
+                            model, regions, None, isolated_pendulum=True)
+                        layer = stack.enter_context(Image.new("RGBA", full.size))
+                        for bx, by, w, h in lower_rects:
+                            with full.crop((bx, by, bx + w, by + h)) as crop:
+                                layer.alpha_composite(crop, (bx, by))
+                        cap = stack.enter_context(Image.new("RGBA", (width, height)))
+                        renderer._paint_pendulum_panel(cap, atlas, style, size, plan["border"], (0, 0))
+                        layer.alpha_composite(cap, (x, y))
+                        alpha = layer.getchannel("A")
+                        self.assertEqual(alpha.getbbox(), (left, cap_top, right, 1123))
+                        for edge in (left, right - 1):
+                            self.assertLess(alpha.getpixel((edge, cap_top)), 32)
+                            self.assertEqual(alpha.getpixel((edge, 900)), 255)
+                        for exterior in ((left - 1, 900), (right, 900), (406, 1123), (406, 1127)):
+                            self.assertEqual(alpha.getpixel(exterior), 0)
+                        self.assertEqual(layer.getpixel((406, 1110)), full.getpixel((406, 1110)))
+
     def test_stock_pendulum_cap_shoulders_join_the_reference_rails_smoothly(self):
         for mode in ("standard", "lossless"):
             for size in ("medium", "small"):
