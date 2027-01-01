@@ -1260,6 +1260,7 @@ const copyModeValues = (values) => ({
   foreground: { ...values.foreground },
   background: { ...values.background },
   frameOpacity: values.frameOpacity,
+  ...(values.effectTextOutline === undefined ? {} : { effectTextOutline: values.effectTextOutline }),
   ...(values.frameRegionOpacity ? { frameRegionOpacity: Object.freeze({ ...values.frameRegionOpacity }) } : {}),
   ...(values.backgroundColor === undefined ? {} : { backgroundColor: values.backgroundColor }),
   ...(values.backgroundFrame === undefined ? {} : { backgroundFrame: Object.freeze({ ...values.backgroundFrame }) }),
@@ -1270,7 +1271,7 @@ const copyModeValues = (values) => ({
  * { mode, identity, values, foreground, background }. foreground and background are
  * { url, w, h, attachmentId } or null; a null foreground means the tile's base is not captured,
  * so the model's own artwork address stays. values are the active mode's
- * { foreground, background, frameOpacity, frameRegionOpacity?, backgroundColor?, backgroundFrame? };
+ * { foreground, background, frameOpacity, frameRegionOpacity?, backgroundColor?, backgroundFrame?, effectTextOutline? };
  * identity says the legacy cover draw applies.
  */
 export function artForModel(docArt, tileId, editGroupId) {
@@ -1572,9 +1573,14 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.wholeFrame = slider('frame', 'artWholeFrameOpacity');
     dom.frameParts = make('div', { class: 'art-ed-frame-parts', hidden: '' },
       FRAME_REGIONS.map((name) => slider(name, FRAME_REGION_LABELS[name])));
+    dom.effectTextOutline = make('input', { id: `${uid}-effect-text-outline`, type: 'checkbox' });
+    dom.effectTextOutlineLabel = make('label', { class: 'art-ed-choice', for: dom.effectTextOutline.id, hidden: '' }, [
+      dom.effectTextOutline, make('span', { text: 'artEffectTextOutline' }),
+    ]);
     dom.placement = make('div', { class: 'art-ed-placement' }, [
       dom.frameScope, dom.wholeFrame, dom.frameParts,
       make('div', { class: 'art-ed-actions' }, [button('artResetFrameOpacity', 'reset-frame')]),
+      dom.effectTextOutlineLabel,
     ]);
     dom.view = make('canvas', { class: 'art-ed-view', width: '320', height: '320', 'aria-hidden': 'true' });
     dom.frameView = make('canvas', { class: 'art-ed-frame-view', width: '96', height: '140', 'aria-hidden': 'true' });
@@ -2402,7 +2408,14 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       const input = event.target;
       const link = LAYER_LINKS.find((key) => dom.links[key] === input);
       if (link) setLinks({ [link]: input.checked });
-      else if (input.type === 'radio' && input.name === `${uid}-mode` && input.checked) changeMode(input.value);
+      else if (input === dom.effectTextOutline && mode() === 'overframe') {
+        const values = modeValues();
+        if (input.checked === (values.effectTextOutline === true)) return;
+        onBeforeChange();
+        if (input.checked) values.effectTextOutline = true;
+        else delete values.effectTextOutline;
+        changed();
+      } else if (input.type === 'radio' && input.name === `${uid}-mode` && input.checked) changeMode(input.value);
       else if (input.type === 'radio' && input.name === `${uid}-frame-scope` && input.checked) changeFrameScope(input.value === 'parts');
       else onValueChange(event);
     });
@@ -2577,6 +2590,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     renderBackgroundFrame();
     const values = layerValues();
     const size = sizeOf(which);
+    dom.effectTextOutlineLabel.hidden = mode() !== 'overframe';
+    dom.effectTextOutline.checked = modeValues().effectTextOutline === true;
     const partsSelected = usesFrameParts();
     for (const input of dom.frameScope.querySelectorAll('input')) {
       input.checked = input.value === (partsSelected ? 'parts' : 'whole');

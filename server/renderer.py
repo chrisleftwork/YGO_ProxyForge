@@ -960,7 +960,7 @@ def _split_frame_stat_ink(image, plan, own, close_image):
     return body, layers
 
 
-def _protect_ordinary_ink(layer, boxes, own, close_image):
+def _protect_ordinary_ink(layer, boxes, own, close_image, *, protected_ink, effect_outline):
     # Match the browser clip for ordinary text and each effect box.
     def protect(rect):
         if rect[2] <= rect[0] or rect[3] <= rect[1]:
@@ -976,15 +976,15 @@ def _protect_ordinary_ink(layer, boxes, own, close_image):
     for box in boxes:
         x, y, width, max_height = (box[key] for key in ("x", "y", "width", "maxHeight"))
         bottom = y + max_height
-        for rect in (
-            (0, top, CARD_WIDTH, y),
-            (0, y, x, bottom),
-            (x, y, x + width, bottom),
-            (x + width, y, CARD_WIDTH, bottom),
-        ):
-            protect(rect)
+        if protected_ink:
+            protect((0, top, CARD_WIDTH, y))
+            protect((0, y, x, bottom))
+            protect((x + width, y, CARD_WIDTH, bottom))
+        if effect_outline:
+            protect((x, y, x + width, bottom))
         top = bottom
-    protect((0, top, CARD_WIDTH, CARD_HEIGHT))
+    if protected_ink:
+        protect((0, top, CARD_WIDTH, CARD_HEIGHT))
 
 
 def _styled_link_rating(img: Image.Image) -> Image.Image:
@@ -2277,7 +2277,8 @@ def prepare_checked_ordinary_text(job, front, *, operation, generation, is_curre
 
 
 def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_current,
-                                  frame_opacity, frame_region_opacity=None, background_frame=None, pdf=None):
+                                  frame_opacity, frame_region_opacity=None, background_frame=None,
+                                  effect_outline=None, pdf=None):
     # pdf_builder imports this renderer. Resolve its actual producer only at
     # the checked entry point, after both modules have been initialized.
     from .pdf_builder import Job, prepare_job_face
@@ -2720,6 +2721,8 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             assert_current()
 
         protected_ink = _protected_frame_ink(draw_plan)
+        effect_ink = protected_ink if effect_outline is None else effect_outline
+        outline_ink = protected_ink or effect_ink
         if protected_ink and any(row["input"]["role"] == "statLabel" for row in projection["roles"]):
             ImageDraw.Draw(layer).rectangle((65, 1075, 748, 1076), fill="#111111")
         ink_protected = False
@@ -2728,7 +2731,8 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             nonlocal ink_protected
             assert_current()
             boxes = [row["geometry"] for row in projection["roles"] if row["geometry"]["kind"] == "effect"]
-            _protect_ordinary_ink(layer, boxes, own, close_image)
+            _protect_ordinary_ink(layer, boxes, own, close_image,
+                                  protected_ink=protected_ink, effect_outline=effect_ink)
             assert_current()
             ink_protected = True
 
@@ -2738,13 +2742,13 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             return placement["result"]["row"]["input"]["role"] in ("legacyTitle", "attributeLabel", "diagonalWatermark")
 
         paint_order = placements
-        if protected_ink:
+        if outline_ink:
             paint_order = ([placement for placement in placements if not paints_after_protection(placement)]
                            + [placement for placement in placements if paints_after_protection(placement)])
         for placement in paint_order:
             result = placement["result"]
             try:
-                if protected_ink and not ink_protected and paints_after_protection(placement):
+                if outline_ink and not ink_protected and paints_after_protection(placement):
                     protect_text()
                 if "layout" in result:
                     for measured in placement["paintRows"]:
@@ -2758,7 +2762,7 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
             except (OSError, ValueError, OverflowError) as error:
                 assert_current()
                 raise role_failure(result["row"], "unmeasurable") from error
-        if protected_ink and not ink_protected:
+        if outline_ink and not ink_protected:
             protect_text()
         # A required face can have no visible ink, for example a blank effect.
         # Verify its actual selected face too before reporting source closure.
@@ -4629,7 +4633,9 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         ordinary = acquire(lambda: _prepare_checked_ordinary_text(
             job, front, operation=operation, generation=generation, is_current=child_current,
             frame_opacity=values["frameOpacity"], frame_region_opacity=values.get("frameRegionOpacity"),
-            background_frame=values.get("backgroundFrame"), pdf=pdf))
+            background_frame=values.get("backgroundFrame"),
+            effect_outline=values.get("effectTextOutline") is True if art["mode"] == "overframe" else None,
+            pdf=pdf))
         title = acquire(lambda: _prepare_checked_selected_title(
             job, front, operation=operation, generation=generation, is_current=child_current,
             pattern_identity=material["patternIdentity"] if pdf is None else None,

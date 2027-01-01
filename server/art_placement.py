@@ -43,7 +43,7 @@ _MODE_KEYS = frozenset(("foreground", "background", "frameOpacity"))
 _LAYER_LINKS = {"zoom", "position", "opacity"}
 _ALLOWED_MODE_KEYS = _MODE_KEYS | {
     "frameRegionOpacity", "backgroundColor", "backgroundFrame", "backgroundFrameLinked",
-    "backgroundBorderLinked", "layerLinks", "extendedInitialized",
+    "backgroundBorderLinked", "layerLinks", "extendedInitialized", "effectTextOutline",
 }
 
 BACKGROUND_FRAME_IDS = (
@@ -155,6 +155,7 @@ def is_mode_values(value: Any) -> bool:
         and ("backgroundBorderLinked" not in value or type(value["backgroundBorderLinked"]) is bool)
         and ("layerLinks" not in value or _is_layer_links(value["layerLinks"]))
         and ("extendedInitialized" not in value or value["extendedInitialized"] is True)
+        and ("effectTextOutline" not in value or type(value["effectTextOutline"]) is bool)
     )
 
 
@@ -240,6 +241,8 @@ def validate_group(group: Any) -> list[str]:
             problems.append(f"{mode}.backgroundFrameLinked")
         if "layerLinks" in values and not _is_layer_links(values["layerLinks"]):
             problems.append(f"{mode}.layerLinks")
+        if "effectTextOutline" in values and (mode != "overframe" or type(values["effectTextOutline"]) is not bool):
+            problems.append(f"{mode}.effectTextOutline")
         if "extendedInitialized" in values and values["extendedInitialized"] is not True:
             problems.append(f"{mode}.extendedInitialized")
         if "backgroundBorderLinked" in values and type(values["backgroundBorderLinked"]) is not bool:

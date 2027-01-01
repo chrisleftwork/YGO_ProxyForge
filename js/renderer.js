@@ -944,19 +944,24 @@ function protectInk(ctx, rect = [0, 0, ctx.canvas.width, ctx.canvas.height]) {
   if (rect[2] > 0 && rect[3] > 0) ctx.putImageData(inkContrastPixels(ctx, rect), rect[0], rect[1]);
 }
 
-function protectOrdinaryInk(ctx, boxes) {
-  // Each effect box owns its ink and halo, including on a Pendulum card.
+function protectOrdinaryInk(ctx, boxes, protectedInk, effectOutline) {
+  // The effect rectangles own only their own ink. Protect the rest of the
+  // layer independently, including Pendulum scales and the card's stats.
   let top = 0;
   for (const { x, y, width, maxHeight } of boxes) {
-    for (const rect of [
-      [0, top, CARD_WIDTH, y - top],
-      [0, y, x, maxHeight],
-      [x, y, width, maxHeight],
-      [x + width, y, CARD_WIDTH - x - width, maxHeight],
-    ]) protectInk(ctx, rect);
+    if (protectedInk) {
+      protectInk(ctx, [0, top, CARD_WIDTH, y - top]);
+      protectInk(ctx, [0, y, x, maxHeight]);
+      protectInk(ctx, [x + width, y, CARD_WIDTH - x - width, maxHeight]);
+    }
+    if (effectOutline) protectInk(ctx, [x, y, width, maxHeight]);
     top = y + maxHeight;
   }
-  protectInk(ctx, [0, top, CARD_WIDTH, CARD_HEIGHT - top]);
+  if (protectedInk) protectInk(ctx, [0, top, CARD_WIDTH, CARD_HEIGHT - top]);
+}
+
+function effectTextOutlineFor(art, protectedInk) {
+  return art?.mode === 'overframe' ? art.values.effectTextOutline === true : protectedInk;
 }
 
 /**
@@ -2136,8 +2141,7 @@ function paintSelectedTitle(ctx, title, patternImage, autoColor, makeLayer = tit
   }
 }
 
-function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, frameOpacity) {
-  const protectedInk = needsProtectedInk(plan);
+function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, frameOpacity, protectedInk, effectOutline) {
   const style = getModelFrameStyle(model);
   const compositionTitle = model.cardCategory === 'monster'
     ? COMPOSITION_TITLE_COLORS[model.frameStyle] : undefined;
@@ -2163,7 +2167,7 @@ function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, fram
     else paintName(ctx);
   }
   const target = ctx;
-  if (protectedInk) {
+  if (protectedInk || effectOutline) {
     ctx = inkCanvas(CARD_WIDTH, CARD_HEIGHT).getContext('2d');
     if (!ctx) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
     renderPendulumLayer(ctx, model);
@@ -2293,8 +2297,8 @@ function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, fram
     );
   }
   ctx.restore();
-  if (protectedInk) {
-    protectOrdinaryInk(ctx, fittedTextBoxes(model));
+  if (protectedInk || effectOutline) {
+    protectOrdinaryInk(ctx, fittedTextBoxes(model), protectedInk, effectOutline);
     target.drawImage(ctx.canvas, 0, 0);
   }
   return rowX;
@@ -2665,10 +2669,12 @@ async function prepareCardPaint(
       }
       textView.paintTo(ctx);
     } else {
-      if (!needsProtectedInk(plan)) renderPendulumLayer(ctx, model);
+      const protectedInk = needsProtectedInk(plan);
+      const effectOutline = effectTextOutlineFor(art, protectedInk);
+      if (!protectedInk && !effectOutline) renderPendulumLayer(ctx, model);
       const bottomRowFreeX = renderTextLayer(ctx, model, selectedTitle,
-        selectedTitle ? images.get(selectedTitle.plan.patternId) : null, plan, frameOpacity);
-      renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX, needsProtectedInk(plan));
+        selectedTitle ? images.get(selectedTitle.plan.patternId) : null, plan, frameOpacity, protectedInk, effectOutline);
+      renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX, protectedInk);
     }
     if (!isCurrent()) throw new Error('Artwork source changed during paint');
     // Only the retained owner can copy its scratch paint onto the visible target.
@@ -3195,9 +3201,10 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
     };
     const faceError = (fontId, reason, cause) =>
       new AssetSourceError(fontId, [{ variant: VARIANT_SHARED, reason }], { cause });
+    const protectedInk = needsProtectedInk(planned.front.drawPlan);
     const { fits, headerIcon } = renderOrdinaryProjection(ctx, effective, projection,
-      needsProtectedInk(planned.front.drawPlan), ready.faceFor, assertLayerCurrent, faceError,
-      { allowPreviewOverflow: true, measureOnly });
+      protectedInk, ready.faceFor, assertLayerCurrent, faceError,
+      { allowPreviewOverflow: true, measureOnly, effectOutline: effectTextOutlineFor(effective.art, protectedInk) });
     const layouts = textFitLayouts(effective);
     const fit = fits.map(({ fit }) => {
       const { signature } = layouts.find(({ key }) => key === fit.key);
@@ -3905,7 +3912,7 @@ export async function prepareCheckedSelectedTitle(front, material, assetMode, fr
  * lease or the current shared draft-view registrations.
  */
 function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor, assertCurrent, faceError,
-    { allowPreviewOverflow = false, measureOnly = false } = {}) {
+    { allowPreviewOverflow = false, measureOnly = false, effectOutline = protectedInk } = {}) {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.direction = 'ltr';
@@ -4066,12 +4073,13 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
     ctx.fillStyle = '#111111';
     ctx.fillRect(65, 1075, 684, 2);
   }
+  const outlineInk = protectedInk || effectOutline;
   let inkProtected = false;
   const protectText = () => {
     assertCurrent();
     if (!measureOnly) {
       const boxes = projection.roles.filter(row => row.geometry.kind === 'effect').map(row => row.geometry);
-      protectOrdinaryInk(ctx, boxes);
+      protectOrdinaryInk(ctx, boxes, protectedInk, effectOutline);
     }
     assertCurrent();
     inkProtected = true;
@@ -4080,12 +4088,12 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
   // background. Paint both after the contrast pass, before the watermark.
   const paintsAfterProtection = ({ result }) =>
     ['legacyTitle', 'attributeLabel', 'diagonalWatermark'].includes(result.row.input.role);
-  const paintOrder = protectedInk
+  const paintOrder = outlineInk
     ? [...placements.filter(placement => !paintsAfterProtection(placement)), ...placements.filter(paintsAfterProtection)]
     : placements;
   for (const placement of paintOrder) {
     const { result } = placement;
-    if (protectedInk && !inkProtected && paintsAfterProtection(placement)) {
+    if (outlineInk && !inkProtected && paintsAfterProtection(placement)) {
       protectText();
     }
     if (result.layout) {
@@ -4121,7 +4129,7 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
       paint(result, placement.x, placement.baselineY, placement.scaleX, placement.gapShifts, result.measure.paintRuns);
     }
   }
-  if (protectedInk && !inkProtected) protectText();
+  if (outlineInk && !inkProtected) protectText();
   assertCurrent();
   return { fits: Object.freeze(fits), headerIcon: headerIcon && Object.freeze(headerIcon), bottomRowX };
 }
@@ -4138,7 +4146,7 @@ function checkedRaster(material, paint) {
  * The prepared Open lease and a future click lease each belong to their own
  * operation. This layer has no authority to select or construct either lease.
  */
-export async function prepareCheckedOrdinaryText(front, material) {
+export async function prepareCheckedOrdinaryText(front, material, art = null) {
   const projection = front?.ordinary;
   if (!ordinaryRecord(front) || !ordinaryRecord(front.model) || !Object.isFrozen(material) ||
       !Array.isArray(material?.fronts) || !Object.isFrozen(material.fronts) ||
@@ -4235,7 +4243,8 @@ export async function prepareCheckedOrdinaryText(front, material) {
     if (!ctx) throw new OrdinaryTextUnavailable('ordinary', 'unmeasurable');
     assertCurrent();
     const { fits, headerIcon, bottomRowX } = checkedRaster(material, () =>
-      renderOrdinaryProjection(ctx, front.model, projection, protectedInk, (id) => faces.get(id), assertCurrent, faceError));
+      renderOrdinaryProjection(ctx, front.model, projection, protectedInk, (id) => faces.get(id), assertCurrent, faceError,
+        { effectOutline: effectTextOutlineFor(art, protectedInk) }));
     return Object.freeze({
       front, material, fits, headerIcon, bottomRowX,
       assertCurrent, release,
@@ -4319,6 +4328,7 @@ function assertOrdinaryCheckedArtRecord(record, artPlan, art, rows, pdfPicturesO
   if (art.mode !== group.mode || !sameFields(art.base, base) ||
       !sameFields(art.foreground, group.foreground ?? base) || !sameFields(art.background, group.background) ||
       !sameFrameOpacity(art.values, values) || art.values.backgroundColor !== values.backgroundColor ||
+      art.values.effectTextOutline !== values.effectTextOutline ||
       !sameBackgroundFrame(art.values.backgroundFrame, values.backgroundFrame) ||
       !sameFields(art.values.foreground, values.foreground) || !sameFields(art.values.background, values.background)) {
     throw invalid();
@@ -4829,7 +4839,7 @@ async function composeOwnedCheckedFront(front, material, {
         originals.set(id, prepared);
       }
     }
-    const ordinary = await acquire(() => prepareCheckedOrdinaryText(front, material));
+    const ordinary = await acquire(() => prepareCheckedOrdinaryText(front, material, art));
     const title = await acquire(() => prepareCheckedSelectedTitle(front, material, requested, frameOpacity));
     if (ordinary?.front !== front || ordinary.material !== material ||
         Boolean(title) !== Boolean(sourcePlan.titlePlan) || (title && (title.front !== front || title.material !== material))) {

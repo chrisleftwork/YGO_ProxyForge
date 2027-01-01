@@ -53,7 +53,7 @@ const MODE_KEYS = ['foreground', 'background', 'frameOpacity'];
 export const LAYER_LINKS = Object.freeze(['zoom', 'position', 'opacity']);
 const OPTIONAL_MODE_KEYS = [
   'frameRegionOpacity', 'backgroundColor', 'backgroundFrame', 'backgroundFrameLinked',
-  'backgroundBorderLinked', 'layerLinks', 'extendedInitialized',
+  'backgroundBorderLinked', 'layerLinks', 'extendedInitialized', 'effectTextOutline',
 ];
 
 export const LEGACY_BACKGROUND_FRAME_IDS = Object.freeze([
@@ -167,7 +167,8 @@ export function isModeValues(value) {
     (!Object.hasOwn(value, 'backgroundFrameLinked') || typeof value.backgroundFrameLinked === 'boolean') &&
     (!Object.hasOwn(value, 'backgroundBorderLinked') || typeof value.backgroundBorderLinked === 'boolean') &&
     (!Object.hasOwn(value, 'layerLinks') || isLayerLinks(value.layerLinks)) &&
-    (!Object.hasOwn(value, 'extendedInitialized') || value.extendedInitialized === true);
+    (!Object.hasOwn(value, 'extendedInitialized') || value.extendedInitialized === true) &&
+    (!Object.hasOwn(value, 'effectTextOutline') || typeof value.effectTextOutline === 'boolean');
 }
 
 /** The least opaque visible frame region selects the protected composition sources. */
@@ -221,6 +222,7 @@ const copyMode = (mode) => ({
   ...(Object.hasOwn(mode, 'backgroundBorderLinked') ? { backgroundBorderLinked: mode.backgroundBorderLinked } : {}),
   ...(mode.layerLinks === undefined ? {} : { layerLinks: { ...mode.layerLinks } }),
   ...(mode.extendedInitialized === true ? { extendedInitialized: true } : {}),
+  ...(Object.hasOwn(mode, 'effectTextOutline') ? { effectTextOutline: mode.effectTextOutline } : {}),
 });
 
 /** An independent copy of a group's values (a split copy, a draft, a frozen job) */
@@ -241,7 +243,7 @@ export function sameGroupImages(a, b) {
   const sameMode = (x, y) =>
     sameLayer(x.foreground, y.foreground) && sameLayer(x.background, y.background) &&
     x.backgroundColor === y.backgroundColor && sameBackgroundFrame(x.backgroundFrame, y.backgroundFrame) &&
-    x.backgroundFrameLinked === y.backgroundFrameLinked &&
+    x.backgroundFrameLinked === y.backgroundFrameLinked && x.effectTextOutline === y.effectTextOutline &&
     x.backgroundBorderLinked === y.backgroundBorderLinked && x.extendedInitialized === y.extendedInitialized &&
     (x.layerLinks === undefined || y.layerLinks === undefined ? x.layerLinks === y.layerLinks :
       LAYER_LINKS.every((key) => x.layerLinks[key] === y.layerLinks[key])) && sameFrameOpacity(x, y);
@@ -517,6 +519,10 @@ export function validateImagesRecord(data, { projectVersion, settingsRevision } 
       }
       if (Object.hasOwn(values, 'layerLinks') && !isLayerLinks(values.layerLinks)) {
         bad(`${path}.${mode}.layerLinks`, editGroupId);
+      }
+      if (Object.hasOwn(values, 'effectTextOutline') &&
+          (mode !== 'overframe' || typeof values.effectTextOutline !== 'boolean')) {
+        bad(`${path}.${mode}.effectTextOutline`, editGroupId);
       }
       if (Object.hasOwn(values, 'extendedInitialized') && values.extendedInitialized !== true) {
         bad(`${path}.${mode}.extendedInitialized`, editGroupId);

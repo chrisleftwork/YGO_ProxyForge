@@ -373,6 +373,26 @@ test('background frame linking round-trips independently of its border and place
   ]);
 });
 
+test('Extended Art effect text outline defaults off and survives saved mode values', () => {
+  const group = defaultGroupImages();
+  group.mode = 'overframe';
+  const asRecord = (value) => ({ byEdit: [{ editGroupId: 'group', ...value }] });
+  assert.equal(group.overframe.effectTextOutline ?? false, false);
+  assert.deepEqual(validateImagesRecord(asRecord(group)), []);
+
+  const outlined = cloneGroupImages(group);
+  outlined.overframe.effectTextOutline = true;
+  assert.equal(sameGroupImages(group, outlined), false);
+  const restored = cloneGroupImages(JSON.parse(JSON.stringify(outlined)));
+  assert.equal(sameGroupImages(outlined, restored), true);
+  assert.deepEqual(validateImagesRecord(asRecord(restored)), []);
+
+  restored.overframe.effectTextOutline = 'true';
+  assert.deepEqual(validateImagesRecord(asRecord(restored)), [
+    { path: 'data.byEdit[0].overframe.effectTextOutline', reason: 'value', editGroupId: 'group' },
+  ]);
+});
+
 test('accepted blank, unaccepted blank, generated named base, and uncaptured base stay distinct', async () => {
   const generated = await makeOriginal([51, 52, 53]);
   const group = {
