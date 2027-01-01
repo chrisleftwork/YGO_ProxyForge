@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import math
+from itertools import groupby
 import tempfile
 import threading
 import unicodedata
@@ -84,8 +85,10 @@ ATTR_LABEL_MAX_WIDTH = 80
 
 # Pendulum layout (813x1185 space), matching LAYOUT_CONFIG.pendulum in js/renderer.js
 _PEND_ART = (48, 210, 717, 533)  # top matched to real Pendulum scans
-_PEND_SCALE_X = (84.4, 728)
+_PEND_SCALE_X = (84, 729)
+_STYLED_PEND_SCALE_X = (81, 733)
 _PEND_SCALE_SIZE = 57
+_PEND_SCALE_INK_DESCENT = 1
 _PEND_EFFECT_Y = 899
 _PEND_EFFECT_MAX_H = 160
 
@@ -115,7 +118,8 @@ PENDULUM_SIZES = ("large", "medium", "small")
 PENDULUM_SIZE_OFFSETS = {"large": 0, "medium": 24, "small": 48}
 _PEND_PANEL_TOP = {"large": 737, "medium": 759, "small": 787}
 _PEND_TEXT_INSET = {"large": 15, "medium": 16, "small": 19}
-_PEND_SCALE_BASELINE = {"large": 865, "medium": 849, "small": 873}
+# Match the browser 41px gem, 2px gap and 37px digit envelope.
+_PEND_SCALE_BASELINE = {"large": 850, "medium": 861, "small": 875}
 MAX_LEVEL = 13
 MAX_MANUAL_LINK_RATING = 8
 LINK_MARKER_RECTS = {
@@ -268,14 +272,15 @@ def validate_composition_model(model: dict[str, Any]) -> None:
         raise CompositionModelError("linkRating", "range")
 
 
-def pendulum_geometry(size: str | None = None) -> dict[str, tuple[int, int, int, int] | int]:
+def pendulum_geometry(size: str | None = None, style: str | None = None) -> dict[str, tuple[int, ...] | int]:
     """The C05 art, text and scale geometry, matching pendulumGeometry in js/model.js."""
     size = size if size in PENDULUM_SIZE_OFFSETS else "large"
     ax, ay, aw, ah = _PEND_ART
     panel_top = _PEND_PANEL_TOP[size]
     y = panel_top + _PEND_TEXT_INSET[size]
     return {"art": (ax, ay, aw, ah + PENDULUM_SIZE_OFFSETS[size]),
-            "pendDesc": (129, y, 555, 872 - y), "panelTop": panel_top, "scaleBaselineY": _PEND_SCALE_BASELINE[size]}
+            "pendDesc": (129, y, 555, 872 - y), "panelTop": panel_top, "scaleBaselineY": _PEND_SCALE_BASELINE[size],
+            "scaleCenters": _PEND_SCALE_X if not style or style == "auto" else _STYLED_PEND_SCALE_X}
 
 
 def star_rects(model: dict[str, Any]) -> list[tuple[int, int, int, int]]:
@@ -673,6 +678,20 @@ _PENDULUM_PANEL_RECT = (27, 726, 759, 160)
 _PENDULUM_PANEL_BOTTOM = _PENDULUM_PANEL_RECT[1] + _PENDULUM_PANEL_RECT[3]
 
 
+def _pendulum_panel_rects(size, styled):
+    # Match the visible atlas cap, leaving artwork between the top corners.
+    left, right = (39, 773) if styled else (47, 766)
+    caps = ((64, 751), (65, 749), (67, 747), (69, 745)) if styled else ((68, 746), (69, 745), (70, 744), (71, 743))
+    y = {"large": 726, "medium": 747, "small": 775}[size]
+    rects = []
+    for left_end, right_start in caps[1 if size == "large" else 0:]:
+        height = 2 if left_end == caps[-1][0] else 1
+        rects += [(left, y, left_end - left, height), (right_start, y, right - right_start, height)]
+        y += height
+    rects.append((left, y, right - left, _PENDULUM_PANEL_BOTTOM - y))
+    return tuple(rects)
+
+
 def _paint_pendulum_panel(target, atlas, style, pendulum_size, border):
     x, y, w, h = _PENDULUM_PANEL_RECT
     size = PENDULUM_SIZES.index(pendulum_size or "large")
@@ -964,12 +983,11 @@ def _effect_panel_rects(model, *, lower_only=False):
         main_panel = _EFFECT_PANEL_RECTS["stock"]
     if not is_pendulum:
         return main_panel
+    lower = tuple((x, max(y, _PENDULUM_PANEL_BOTTOM), w, y + h - max(y, _PENDULUM_PANEL_BOTTOM))
+                  for x, y, w, h in main_panel if y + h > _PENDULUM_PANEL_BOTTOM)
     if lower_only:
-        return tuple((x, max(y, _PENDULUM_PANEL_BOTTOM), w, y + h - max(y, _PENDULUM_PANEL_BOTTOM))
-                     for x, y, w, h in main_panel if y + h > _PENDULUM_PANEL_BOTTOM)
-    # Keep the side scale columns with the outline, as in the browser renderer.
-    panel_top = pendulum_geometry(model.get("pendulumSize"))["panelTop"]
-    return ((109, panel_top, 596, main_panel[0][1] - panel_top), *main_panel)
+        return lower
+    return (*_pendulum_panel_rects(model.get("pendulumSize") or "large", styled), *lower)
 
 
 def _frame_region_passes(model, regions, frame_clip):
@@ -981,10 +999,16 @@ def _frame_region_passes(model, regions, frame_clip):
     effect_rects = _effect_panel_rects(model)
     outline_rects = []
     y = top
-    for x, start, w, h in (*title_rects, *effect_rects):
+    for (start, h), band in groupby((*title_rects, *effect_rects), lambda rect: (rect[1], rect[3])):
         if start > y:
             outline_rects.append((left, y, width, start - y))
-        outline_rects.extend(((left, start, x - left, h), (x + w, start, right - x - w, h)))
+        x = left
+        for next_x, _, w, _ in band:
+            if next_x > x:
+                outline_rects.append((x, start, next_x - x, h))
+            x = next_x + w
+        if right > x:
+            outline_rects.append((x, start, right - x, h))
         y = start + h
     outline_rects.append((left, y, width, top + height - y))
     return ((regions["outline"], outline_rects), (regions["title"], title_rects), (regions["effect"], effect_rects))
@@ -1672,6 +1696,12 @@ def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, head
     draw.text((x, y), "]", font=font, fill="#111111", anchor="ls")
 
 
+def _pendulum_scale_ink_bounds(font, text):
+    mask, (x, y) = font.getmask2(text, mode="L", anchor="ls")
+    left, top, right, bottom = mask.getbbox()
+    return left + x, top + y, right + x, bottom + y
+
+
 def render_card_image(
     model: dict[str, Any],
     watermark: dict[str, Any] | None = None,
@@ -1812,11 +1842,15 @@ def render_card_image(
         # An omitted side uses the legacy shared scale; None explicitly leaves that side blank.
         shared_scale = model.get("pendScale")
         scale_font = get_font("pendulum_scale", _PEND_SCALE_SIZE)
-        scale_baseline = pendulum_geometry(model.get("pendulumSize"))["scaleBaselineY"]
-        for sx, key in zip(_PEND_SCALE_X, ("pendScaleLeft", "pendScaleRight")):
+        geometry = pendulum_geometry(model.get("pendulumSize"), model.get("frameStyle"))
+        ink_bottom = geometry["scaleBaselineY"] + _PEND_SCALE_INK_DESCENT
+        for sx, key in zip(geometry["scaleCenters"], ("pendScaleLeft", "pendScaleRight")):
             scale = model.get(key, shared_scale)
             if scale is not None:
-                draw.text((sx, scale_baseline), str(scale), font=scale_font, fill="#111111", anchor="ms")
+                text = str(scale)
+                left, _, right, bottom = _pendulum_scale_ink_bounds(scale_font, text)
+                draw.text((sx - (left + right) / 2, ink_bottom - bottom), text,
+                          font=scale_font, fill="#111111", anchor="ls")
         if model.get("pendDesc"):
             _draw_fitted_text(draw, _fitted_text_boxes(model)[0])
 
@@ -2077,8 +2111,8 @@ def project_ordinary_roles(model: dict, watermark: dict, edition_plan: dict,
                 literal("spellTrapHeader", "typeLine", i + 1, word, dict(shared, partKind="word"))
             literal("spellTrapHeader", "typeLine", len(words) + 1, "]", dict(shared, partKind="close"))
     if model["isPendulum"]:
-        geometry = pendulum_geometry(model["pendulumSize"])
-        for x, role in zip(_PEND_SCALE_X, ("pendScaleLeft", "pendScaleRight")):
+        geometry = pendulum_geometry(model["pendulumSize"], model["frameStyle"])
+        for x, role in zip(geometry["scaleCenters"], ("pendScaleLeft", "pendScaleRight")):
             if model[role] is not None:
                 literal(role, role, 0, str(model[role]), fixed(x, geometry["scaleBaselineY"], _PEND_SCALE_SIZE, "center-baseline"))
         effect("pendDesc", geometry["pendDesc"], 11, 21, False)
@@ -2581,7 +2615,10 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
                 font = face_for(first["fontId"], run_size)
                 try:
                     length = font.getlength(text)
-                    run_left, top, run_right, bottom = font.getbbox(text, anchor="ls", stroke_width=stroke_radius)
+                    if role in ("pendScaleLeft", "pendScaleRight"):
+                        run_left, top, run_right, bottom = _pendulum_scale_ink_bounds(font, text)
+                    else:
+                        run_left, top, run_right, bottom = font.getbbox(text, anchor="ls", stroke_width=stroke_radius)
                 except MemoryError as error:
                     raise role_failure(row, "raster-budget", font_id=first["fontId"]) from error
                 except (OSError, ValueError) as error:
@@ -2853,6 +2890,14 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
                 if "layout" in result:
                     for measured in placement["paintRows"]:
                         paint(result, measured, measured["row"]["measure"]["paintRuns"])
+                elif result["row"]["input"]["role"] in ("pendScaleLeft", "pendScaleRight"):
+                    runs = result["measure"]["paintRuns"]
+                    left = min(run["offsetX"] + run["left"] for run in runs)
+                    right = max(run["offsetX"] + run["right"] for run in runs)
+                    bottom = max(run["bottom"] for run in runs)
+                    g = result["row"]["geometry"]
+                    paint(result, dict(placement, x=g["x"] - (left + right) / 2,
+                                       baselineY=g["y"] + _PEND_SCALE_INK_DESCENT - bottom), runs)
                 else:
                     paint(result, placement, result["measure"]["paintRuns"])
             except OrdinaryTextUnavailable:

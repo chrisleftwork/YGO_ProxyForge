@@ -255,8 +255,8 @@ for (const [finish, sha256] of [
 }
 
 SOURCES.set('border:pendulum-panel', {
-  rel: 'pendulum panels/panels.webp', paired: false, version: 'pendulum-panels-c6e7c8fa6709-v3',
-  digests: { shared: '313f7c2b6fd5505a128ddf0d9cd50b5252608d37138ec7bc726751cea89ee17e' }, appearanceRevision: 3,
+  rel: 'pendulum panels/panels.webp', paired: false, version: 'pendulum-panels-c6e7c8fa6709-v4',
+  digests: { shared: '627774060f60990057b993ff67bb78e5048ed5427c4b0d83d998f57b19eeaa4b' }, appearanceRevision: 3,
 });
 
 const PENDULUM_BACKGROUND_VERSION = 'styled-pendulum-backgrounds-1';

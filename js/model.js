@@ -939,9 +939,13 @@ export const LINK_MARKER_RECTS = Object.freeze({
 // Pendulum box sizes (C08 pendulumSize): the window grows and the panel's top edge moves down by d
 export const PENDULUM_SIZE_OFFSETS = Object.freeze({ large: 0, medium: 24, small: 48 });
 export const PENDULUM_SCALE_FONT_SIZE = 57;
+export const PENDULUM_SCALE_INK_DESCENT = 1;
 const PENDULUM_PANEL_TOP = Object.freeze({ large: 737, medium: 759, small: 787 });
 const PENDULUM_TEXT_INSET = Object.freeze({ large: 15, medium: 16, small: 19 });
-const PENDULUM_SCALE_BASELINE = Object.freeze({ large: 865, medium: 849, small: 873 });
+// The 41px gem, 2px gap and 37px digit envelope form an 80px stack.
+const PENDULUM_SCALE_BASELINE = Object.freeze({ large: 850, medium: 861, small: 875 });
+const PENDULUM_SCALE_X = Object.freeze([84, 729]);
+const STYLED_PENDULUM_SCALE_X = Object.freeze([81, 733]);
 export const PENDULUM_PANEL_SOURCE = 'border:pendulum-panel';
 
 /** floor(value + 0.5): how C05 rounds an edge when integer coordinates are needed */
@@ -963,7 +967,7 @@ export function starRects(model) {
  * The text fits between the scale columns while the surface extends under
  * both of them. Keep the artwork placement coordinates of existing projects.
  */
-export function pendulumGeometry(size = 'large') {
+export function pendulumGeometry(size = 'large', style = 'auto') {
   const matchingSize = Object.hasOwn(PENDULUM_SIZE_OFFSETS, size) ? size : 'large';
   const panelTop = PENDULUM_PANEL_TOP[matchingSize];
   const y = panelTop + PENDULUM_TEXT_INSET[matchingSize];
@@ -972,6 +976,7 @@ export function pendulumGeometry(size = 'large') {
     pendDesc: [129, y, 555, 872 - y],
     panelTop,
     scaleBaselineY: PENDULUM_SCALE_BASELINE[matchingSize],
+    scaleCenters: style == null || style === 'auto' ? PENDULUM_SCALE_X : STYLED_PENDULUM_SCALE_X,
   };
 }
 
@@ -2233,11 +2238,11 @@ function buildOrdinaryRoles(model, watermark, editionPlan, drawPlan, titlePlan, 
     }
   }
   if (model.isPendulum) {
-    const { scaleBaselineY, pendDesc } = pendulumGeometry(model.pendulumSize);
+    const { scaleBaselineY, scaleCenters, pendDesc } = pendulumGeometry(model.pendulumSize, model.frameStyle);
     if (model.pendScaleLeft !== null) literal('pendScaleLeft', 'pendScaleLeft', 0, String(model.pendScaleLeft),
-      fixed(84.4, scaleBaselineY, PENDULUM_SCALE_FONT_SIZE, 'center-baseline'));
+      fixed(scaleCenters[0], scaleBaselineY, PENDULUM_SCALE_FONT_SIZE, 'center-baseline'));
     if (model.pendScaleRight !== null) literal('pendScaleRight', 'pendScaleRight', 0, String(model.pendScaleRight),
-      fixed(728, scaleBaselineY, PENDULUM_SCALE_FONT_SIZE, 'center-baseline'));
+      fixed(scaleCenters[1], scaleBaselineY, PENDULUM_SCALE_FONT_SIZE, 'center-baseline'));
     effect('pendDesc', pendDesc, 11, 21, false);
   }
   if (titlePlan === null) literal('legacyTitle', 'name', 0, model.name, fixed(60, 114, 80, 'left-baseline', 618, 0.76));

@@ -769,9 +769,9 @@ VERSION_OVERRIDES.update({
 # Shared Pendulum surfaces packed from the reference rails and gems.
 PENDULUM_PANEL_SOURCE = 'border:pendulum-panel'
 PENDULUM_PANEL_PATH = 'pendulum panels/panels.webp'
-PENDULUM_PANEL_SHA256 = '313f7c2b6fd5505a128ddf0d9cd50b5252608d37138ec7bc726751cea89ee17e'
+PENDULUM_PANEL_SHA256 = '627774060f60990057b993ff67bb78e5048ed5427c4b0d83d998f57b19eeaa4b'
 VERSION_OVERRIDES[("render", PENDULUM_PANEL_SOURCE)] = (
-    'pendulum-panels-c6e7c8fa6709-v3', {f"assets/{PENDULUM_PANEL_PATH}": PENDULUM_PANEL_SHA256},
+    'pendulum-panels-c6e7c8fa6709-v4', {f"assets/{PENDULUM_PANEL_PATH}": PENDULUM_PANEL_SHA256},
 )
 
 # Shared styled Pendulum bodies packed from the reviewed frame sources.

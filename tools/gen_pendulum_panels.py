@@ -20,6 +20,8 @@ SIZES = ("large", "medium", "small")
 GEOMETRY = {"large": (738, 828, 909, 737), "medium": (738, 813, 877, 759),
             "small": (779, 838, 877, 787)}
 DIVIDER = 877
+SCALE_STACK_HEIGHT = 80  # 41px gem, 2px gap, 36px digit ascent and 1px descent
+SCALE_CENTERS = {False: (84, 729), True: (81, 733)}
 STYLES = ("auto", "raviel", "uria", "hamon", "zarc", "rebirth")
 
 
@@ -102,7 +104,14 @@ def panel_body(frames: Path, style: str, size: str, gems: Image.Image,
     with paper.resize((right - left, TOP + HEIGHT - y), Image.Resampling.LANCZOS) as fill, \
             fill.crop((inside_left - left, 8, inside_right - left, DIVIDER - y)) as inside:
         tile.paste(inside, (inside_left - LEFT, y + 8 - TOP))
-    tile.alpha_composite(gems, (-LEFT, 750 - TOP))
+    # Center the unscaled gems and reserved digit space in the inner scale
+    # boxes. The digits remain text and use these centers in each renderer.
+    gem_y = (y + 8 + DIVIDER - SCALE_STACK_HEIGHT) // 2 - TOP
+    split = gems.width // 2
+    for center, (first, last) in zip(SCALE_CENTERS[wide], ((0, split), (split, gems.width))):
+        with gems.crop((first, 0, last, gems.height)) as half:
+            with half.crop(half.getbbox(alpha_only=True)) as gem:
+                tile.alpha_composite(gem, (center - LEFT - gem.width // 2, gem_y))
     tile.alpha_composite(base)
     tile.alpha_composite(normal)
     clip_exterior(tile, wide)

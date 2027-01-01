@@ -164,9 +164,9 @@ EFFECT_BORDER_SOURCES = {
 }
 
 PENDULUM_PANEL_SOURCE = 'border:pendulum-panel'
-PENDULUM_PANEL_VERSION = 'pendulum-panels-c6e7c8fa6709-v3'
+PENDULUM_PANEL_VERSION = 'pendulum-panels-c6e7c8fa6709-v4'
 PENDULUM_PANEL_PATH = 'pendulum panels/panels.webp'
-PENDULUM_PANEL_SHA256 = '313f7c2b6fd5505a128ddf0d9cd50b5252608d37138ec7bc726751cea89ee17e'
+PENDULUM_PANEL_SHA256 = '627774060f60990057b993ff67bb78e5048ed5427c4b0d83d998f57b19eeaa4b'
 
 PENDULUM_BACKGROUND_VERSION = 'styled-pendulum-backgrounds-1'
 PENDULUM_BACKGROUND_SOURCES = {
@@ -223,8 +223,8 @@ PROTECTED_LINK_SOURCES = {
 PROTECTED_LINK_VARIANT_VERSION = "p05-assets-19e2e9e4508d"
 # Reviewed P08 generated pair. A future regeneration requires an explicit
 # native rebind before optional masters can be admitted.
-NATIVE_OPTIONAL_DECLARATION_SHA256 = "78e32900eb1ea7ec3b0a9f33e34ed0e3aaeb732bc32e009a39a8cc6e6287b21e"
-NATIVE_OPTIONAL_EXPECTATION_SHA256 = "7c00f16b528843e35b1c5c304ddfae5fade836104c77eee30171872e37209f0c"
+NATIVE_OPTIONAL_DECLARATION_SHA256 = "9e61c333577c2a029f5ff149146cbecd0f79384f0573fa3c06146679fc2f9ff1"
+NATIVE_OPTIONAL_EXPECTATION_SHA256 = "0e1a5c03c5ce15807d4cb5c1f10c785ae5e32f1115644379baa9989ad1b1d560"
 PROTECTED_LINK_VARIANT_SOURCES = {
     "frame:link/protected-base": ("frames/link frames/Card-link-protected-base.webp", "2f99a0beaf520b618ea1d4d8419eee146c2220036971525583dfe224db58ba77", "45ee88345e8bd1b647d564ca1bd1c57c699cf58ba14e820dd0eebb7910482372"),
     "icon:link-protected/atk-label": ("icons/link protected/Link-atk-label.webp", "e92d950b3697f359b18f6f436bfb0cf82ecf0c53db283c7fcad27f08168bc8a6", "140220cc39e350e2b9bcea6dbd06f39a788ffd114325b60648d98ab7804955db"),

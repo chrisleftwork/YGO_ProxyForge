@@ -8,6 +8,7 @@ import hashlib
 import io
 import tempfile
 import unittest
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
@@ -24,7 +25,7 @@ from _support import (
     run_probe,
     scratch_app,
 )
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 from reportlab import rl_config
 
 from server import config, renderer
@@ -89,7 +90,7 @@ class FittedTextTest(unittest.TestCase):
                  "isPendulum": True, "frameStyle": "zarc", "pendScaleLeft": 2, "pendScaleRight": 9,
                  "pendDesc": "\n".join(f"Sample {i}" for i in range(6))}
         for size, art_height, text_top, scale_y, lost in (
-            ("large", 533, 752, 865, 0), ("medium", 557, 775, 849, 0), ("small", 581, 806, 873, 1),
+            ("large", 533, 752, 850, 0), ("medium", 557, 775, 861, 0), ("small", 581, 806, 875, 1),
         ):
             with self.subTest(size=size):
                 rendered = dict(model, pendulumSize=size)
@@ -160,6 +161,60 @@ class FittedTextTest(unittest.TestCase):
                 row = next(row for row in renderer.measure_card_text(model) if row["key"] == "pendDesc")
                 self.assertEqual((row["size"], row["capacityMin"], row["lost"], row["tight"], row["omitted"]),
                                  (11, 9, lost, tight, lost * 8))
+
+
+class PendulumPaintTest(unittest.TestCase):
+    def test_effect_opacity_owns_the_exact_panel_footprint(self):
+        atlas = renderer.load_composition_source(renderer.PENDULUM_PANEL_SOURCE)
+        x, y, width, height = renderer._PENDULUM_PANEL_RECT
+        for style in ("auto", "raviel"):
+            for index, size in enumerate(renderer.PENDULUM_SIZES):
+                with self.subTest(style=style, size=size), ExitStack() as stack:
+                    model = {"isPendulum": True, "frameType": "pendulum-effect",
+                             "frameStyle": style, "pendulumSize": size}
+                    passes = renderer._frame_region_passes(model, {"outline": 0, "title": 0, "effect": .5}, None)
+                    masks = []
+                    for _, rects in passes:
+                        mask = stack.enter_context(Image.new("L", (renderer.CARD_WIDTH, renderer.CARD_HEIGHT)))
+                        draw = ImageDraw.Draw(mask)
+                        for left, top, w, h in rects:
+                            draw.rectangle((left, top, left + w - 1, top + h - 1), fill=255)
+                        masks.append(mask)
+                    outline, title, effect = masks
+                    self.assertIsNone(ImageChops.multiply(outline, effect).getbbox())
+                    self.assertEqual(ImageChops.lighter(ImageChops.lighter(outline, title), effect).getextrema(),
+                                     (255, 255))
+
+                    effect_panel = effect.crop((x, y, x + width, y + height))
+                    base_slot = renderer.FRAME_STYLE_KEYS.index(style)
+                    finish_slot = 8 if style == "auto" else 6
+                    for slot in (base_slot, finish_slot, finish_slot + 1):
+                        offset = (slot * 3 + index) * height
+                        tile = atlas.crop((0, offset, width, offset + height)).getchannel("A")
+                        ink = tile.point(lambda a: 255 if a else 0)
+                        if slot == base_slot:
+                            self.assertIsNone(ImageChops.difference(effect_panel, ink).getbbox())
+                        else:
+                            self.assertIsNone(ImageChops.subtract(ink, effect_panel).getbbox())
+
+    def test_scale_stack_fits_its_box_for_every_digit(self):
+        font = renderer.get_font("pendulum_scale", renderer._PEND_SCALE_SIZE)
+        for style, sides in (("auto", ((55, 113), (701, 757))), ("raviel", ((48, 113), (701, 765)))):
+            for size in renderer.PENDULUM_SIZES:
+                geometry = renderer.pendulum_geometry(size, style)
+                top, bottom = geometry["panelTop"] + 8, 877
+                ink_bottom = geometry["scaleBaselineY"] + renderer._PEND_SCALE_INK_DESCENT
+                gem_top = (top + bottom - 80) // 2
+                for center, (edge_left, edge_right) in zip(geometry["scaleCenters"], sides):
+                    with self.subTest(style=style, size=size, center=center):
+                        self.assertLessEqual(abs(center - (edge_left + edge_right) / 2), .5)
+                        self.assertLessEqual(edge_left, center - 26)
+                        self.assertLessEqual(center + 26, edge_right)
+                        self.assertEqual(gem_top + ink_bottom, top + bottom)
+                        for digit in range(14):
+                            left, ink_top, right, lower = renderer._pendulum_scale_ink_bounds(font, str(digit))
+                            self.assertLessEqual(right - left, 2 * min(center - edge_left, edge_right - center))
+                            self.assertGreaterEqual(ink_bottom + ink_top - lower - (gem_top + 41), 2)
 
 
 class DefaultMatchesBaselineTest(unittest.TestCase):

@@ -1833,7 +1833,8 @@ async function installedAppearanceRequirements(need, listed, images, ctx) {
     (['border:artwork-foil', 'border:artwork-platinum'].includes(item.id) &&
       byKey.get(requireKey(item))?.version === 'artwork-trims-c6e7c8fa6709') ||
     (item.id === 'border:pendulum-panel' &&
-      ['pendulum-panels-c6e7c8fa6709', 'pendulum-panels-c6e7c8fa6709-v2'].includes(
+      ['pendulum-panels-c6e7c8fa6709', 'pendulum-panels-c6e7c8fa6709-v2',
+        'pendulum-panels-c6e7c8fa6709-v3'].includes(
         byKey.get(requireKey(item))?.version)));
   const selected = new Set(images.byEdit.map((row) => row[row.mode]?.backgroundFrame?.frame));
   const namePanels = new Set(listed.map(styledFrameOf).filter(Boolean));

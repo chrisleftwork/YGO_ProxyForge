@@ -19,7 +19,7 @@ import {
   sourcesError,
 } from './assets.js';
 import * as assetSources from './assets.js';
-import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError, FRAME_STYLE_KEYS, PENDULUM_SCALE_FONT_SIZE } from './model.js';
+import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError, FRAME_STYLE_KEYS, PENDULUM_SCALE_FONT_SIZE, PENDULUM_SCALE_INK_DESCENT } from './model.js';
 import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isModeValues,
   checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError, frameIsOpaque,
   BACKGROUND_NAME_STRIP_TOP, BACKGROUND_NAME_STRIP_HEIGHT, framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity } from './art_placement.js';
@@ -86,8 +86,6 @@ export const LAYOUT_CONFIG = {
   pendulum: {
     maxFontSize: 21,
     minFontSize: 11,
-    scaleLeftCenterX: 84.4,
-    scaleRightCenterX: 728,
     scaleFontSize: PENDULUM_SCALE_FONT_SIZE,
     scaleFontFamily: '"YGOPendulumScale", "YGOSmallCapsBold", Georgia, serif',
     // Monster text box sits a little lower on Pendulum frames
@@ -1038,14 +1036,10 @@ function effectPanelRects(model, { lowerOnly = false } = {}) {
       style === 'rebirth' ? EFFECT_PANEL_RECTS.rebirth : EFFECT_PANEL_RECTS.styled;
   }
   if (!model.isPendulum) return mainPanel;
-  if (lowerOnly) {
-    return mainPanel.filter(([, y, , h]) => y + h > PENDULUM_PANEL_BOTTOM)
-      .map(([x, y, w, h]) => [x, Math.max(y, PENDULUM_PANEL_BOTTOM), w, y + h - Math.max(y, PENDULUM_PANEL_BOTTOM)]);
-  }
-  // Protect the scale columns as part of the outline. The central Pendulum
-  // effect includes the bevel between its text and the pictures.
-  const { panelTop } = pendulumGeometry(model.pendulumSize);
-  return [[109, panelTop, 596, mainPanel[0][1] - panelTop], ...mainPanel];
+  const lower = mainPanel.filter(([, y, , h]) => y + h > PENDULUM_PANEL_BOTTOM)
+    .map(([x, y, w, h]) => [x, Math.max(y, PENDULUM_PANEL_BOTTOM), w, y + h - Math.max(y, PENDULUM_PANEL_BOTTOM)]);
+  if (lowerOnly) return lower;
+  return [...pendulumPanelRects(model.pendulumSize ?? 'large', styled), ...lower];
 }
 
 function frameRegionPasses(model, regions, frameClip) {
@@ -1059,9 +1053,18 @@ function frameRegionPasses(model, regions, frameClip) {
   // to one pass, so equal opacities cannot stack or leave a gap.
   const outlineRects = [];
   let y = top;
-  for (const [x, start, w, h] of [...titleRects, ...effectRects]) {
+  const panels = [...titleRects, ...effectRects];
+  for (let index = 0; index < panels.length;) {
+    const [, start, , h] = panels[index];
     if (start > y) outlineRects.push([left, y, width, start - y]);
-    outlineRects.push([left, start, x - left, h], [x + w, start, right - x - w, h]);
+    let x = left;
+    // A cap may occupy both sides of one row, leaving artwork between them.
+    do {
+      const [next, , w] = panels[index++];
+      if (next > x) outlineRects.push([x, start, next - x, h]);
+      x = next + w;
+    } while (panels[index]?.[1] === start);
+    if (right > x) outlineRects.push([x, start, right - x, h]);
     y = start + h;
   }
   outlineRects.push([left, y, width, top + height - y]);
@@ -1098,6 +1101,23 @@ const ARTWORK_TRIM_APERTURES = [
 const PENDULUM_PANEL_RECT = [27, 726, 759, 160];
 const PENDULUM_PANEL_BOTTOM = PENDULUM_PANEL_RECT[1] + PENDULUM_PANEL_RECT[3];
 const PENDULUM_PANEL_SIZE_SLOTS = { large: 0, medium: 1, small: 2 };
+
+// Match the atlas's visible cap and panel pixels, including the soft outer
+// rails. The gap between its top corners belongs to the frame, not the box.
+function pendulumPanelRects(size, styled) {
+  const [left, right] = styled ? [39, 773] : [47, 766];
+  const capEdges = styled ? [[64, 751], [65, 749], [67, 747], [69, 745]]
+    : [[68, 746], [69, 745], [70, 744], [71, 743]];
+  let y = { large: 726, medium: 747, small: 775 }[size];
+  const rects = [];
+  for (const [leftEnd, rightStart] of capEdges.slice(size === 'large' ? 1 : 0)) {
+    const h = leftEnd === capEdges.at(-1)[0] ? 2 : 1;
+    rects.push([left, y, leftEnd - left, h], [rightStart, y, right - rightStart, h]);
+    y += h;
+  }
+  rects.push([left, y, right - left, PENDULUM_PANEL_BOTTOM - y]);
+  return rects;
+}
 
 function paintPendulumPanel(ctx, atlas, style, pendulumSize, border) {
   const [x, y, w, h] = PENDULUM_PANEL_RECT;
@@ -1727,27 +1747,26 @@ function drawFittedText(ctx, box) {
 function renderPendulumLayer(ctx, model) {
   if (!model.isPendulum) return;
   const cfg = LAYOUT_CONFIG.pendulum;
-  const { scaleBaselineY } = pendulumGeometry(model.pendulumSize);
+  const { scaleBaselineY, scaleCenters } = pendulumGeometry(model.pendulumSize, model.frameStyle);
 
   // An omitted side uses the legacy shared scale; null explicitly leaves that side blank.
-  const leftScale = model.pendScaleLeft === undefined ? model.pendScale : model.pendScaleLeft;
-  const rightScale = model.pendScaleRight === undefined ? model.pendScale : model.pendScaleRight;
-  if (leftScale !== null && leftScale !== undefined) {
-    ctx.save();
+  const scales = [model.pendScaleLeft, model.pendScaleRight];
+  ctx.save();
+  try {
     ctx.fillStyle = '#111111';
     ctx.font = `${cfg.scaleFontSize}px ${cfg.scaleFontFamily}`;
-    ctx.textAlign = 'center';
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(String(leftScale), cfg.scaleLeftCenterX, scaleBaselineY);
-    ctx.restore();
-  }
-  if (rightScale !== null && rightScale !== undefined) {
-    ctx.save();
-    ctx.fillStyle = '#111111';
-    ctx.font = `${cfg.scaleFontSize}px ${cfg.scaleFontFamily}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText(String(rightScale), cfg.scaleRightCenterX, scaleBaselineY);
+    for (const [index, side] of scales.entries()) {
+      const value = side === undefined ? model.pendScale : side;
+      if (value === null || value === undefined) continue;
+      const text = String(value);
+      const bounds = ctx.measureText(text);
+      const x = scaleCenters[index] + (bounds.actualBoundingBoxLeft - bounds.actualBoundingBoxRight) / 2;
+      const y = scaleBaselineY + PENDULUM_SCALE_INK_DESCENT - bounds.actualBoundingBoxDescent;
+      ctx.fillText(text, x, y);
+    }
+  } finally {
     ctx.restore();
   }
 
@@ -4219,6 +4238,13 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
       paintOutlinedOrdinaryName(ctx, (target) => {
         paint(result, placement.x, placement.baselineY, placement.scaleX, placement.gapShifts, result.measure.paintRuns, target);
       });
+    } else if (result.row.input.role === 'pendScaleLeft' || result.row.input.role === 'pendScaleRight') {
+      const runs = result.measure.paintRuns;
+      const left = Math.min(...runs.map((run) => run.offsetX + run.left));
+      const right = Math.max(...runs.map((run) => run.offsetX + run.right));
+      const bottom = Math.max(...runs.map(({ drawToken }) => drawToken.descent));
+      const { x, y } = result.row.geometry;
+      paint(result, x - (left + right) / 2, y + PENDULUM_SCALE_INK_DESCENT - bottom, 1, [], runs);
     } else {
       paint(result, placement.x, placement.baselineY, placement.scaleX, placement.gapShifts, result.measure.paintRuns);
     }
