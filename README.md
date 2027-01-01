@@ -179,9 +179,21 @@ Download `YGO-ProxyForge-Portable.zip` from Releases (or clone the repository), 
 - **Windows:** double-click **`Start-Local-Windows.bat`**
 - **macOS / Linux:** from the folder, run `./start-local.sh`. If the script is not executable, run `chmod +x start-local.sh` first.
 
-*(The first launch creates `.venv` and installs the Python packages. That step needs internet access. Later launches start without it. On macOS and Linux, if `uv` is installed, `start-local.sh` makes `.venv` with Python 3.12 through uv, which may download that Python on first start; otherwise it uses your system `python3` (3.10 or newer). `Start-Local-Windows.bat` uses `py -3` or `python` from your PATH and does not use uv.)*
+The first launch creates `.venv` inside the Portable or source folder and installs the Python packages. This setup needs a writable folder and internet access. Later launches can start offline. On macOS and Linux, if `uv` is installed, `start-local.sh` makes `.venv` with Python 3.12 through uv, which may download Python on first start. Otherwise it uses your system `python3` (3.10 or newer). `Start-Local-Windows.bat` uses `py -3` or `python` from your PATH.
 
 The Portable download includes the Hi-Fi files. The `-NoHiFi` version does not; see [Lo-Fi and Hi-Fi](#-lo-fi-and-hi-fi).
+
+### Local artwork cache
+
+The local Python server saves downloaded artwork in your user cache for reuse.
+
+| System | Artwork cache |
+| --- | --- |
+| macOS | `~/Library/Caches/ProxyForge/artworks` |
+| Windows | `%LOCALAPPDATA%\ProxyForge\Cache\artworks` when `LOCALAPPDATA` is an absolute path |
+| Linux | `$XDG_CACHE_HOME/ProxyForge/artworks` when `XDG_CACHE_HOME` is an absolute path, or `~/.cache/ProxyForge/artworks` otherwise |
+
+For a cache on a portable drive or in another location, set `PROXYFORGE_CACHE_DIR` to a writable absolute directory before starting the app. The server creates an `artworks` subfolder when it first saves a valid image. If the cache path is invalid or its storage is unavailable, the local server still starts and renders artwork it can fetch or already has available. The console reports a cache problem once per launch.
 
 ### Saved settings follow the address
 
@@ -199,7 +211,7 @@ Updates and language changes preserve your manual name, type line, effect text a
 
 Once you’ve set up the local app, you can open a saved project, edit it and export PDFs offline.
 
-- Card search, catalog sync, online text checks and remote artwork require internet access.
+- Card search, catalog sync, online text checks and downloading uncached remote artwork require internet access.
 - The Portable first launch needs internet access to install its Python packages (see above).
 
 ---

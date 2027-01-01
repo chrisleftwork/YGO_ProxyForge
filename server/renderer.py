@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import math
+import tempfile
 import threading
 import unicodedata
 from collections import OrderedDict, deque
@@ -501,7 +502,8 @@ def composition_sources(model: dict[str, Any], watermark: dict[str, Any] | None 
     return [asset_id for asset_id, _ in composition_source_entries(model, watermark, frame_opacity, frame_region_opacity, background_frame)]
 
 
-_LOCK = threading.Lock()
+_ARTWORK_CACHE_WARNING_LOCK = threading.Lock()
+_artwork_cache_warned = False
 _HTTP_SESSION = requests.Session()
 _HTTP_SESSION.headers.update({"User-Agent": "YGO-ProxyForge-Local/1.0"})
 
@@ -1035,9 +1037,59 @@ def decode_data_url_image(data_url: str) -> Image.Image | None:
     try:
         _, b64 = data_url.split(",", 1)
         raw = base64.b64decode(b64)
-        return Image.open(io.BytesIO(raw)).convert("RGBA")
     except Exception:
         return None
+    return _decode_artwork_bytes(raw)
+
+
+def _decode_artwork_bytes(raw: bytes) -> Image.Image | None:
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            return image.convert("RGBA")
+    except Exception:
+        return None
+
+
+def _warn_artwork_cache_unavailable() -> None:
+    global _artwork_cache_warned
+    with _ARTWORK_CACHE_WARNING_LOCK:
+        if _artwork_cache_warned:
+            return
+        _artwork_cache_warned = True
+    _LOG.warning("Artwork caching is unavailable. Rendering can continue with artwork it can load. "
+                 "Check cache folder permissions and free disk space, or set PROXYFORGE_CACHE_DIR "
+                 "to a writable absolute directory.")
+
+
+def _read_cached_artwork(cache_path: Path) -> Image.Image | None:
+    try:
+        raw = cache_path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        _warn_artwork_cache_unavailable()
+        return None
+    return _decode_artwork_bytes(raw)
+
+
+def _write_cached_artwork(cache_path: Path, raw: bytes) -> None:
+    temporary_path = None
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=cache_path.parent, prefix=".artwork-", suffix=".tmp",
+                                         delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(raw)
+        temporary_path.replace(cache_path)
+        temporary_path = None
+    except (OSError, ValueError):
+        _warn_artwork_cache_unavailable()
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                _warn_artwork_cache_unavailable()
 
 
 def load_artwork_image(url: str, fallback_url: str = "") -> Image.Image | None:
@@ -1046,23 +1098,29 @@ def load_artwork_image(url: str, fallback_url: str = "") -> Image.Image | None:
     if url.startswith("data:image/"):
         return decode_data_url_image(url)
 
-    for candidate in [u for u in (url, fallback_url) if u]:
-        key = hashlib.sha256(candidate.encode("utf-8")).hexdigest()
-        cache_path = ARTWORK_CACHE_DIR / f"{key}.img"
-        if cache_path.exists():
-            try:
-                with Image.open(cache_path) as im:
-                    return im.convert("RGBA")
-            except Exception:
-                pass
+    cache_dir = ARTWORK_CACHE_DIR
+    if cache_dir is None:
+        _warn_artwork_cache_unavailable()
+
+    for candidate in filter(None, (url, fallback_url)):
+        cache_path = None
+        if cache_dir is not None:
+            key = hashlib.sha256(candidate.encode("utf-8")).hexdigest()
+            cache_path = cache_dir / f"{key}.img"
+            image = _read_cached_artwork(cache_path)
+            if image is not None:
+                return image
         try:
             resp = _HTTP_SESSION.get(candidate, timeout=15)
             resp.raise_for_status()
-            with _LOCK:
-                cache_path.write_bytes(resp.content)
-            return Image.open(io.BytesIO(resp.content)).convert("RGBA")
+            raw = resp.content
         except Exception:
             continue
+        image = _decode_artwork_bytes(raw)
+        if image is not None:
+            if cache_path is not None:
+                _write_cached_artwork(cache_path, raw)
+            return image
     return None
 
 

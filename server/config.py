@@ -10,16 +10,48 @@ from typing import Any
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
     ROOT_DIR = Path(sys._MEIPASS)
-    CACHE_DIR = Path(sys.executable).resolve().parent / "cache"
 else:
     ROOT_DIR = Path(__file__).resolve().parent.parent
-    CACHE_DIR = ROOT_DIR / "cache"
 
 CLIENT_DIR = ROOT_DIR
 ASSETS_DIR = ROOT_DIR / "assets"
-ARTWORK_CACHE_DIR = CACHE_DIR / "artworks"
 
-ARTWORK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+def _absolute_cache_path(value: str | None) -> Path | None:
+    if not value or "\0" in value:
+        return None
+    path = Path(value)
+    return path if path.is_absolute() else None
+
+
+def _artwork_cache_dir() -> Path | None:
+    override = os.environ.get("PROXYFORGE_CACHE_DIR")
+    if override is not None:
+        base = _absolute_cache_path(override)
+        return base / "artworks" if base is not None else None
+
+    if sys.platform == "win32":
+        base = _absolute_cache_path(os.environ.get("LOCALAPPDATA"))
+        return base / "ProxyForge" / "Cache" / "artworks" if base is not None else None
+
+    if sys.platform != "darwin":
+        base = _absolute_cache_path(os.environ.get("XDG_CACHE_HOME"))
+        if base is not None:
+            return base / "ProxyForge" / "artworks"
+
+    if os.environ.get("HOME") == "":
+        return None
+    try:
+        home = _absolute_cache_path(str(Path.home()))
+    except (OSError, RuntimeError):
+        home = None
+    if home is None or home == home.parent:
+        return None
+    base = home / "Library" / "Caches" if sys.platform == "darwin" else home / ".cache"
+    return base / "ProxyForge" / "artworks"
+
+
+ARTWORK_CACHE_DIR = _artwork_cache_dir()
 
 CARD_WIDTH = 813
 CARD_HEIGHT = 1185
