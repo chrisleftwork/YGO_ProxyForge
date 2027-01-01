@@ -72,7 +72,7 @@ const SOURCE_KEYS = ['origin', 'attachmentId'];
 const BASE_KEYS = ['artworkId', 'attachmentId'];
 const CONVERTED_BASE_KEYS = [...BASE_KEYS, 'provenance'];
 const ROW_KEYS = ['editGroupId', ...GROUP_KEYS];
-export const TEXT_OUTLINE_FIELDS = Object.freeze(['pendScale', 'edition', 'setCode', 'passcode', 'watermarkText']);
+export const TEXT_OUTLINE_FIELDS = Object.freeze(['typeLine', 'pendScale', 'atk', 'def', 'edition', 'setCode', 'passcode', 'watermarkText']);
 
 const validTextOutlines = (value) => isRecord(value) && Object.keys(value).every(
   (key) => TEXT_OUTLINE_FIELDS.includes(key) && typeof value[key] === 'boolean');

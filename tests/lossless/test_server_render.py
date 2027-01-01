@@ -35,7 +35,7 @@ from server.config import (
     RequiredAssetUnavailableError,
     lossless_asset_paths,
 )
-from server.pdf_builder import build_deck_pdf
+from server.pdf_builder import _checked_freeze, build_deck_pdf
 from server.renderer import render_card_image
 
 
@@ -55,6 +55,110 @@ def _with_mode(payload: dict, mode) -> dict:
 
 
 class FittedTextTest(unittest.TestCase):
+    def test_spell_trap_header_outline_is_opt_in_and_leaves_icon_unchanged(self):
+        def compare(paint, icon):
+            baseline = paint({})
+            self.assertIsNone(ImageChops.difference(baseline, paint({"typeLine": False})).getbbox())
+            diff = ImageChops.difference(baseline, paint({"typeLine": True}))
+            bounds = diff.getbbox()
+            self.assertIsNotNone(bounds)
+            self.assertTrue(76 <= bounds[0] < bounds[2] <= 739, bounds)
+            self.assertTrue(130 <= bounds[1] < bounds[3] <= 204, bounds)
+            # The outline applies to the header letters and brackets; the icon remains untouched.
+            self.assertIsNone(diff.crop(icon).getbbox())
+
+        spell, trap = fixture_models()[5:7]
+        for card, asset_mode in ((spell, "standard"), (trap, "lossless")):
+            with self.subTest(category=card["cardCategory"], painter="ordinary"):
+                def paint(outlines):
+                    art = dict(mode="normal", identity=True, foreground=None, background=None, values={
+                        "foreground": dict(zoom=1, dx=0, dy=0, opacity=1),
+                        "frameOpacity": 1, "textOutlines": outlines,
+                    })
+                    return render_card_image(dict(card, art=art), asset_mode=asset_mode).convert("RGB")
+
+                header = renderer._ST_HEADER
+                close_width = renderer.get_font("type_bold", header["font_size"]).getlength("]")
+                right = round(header["right_x"] - close_width - header["closing_gap"])
+                left, top = right - header["icon_size"], header["icon_y"]
+                compare(paint, (left, top, right, top + header["icon_size"]))
+
+        model = dict(spell, attributeLabel=spell["attribute"],
+                     frameStyle="auto", pendulumSize="large", isPendulum=False, isNormalMonster=False,
+                     edition="", editionIsCustom=False, pendDesc="", descSyntax=False, pendDescSyntax=False,
+                     descShrink=False, pendDescShrink=False, passcode="", setCode="", watermarkText="",
+                     atk=None, pendScaleLeft=None, pendScaleRight=None, **{"def": None})
+        watermark = {"mode": "none"}
+        edition = renderer.resolve_edition({"choice": "none", "custom": ""}, {"choice": "none", "custom": ""})
+        opacity = 0.5
+        projection = renderer.plan_checked_ordinary_front(
+            model, watermark, edition, renderer.ordinary_face_policy, title_plan=None, frame_opacity=opacity,
+        )
+        self.assertIn("frameProtection", projection["drawPlan"])
+        front = _checked_freeze(dict(
+            tileId="spell", editGroupId="spell", copyIds=["spell"], model=model, watermark=watermark,
+            editionPlan=edition, **projection,
+        ))
+        image_variants = {sid: "standard" for sid in renderer.composition_sources(model, watermark, opacity)}
+        pack_images = {(sid, variant): renderer.load_composition_source(sid, variant)
+                       for sid, variant in image_variants.items()}
+        font_bytes = {entry["assetId"]: (REPO / entry["identity"]["path"]).read_bytes()
+                      for entry in projection["ordinary"]["sourceEntries"]}
+
+        def paint_checked(outlines):
+            layer = dict(zoom=1, dx=0, dy=0, opacity=1)
+            art = dict(mode="overframe", foreground=None, background=None, values={
+                "foreground": layer, "background": layer, "frameOpacity": opacity,
+                "effectTextOutline": False, "textOutlines": outlines,
+            })
+            image, _, _ = renderer.paint_pdf_front(
+                front, art, image_variants=image_variants, pack_images=pack_images, originals={},
+                font_bytes=font_bytes, check_cancelled=lambda: None,
+            )
+            with image:
+                return image.convert("RGB")
+
+        with self.subTest(category="spell", painter="checked", opacity=opacity):
+            # The icon's center stays unchanged even with checked font metrics.
+            compare(paint_checked, (689, 157, 706, 184))
+
+    def test_attack_and_defense_outlines_are_opt_in_and_independent(self):
+        def paint(card, mode, outlines):
+            art = dict(mode="normal", identity=True, foreground=None, background=None, values={
+                "foreground": dict(zoom=1, dx=0, dy=0, opacity=1),
+                "frameOpacity": 1,
+                "textOutlines": outlines,
+            })
+            return render_card_image(dict(card, art=art), asset_mode=mode).convert("RGB")
+
+        stock, _, _, link, *_ = fixture_models()
+        for name, card, mode in (
+            ("stock", stock, "standard"),
+            ("stock", stock, "lossless"),
+            ("styled", dict(stock, frameStyle="uria"), "lossless"),
+            ("link", link, "standard"),
+            ("styled Link", dict(link, frameStyle="uria"), "lossless"),
+        ):
+            with self.subTest(name=name, mode=mode):
+                baseline = render_card_image(card, asset_mode=mode).convert("RGB")
+                off = paint(card, mode, {"atk": False, "def": False})
+                self.assertIsNone(ImageChops.difference(baseline, off).getbbox())
+                for field, left, label_right, value_left, right in (
+                    ("atk", 410, 503, 511, 589),
+                    ("def", 589, 668, 677, 813),
+                ):
+                    with self.subTest(field=field):
+                        difference = ImageChops.difference(baseline, paint(card, mode, {field: True}))
+                        bounds = difference.getbbox()
+                        if field == "def" and card["frameType"] == "link":
+                            self.assertIsNone(bounds)
+                            continue
+                        self.assertIsNotNone(bounds)
+                        self.assertTrue(left <= bounds[0] < bounds[2] <= right, bounds)
+                        self.assertTrue(1075 <= bounds[1] < bounds[3] <= 1118, bounds)
+                        self.assertIsNotNone(difference.crop((left, 1075, label_right, 1118)).getbbox(), "label")
+                        self.assertIsNotNone(difference.crop((value_left, 1075, right, 1118)).getbbox(), "value")
+
     def test_fractional_fit_and_paint(self):
         pendulum = {"cardCategory": "monster", "frameType": "pendulum-effect", "isPendulum": True}
         effect = {"cardCategory": "monster", "frameType": "effect"}

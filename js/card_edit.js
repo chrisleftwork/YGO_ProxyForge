@@ -1533,21 +1533,23 @@ function refreshEditState() {
   for (const field of FIELDS) {
     const el = fieldEl(field.id);
     if (!el) continue;
-    const edited = field.applies(base) && (Boolean(el.querySelector('[data-text-outline]:checked')) ||
+    const outlined = Boolean(el.querySelector('[data-text-outline]:checked'));
+    const edited = field.applies(base) && ((outlined && (field.id !== 'typeLine' || !dom.typeLineOutline.hidden)) ||
       (CHECKED_MANUAL_KEYS.includes(field.id)
       ? Object.hasOwn(manualDraft, field.id)
       : field.keys.some((k) => !sameValue(values[k], modelValue(untouched, k)))));
     el.classList.toggle('is-edited', edited);
-    anyEdited ||= edited;
+    anyEdited ||= edited || (field.id === 'typeLine' && outlined);
   }
   const { draft } = composition;
   for (const id of COMPOSITION_FIELD_IDS) {
     const el = fieldEl(id);
     if (!el) continue;
-    const edited = !el.hidden && draft.edited(id);
+    const outlined = Boolean(el.querySelector('[data-text-outline]:checked'));
+    const edited = !el.hidden && (outlined || draft.edited(id));
     el.classList.toggle('is-edited', edited);
     // A dormant choice counts too: Reset all clears it
-    anyEdited ||= edited || Object.keys(draft.overrides).length > 0;
+    anyEdited ||= edited || outlined || Object.keys(draft.overrides).length > 0;
   }
   dom.resetAllBtn.disabled = saving || (!anyEdited && !editStore().has(editKeyOf(item))) ||
     Boolean(artOpening && !artOpening.ready);
@@ -1931,6 +1933,7 @@ function showFieldsFor(base, lang) {
   if (isMonster(base)) buildTypeSlots(base, lang);
   // Spell, Trap and Skill type lines are edited as text only
   dom.typeSlotsBox.hidden = !isMonster(base);
+  dom.typeLineOutline.hidden = base.cardCategory !== 'spell' && base.cardCategory !== 'trap';
   for (const field of FIELDS) {
     const el = fieldEl(field.id);
     if (el) el.hidden = !field.applies(base);
@@ -3379,6 +3382,7 @@ export function initCardEditDialog(options) {
   dom.nameStyle.className = 'form-group card-edit-name-style';
   fieldEl('name').after(dom.nameStyle);
   dom.typeLine = $('card-edit-typeline');
+  dom.typeLineOutline = $('card-edit-type-line-outline');
   dom.typeSlotsBox = $('card-edit-type-slots');
   dom.typeRace = $('card-edit-type-race');
   dom.typeRaces = $('card-edit-type-races');

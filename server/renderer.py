@@ -356,12 +356,17 @@ _BAKED_STAT_FRAMES = {
 _STATLESS_AUTO_FRAMES = {"skill", "token-no-stats", "legendary"}
 
 
+def _has_baked_stat_labels(model):
+    frame = model.get("frameType")
+    return frame == "link" or ((model.get("frameStyle") or "auto") == "auto" and frame in _BAKED_STAT_FRAMES)
+
+
 def _frame_opacity_protection(model, frame_opacity, region_mode):
     frame = model.get("frameType")
     if frame_opacity >= 1 or frame == "link":
         return None
     styled = (model.get("frameStyle") or "auto") != "auto"
-    baked_stats = not styled and frame in _BAKED_STAT_FRAMES
+    baked_stats = _has_baked_stat_labels(model)
     stock_statless = not styled and frame in _STATLESS_AUTO_FRAMES
     category = model.get("cardCategory")
     has_independent_ink = (styled and category == "monster") or category in ("spell", "trap")
@@ -969,6 +974,7 @@ def _paste_in_rect(canvas: Image.Image, img: Image.Image, rect) -> None:
 
 _INK_CONTRAST_RADIUS = 2
 _TEXT_OUTLINE_ROLE_FIELDS = {
+    "spellTrapHeader": "typeLine",
     "pendScaleLeft": "pendScale", "pendScaleRight": "pendScale",
     "edition": "edition", "editionWide": "edition", "setCode": "setCode", "passcode": "passcode",
     "bottomWatermark": "watermarkText", "diagonalWatermark": "watermarkText",
@@ -1099,7 +1105,24 @@ def _finish_effect_border(frame, atlas, model):
     return finished
 
 
-def _split_frame_stat_ink(image, plan, own, close_image):
+_BAKED_ATK_BAND = (423, 1081, 86, 28)
+_BAKED_DEF_BAND = (591, 1081, 91, 28)
+_LINK_ATK_LABEL_SOURCE = "icon:link-protected/atk-label"
+
+
+def _baked_stat_ink_bands(model, plan, outlines):
+    if not _has_baked_stat_labels(model) or plan.get("linkProtection"):
+        return []
+    protected_bands = plan.get("frameProtection", {}).get("inkBands", ())
+    bands = [(protected_bands[0], True)] if protected_bands else []
+    if protected_bands or outlines.get("atk") is True:
+        bands.append((_BAKED_ATK_BAND, outlines.get("atk") is True))
+    if model.get("frameType") != "link" and (protected_bands or outlines.get("def") is True):
+        bands.append((_BAKED_DEF_BAND, outlines.get("def") is True))
+    return bands
+
+
+def _split_frame_stat_ink(image, bands, own, close_image):
     # Mirror splitFrameStatInk. Each baked ink band lies between two clean
     # rows of the same paper. Extract black coverage from that local matte.
     size = (CARD_WIDTH, CARD_HEIGHT)
@@ -1107,7 +1130,7 @@ def _split_frame_stat_ink(image, plan, own, close_image):
     body_pixels = body.load()
     layers = []
     radius = _INK_CONTRAST_RADIUS
-    for x, y, width, height in plan["inkBands"]:
+    for (x, y, width, height), outlined in bands:
         ink = own(Image.new("RGBA", (width + 2 * radius, height + 2 * radius)))
         ink_pixels = ink.load()
         visible_ink = False
@@ -1133,10 +1156,12 @@ def _split_frame_stat_ink(image, plan, own, close_image):
                 body_pixels[px, py] = (*paper, 255)
         if not visible_ink:
             raise OrdinaryTextUnavailable("art", "protected-frame-unavailable")
-        halo = _ink_contrast_halo(ink, own, close_image)
-        halo.alpha_composite(ink)
-        close_image(ink)
-        layers.append((halo, (x - radius, y - radius)))
+        if outlined:
+            halo = _ink_contrast_halo(ink, own, close_image)
+            halo.alpha_composite(ink)
+            close_image(ink)
+            ink = halo
+        layers.append((ink, (x - radius, y - radius)))
     return body, layers
 
 
@@ -1712,7 +1737,8 @@ def _draw_squeezed_words(
     return width * squeeze
 
 
-def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, header_text: str, icon_img) -> None:
+def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, header_text: str, icon_img,
+                            *, outlined=False) -> None:
     """Draws "[ Spell Card (icon) ]" letter by letter so tracking and gaps match the reference
     cards. Without words, the brackets go around the icon alone; without words or icon, nothing is
     drawn. Words too long for the card are narrowed to start at left_x; brackets and icon keep
@@ -1735,30 +1761,38 @@ def _draw_spell_trap_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, head
     fixed_w = open_w + cfg["bracket_gap"] + tail_w + close_w
     squeeze = min(1.0, (cfg["right_x"] - cfg["left_x"] - fixed_w) / words_w) if words_w > 0 else 1.0
     x = cfg["right_x"] - (open_w + cfg["bracket_gap"] + words_w * squeeze + tail_w + close_w)
-    y = cfg["baseline_y"]
-
-    draw.text((x, y), "[", font=font, fill="#111111", anchor="ls")
-    x += open_w + cfg["bracket_gap"]
-    if squeeze < 1:
-        x += _draw_squeezed_words(canvas, draw, words, x, y, font, squeeze)
-    else:
-        for i, word in enumerate(words):
-            if i:
-                x += cfg["word_gap"] + cfg["tracking"]
-            for j, ch in enumerate(word):
-                if j:
-                    x += cfg["tracking"]
-                _draw_text(draw, (x, y), ch, font, "#111111", "ls")
-                x += _text_length(draw, ch, font)
+    # Compose only the words and brackets into the outline layer.
+    with ExitStack() as stack:
+        top = cfg["baseline_y"] - 2 * cfg["font_size"] if outlined else 0
+        text = stack.enter_context(Image.new("RGBA", (CARD_WIDTH, 3 * cfg["font_size"]))) if outlined else canvas
+        text_draw = ImageDraw.Draw(text) if outlined else draw
+        y = cfg["baseline_y"] - top
+        text_draw.text((x, y), "[", font=font, fill="#111111", anchor="ls")
+        x += open_w + cfg["bracket_gap"]
+        if squeeze < 1:
+            x += _draw_squeezed_words(text, text_draw, words, x, y, font, squeeze)
+        else:
+            for i, word in enumerate(words):
+                if i:
+                    x += cfg["word_gap"] + cfg["tracking"]
+                for j, ch in enumerate(word):
+                    if j:
+                        x += cfg["tracking"]
+                    _draw_text(text_draw, (x, y), ch, font, "#111111", "ls")
+                    x += _text_length(text_draw, ch, font)
+        if icon_img is not None:
+            icon_x = int(round(x + cfg["icon_gap"]))
+            x += cfg["icon_gap"] + cfg["icon_size"] + cfg["closing_gap"]
+        else:
+            x += cfg["bracket_gap"]
+        text_draw.text((x, y), "]", font=font, fill="#111111", anchor="ls")
+        if outlined:
+            _composite_text_ink(canvas, text, (0, top), True)
     if icon_img is not None:
-        x += cfg["icon_gap"]
         size = cfg["icon_size"]
-        icon = icon_img.resize((size, size), Image.Resampling.LANCZOS)
-        canvas.paste(icon, (int(round(x)), cfg["icon_y"]), icon)
-        x += size + cfg["closing_gap"]
-    else:
-        x += cfg["bracket_gap"]
-    draw.text((x, y), "]", font=font, fill="#111111", anchor="ls")
+        with icon_img.resize((size, size), Image.Resampling.LANCZOS) as icon:
+            canvas.paste(icon, (icon_x, cfg["icon_y"]), icon)
+
 
 
 def _pendulum_scale_ink_bounds(font, text):
@@ -1838,16 +1872,21 @@ def render_card_image(
     texture = sources.get(_artwork_trim_source_id(plan["border"]))
     frame_img = _ordinary_frame_surface(sources[plan["frame"]], texture, plan, model,
                                         sources.get(plan.get("styledNameBox")), sources.get(plan.get("pendulumPanel")))
-    if plan.get("effectBorder"):
-        with _finish_effect_border(frame_img, sources[plan["effectBorder"]], model) as finished:
-            canvas.paste(finished, (0, 0), finished)
-    else:
+    with ExitStack() as frame_layers:
+        if plan.get("effectBorder"):
+            frame_img = frame_layers.enter_context(_finish_effect_border(frame_img, sources[plan["effectBorder"]], model))
+        stat_bands = _baked_stat_ink_bands(model, plan, outlines)
+        stat_ink = ()
+        if stat_bands:
+            frame_img, stat_ink = _split_frame_stat_ink(
+                frame_img, stat_bands, frame_layers.enter_context, Image.Image.close)
         canvas.paste(frame_img, (0, 0), frame_img)
+        if plan["border"]:
+            canvas.paste(sources[plan["border"]], (0, 0), sources[plan["border"]])
+        for ink_layer, position in stat_ink:
+            canvas.alpha_composite(ink_layer, position)
 
-    # 3. Outer border finish (the normal border is the frame's own), Link markers and rating, the
-    # Attribute and its label, then the stars or the Spell/Trap header and icon
-    if plan["border"]:
-        canvas.paste(sources[plan["border"]], (0, 0), sources[plan["border"]])
+    # 3. Link markers and rating, Attribute and its label, then stars or Spell/Trap header and icon
     if plan["donor"]:
         # A baked Link with a manual rating: the digit box comes from a frame that prints that rating
         x, y, w, h = plan["donor"]["rect"]
@@ -1889,7 +1928,7 @@ def render_card_image(
         header_text = model.get("typeLine") or model.get("spellTrapHeader") or ""
         icon_img = sources[plan["spellTrapIcon"]] if plan["spellTrapIcon"] else None
         # Empty words keep the brackets around a chosen icon; with no icon either, nothing prints
-        _draw_spell_trap_header(canvas, draw, header_text, icon_img)
+        _draw_spell_trap_header(canvas, draw, header_text, icon_img, outlined=outlines.get("typeLine") is True)
     # Skill cards and non-monster Tokens print no attribute, Level or header (Skill: the type line goes
     # in the text box)
 
@@ -1965,19 +2004,22 @@ def render_card_image(
         # statless variant. Link's styled surface already carries the ATK and LINK- labels.
         if composition_title is not None and frame_type not in ("link", "legendary"):
             draw.rectangle((65, 1075, 748, 1076), fill="#111111")
-            draw.text((506, 1106), "ATK/", font=stats_font, fill="#111111", anchor="rs")
-            draw.text((672, 1106), "DEF/", font=stats_font, fill="#111111", anchor="rs")
-        if model.get("atk") is not None:
+            for field, label, x in (("atk", "ATK/", 506), ("def", "DEF/", 672)):
+                paint_text(field, (x - 90, 1068, x + 4, 1118),
+                           lambda target, ox, oy: ImageDraw.Draw(target).text(
+                               (x - ox, 1106 - oy), label, font=stats_font, fill="#111111", anchor="rs"))
+        for field, x, width in (("atk", 510, 84 if frame_type == "link" else 75), ("def", 676, 68)):
+            if model.get(field) is None:
+                continue
+            text = str(model[field])
             if composition_title is not None:
-                width = 84 if frame_type == "link" else 75
-                _draw_compressed_text(canvas, str(model["atk"]), 510, 1106, width, stats_font, "#111111", anchor="ls")
+                paint_text(field, (x - 4, 1068, x + width + 4, 1118),
+                           lambda target, ox, oy: _draw_compressed_text(
+                               target, text, x - ox, 1106 - oy, width, stats_font, "#111111", anchor="ls"))
             else:
-                draw.text((510, 1106), str(model["atk"]), font=stats_font, fill="#111111", anchor="ls")
-        if model.get("def") is not None:
-            if composition_title is not None:
-                _draw_compressed_text(canvas, str(model["def"]), 676, 1106, 68, stats_font, "#111111", anchor="ls")
-            else:
-                draw.text((676, 1106), str(model["def"]), font=stats_font, fill="#111111", anchor="ls")
+                paint_text(field, (x - 4, 1068, CARD_WIDTH, 1118),
+                           lambda target, ox, oy: ImageDraw.Draw(target).text(
+                               (x - ox, 1106 - oy), text, font=stats_font, fill="#111111", anchor="ls"))
 
     # Bottom row from the left: the passcode (Skill cards have none), then on Pendulum frames the
     # edition, each narrowed to its width, 24 px apart (mirrors renderTextLayer in js/renderer.js)
@@ -2860,8 +2902,9 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
         def paint(result, placement, runs):
             row, g = result["row"], result["row"]["geometry"]
             role = row["input"]["role"]
+            outline_field = row["field"] if role in ("statValue", "statLabel") else _TEXT_OUTLINE_ROLE_FIELDS.get(role)
             outlined = (effect_ink if g["kind"] == "effect" or role == "typeLine"
-                        else outlines.get(_TEXT_OUTLINE_ROLE_FIELDS.get(role)) is True)
+                        else outlines.get(outline_field) is True)
             x, baseline, scale = placement["x"], placement["baselineY"], placement["scaleX"]
             if not all(math.isfinite(v) for v in (x, baseline, scale)) or scale <= 0:
                 raise role_failure(row, "unmeasurable")
@@ -2970,7 +3013,8 @@ def _prepare_checked_ordinary_text(job, front, *, operation, generation, is_curr
         def paints_after_protection(placement):
             row = placement["result"]["row"]
             role = row["input"]["role"]
-            return (row["geometry"]["kind"] == "effect" or role in ("typeLine", "legacyTitle", "attributeLabel")
+            return (row["geometry"]["kind"] == "effect"
+                    or role in ("typeLine", "legacyTitle", "attributeLabel", "statValue", "statLabel")
                     or role in _TEXT_OUTLINE_ROLE_FIELDS)
 
         paint_order = placements
@@ -5003,7 +5047,7 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         frame_regions = plan.get("frameRegions")
         frame_clip = (frame_protection or protection or {}).get("frameClip")
         frame_opacity = frame_planning_opacity(values)
-        stat_ink = ()
+        outlines = values.get("textOutlines", {})
         trim_id = _artwork_trim_source_id(plan["border"])
         texture = source(trim_id) if trim_id else None
         name_box = plan.get("styledNameBox")
@@ -5025,14 +5069,14 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                 effect_frame = own(_finish_effect_border(full_frame, source(effect_border), model))
                 full_frame = effect_frame
             complete(effect_border)
+        stat_bands = _baked_stat_ink_bands(model, plan, outlines)
+        stat_ink = ()
+        if stat_bands:
+            full_frame, stat_ink = _split_frame_stat_ink(full_frame, stat_bands, own, close_image)
         if frame_clip is None and frame_regions is None:
             draw_image(full_frame, OVERFRAME_RECT, frame_opacity)
             complete(plan["frame"])
         else:
-            owns_frame = False
-            if frame_protection and frame_protection["inkBands"]:
-                full_frame, stat_ink = _split_frame_stat_ink(full_frame, frame_protection, own, close_image)
-                owns_frame = True
             isolated_pendulum = False
             if frame_regions is not None and any(value != frame_opacity for value in frame_regions.values()):
                 isolated_pendulum = panel_atlas is not None and frame_regions["effect"] != frame_regions["outline"]
@@ -5053,9 +5097,9 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
                     _paint_pendulum_panel(effect_panel, panel_atlas, model.get("frameStyle"), model.get("pendulumSize"),
                                           plan["border"], (0, 0))
                     draw_image(effect_panel, (x, y, width, height), frame_regions["effect"])
-            if owns_frame:
-                close_image(full_frame)
             complete(plan["frame"])
+        if stat_bands:
+            close_image(full_frame)
         if effect_frame is not None:
             close_image(effect_frame)
         if plan["border"]:
@@ -5073,7 +5117,9 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
         for marker in plan["markers"]:
             draw_source(marker["assetId"], marker["rect"])
         if protection is not None:
-            ink_entries = [plan["digit"], *protection["ink"]]
+            plain_atk = next((entry for entry in protection["ink"] if entry["assetId"] == _LINK_ATK_LABEL_SOURCE),
+                             None) if outlines.get("atk") is not True else None
+            ink_entries = [plan["digit"], *(entry for entry in protection["ink"] if entry is not plain_atk)]
             left = max(0, min(item["rect"][0] for item in ink_entries) - _INK_CONTRAST_RADIUS)
             top = max(0, min(item["rect"][1] for item in ink_entries) - _INK_CONTRAST_RADIUS)
             right = min(CARD_WIDTH, max(item["rect"][0] + item["rect"][2] for item in ink_entries) + _INK_CONTRAST_RADIUS)
@@ -5089,6 +5135,8 @@ def _prepare_checked_front(job, front, material, *, operation, generation, is_cu
             close_image(ink_layer)
             for item in ink_entries:
                 complete(item["assetId"])
+            if plain_atk is not None:
+                draw_source(plain_atk["assetId"], plain_atk["rect"])
         elif plan["digit"]:
             digit = plan["digit"]
             if plan["frame"].startswith("frame:style/"):

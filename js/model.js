@@ -1746,10 +1746,16 @@ const BAKED_STAT_FRAMES = new Set([
 ]);
 const STATLESS_AUTO_FRAMES = new Set(['skill', 'token-no-stats', 'legendary']);
 
+export function hasBakedStatLabels(model) {
+  return model.frameType === 'link' || (
+    (model.frameStyle ?? 'auto') === 'auto' && BAKED_STAT_FRAMES.has(model.frameType)
+  );
+}
+
 function frameOpacityProtection(model, frameOpacity, regionMode) {
   if (frameOpacity >= 1 || model.frameType === 'link') return null;
   const styled = (model.frameStyle ?? 'auto') !== 'auto';
-  const bakedStats = !styled && BAKED_STAT_FRAMES.has(model.frameType);
+  const bakedStats = hasBakedStatLabels(model);
   const stockStatless = !styled && STATLESS_AUTO_FRAMES.has(model.frameType);
   // These faces already draw their details separately. A chosen foil or platinum
   // rim uses the existing path. The default rim also needs an independent pass.

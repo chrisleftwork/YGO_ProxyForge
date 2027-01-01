@@ -396,8 +396,8 @@ test('Extended Art effect text outline defaults off and survives saved mode valu
   ]);
 });
 
-test('scale and printed detail outlines persist independently across artwork modes', () => {
-  const fields = ['pendScale', 'edition', 'setCode', 'passcode', 'watermarkText'];
+test('header, stat, scale, and printed detail outlines persist independently across artwork modes', () => {
+  const fields = ['typeLine', 'atk', 'def', 'pendScale', 'edition', 'setCode', 'passcode', 'watermarkText'];
   const group = defaultGroupImages();
   const asArchive = (value) => ({
     byTile: [{ tileId: 'tile', base: null }],
@@ -428,7 +428,7 @@ test('scale and printed detail outlines persist independently across artwork mod
     }
   }
 
-  for (const textOutlines of [{ edition: 'true' }, { unrelated: true }]) {
+  for (const textOutlines of [{ typeLine: 'true' }, { edition: 'true' }, { unrelated: true }]) {
     assert.deepEqual(validate(asArchive({ ...group, textOutlines })), [
       { path: 'data.byEdit[0].textOutlines', reason: 'value', editGroupId: 'group' },
     ]);
@@ -438,7 +438,7 @@ test('scale and printed detail outlines persist independently across artwork mod
 test('checked front binds its outline flags to the committed group', async () => {
   const fixture = makeCheckedFixture({
     byTile: [{ tileId: 'tile', base: null }],
-    byEdit: [{ editGroupId: 'group', ...defaultGroupImages(), textOutlines: { edition: true } }],
+    byEdit: [{ editGroupId: 'group', ...defaultGroupImages(), textOutlines: { atk: true } }],
     tileGroups: { tile: 'group' },
     originals: [],
   });
@@ -464,7 +464,7 @@ test('checked front binds its outline flags to the committed group', async () =>
   });
 
   await assert.rejects(prepareCheckedFront(front, material(plan)), (error) => error === reachedComposition);
-  const wrongValues = Object.freeze({ ...tile.values, textOutlines: Object.freeze({ setCode: true }) });
+  const wrongValues = Object.freeze({ ...tile.values, textOutlines: Object.freeze({ def: true }) });
   const changed = Object.freeze({ ...plan, tiles: Object.freeze([Object.freeze({ ...tile, values: wrongValues })]) });
   await assert.rejects(prepareCheckedFront(front, material(changed)),
     (error) => error.detail?.role === 'art' && error.detail.reason === 'invalid-owner-material');

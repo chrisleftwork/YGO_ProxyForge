@@ -19,7 +19,7 @@ import {
   sourcesError,
 } from './assets.js';
 import * as assetSources from './assets.js';
-import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, CompositionError, FRAME_STYLE_KEYS, PENDULUM_SCALE_FONT_SIZE, PENDULUM_SCALE_INK_DESCENT } from './model.js';
+import { artRect, artworkTrimSourceId, catalogArtworkSelectionOf, compositionDrawPlan, compositionSourceEntries, pendulumGeometry, validateCompositionModel, selectedTitlePlan, selectedTitleFace, nameRecipeProviderMatches, selectedTitleSharedSourceEntries, selectedTitleProviderRequirement, planCheckedOrdinaryFront, ordinaryPaintStrokeRadius, hasBakedStatLabels, CompositionError, FRAME_STYLE_KEYS, PENDULUM_SCALE_FONT_SIZE, PENDULUM_SCALE_INK_DESCENT } from './model.js';
 import { ArtworkUnavailableError, drawLayer, anchorFor, visiblePart, OVERFRAME_RECT, isModeValues,
   checkedImageReferences, drawingImageBase, pdfFrontArtLayers, ArtStateError, frameIsOpaque,
   BACKGROUND_NAME_STRIP_TOP, BACKGROUND_NAME_STRIP_HEIGHT, framePlanningOpacity, sameBackgroundFrame, sameFrameOpacity, sameTextOutlines, activeModeValues } from './art_placement.js';
@@ -938,8 +938,8 @@ function protectInk(ctx, rect = [0, 0, ctx.canvas.width, ctx.canvas.height]) {
 }
 
 function protectOrdinaryInk(ctx, boxes) {
-  // The effect rectangles own only their own ink. Protect the rest of the
-  // layer independently, including Pendulum scales and the card's stats.
+  // The effect rectangles own only their own ink. Protect the other ink
+  // below the optional glyph layers independently.
   let top = 0;
   for (const { x, y, width, maxHeight } of boxes) {
     protectInk(ctx, [0, top, CARD_WIDTH, y - top]);
@@ -954,6 +954,7 @@ function protectOrdinaryInk(ctx, boxes) {
 // within the same effect box or footer cannot acquire the field's outline.
 const TEXT_OUTLINE_ROLE_FIELDS = {
   pendScaleLeft: 'pendScale', pendScaleRight: 'pendScale',
+  spellTrapHeader: 'typeLine',
   edition: 'edition', editionWide: 'edition', setCode: 'setCode', passcode: 'passcode',
   bottomWatermark: 'watermarkText', diagonalWatermark: 'watermarkText',
 };
@@ -1000,6 +1001,21 @@ function effectTextOutlineFor(art, protectedInk) {
   return art?.mode === 'overframe' ? art.values.effectTextOutline === true : protectedInk;
 }
 
+const BAKED_ATK_BAND = [423, 1081, 86, 28];
+const BAKED_DEF_BAND = [591, 1081, 91, 28];
+const LINK_ATK_LABEL_SOURCE = 'icon:link-protected/atk-label';
+
+function bakedStatInkBands(model, plan, outlines) {
+  if (!hasBakedStatLabels(model) || plan.linkProtection) return [];
+  const divider = plan.frameProtection?.inkBands[0];
+  const bands = divider ? [{ rect: divider, outlined: true }] : [];
+  if (divider || outlines.atk === true) bands.push({ rect: BAKED_ATK_BAND, outlined: outlines.atk === true });
+  if (model.frameType !== 'link' && (divider || outlines.def === true)) {
+    bands.push({ rect: BAKED_DEF_BAND, outlined: outlines.def === true });
+  }
+  return bands;
+}
+
 /**
  * Split the baked black divider and stat labels from a qualified stock
  * frame. Each band has a clean row of the same paper on both sides. Estimate
@@ -1007,12 +1023,12 @@ function effectTextOutlineFor(art, protectedInk) {
  * Keep ordinary paper variation under 10 levels and reject an empty ink band.
  * Coordinates are at C05 size after the selected frame variant is scaled.
  */
-function splitFrameStatInk(frameImg, { inkBands }, makeCanvas) {
+function splitFrameStatInk(frameImg, inkBands, makeCanvas) {
   const body = makeCanvas(CARD_WIDTH, CARD_HEIGHT);
   const bodyCtx = body.getContext('2d', { willReadFrequently: true });
   if (!bodyCtx) throw new OrdinaryTextUnavailable('art', 'protected-frame-unavailable');
   renderFrameLayer(bodyCtx, frameImg);
-  const bands = inkBands.map(([x, y, width, height]) => {
+  const bands = inkBands.map(({ rect: [x, y, width, height], outlined }) => {
     const radius = INK_CONTRAST_RADIUS;
     const layer = makeCanvas(width + 2 * radius, height + 2 * radius);
     const layerCtx = layer.getContext('2d');
@@ -1043,7 +1059,7 @@ function splitFrameStatInk(frameImg, { inkBands }, makeCanvas) {
     if (!visibleInk) throw new OrdinaryTextUnavailable('art', 'protected-frame-unavailable');
     bodyCtx.putImageData(strip, x, y - 1);
     layerCtx.putImageData(ink, radius, radius);
-    protectInk(layerCtx);
+    if (outlined) protectInk(layerCtx);
     return { layer, left: x - radius, top: y - radius };
   });
   return { body, bands };
@@ -1472,7 +1488,7 @@ function finishEffectBorder(frame, atlas, model, makeCanvas) {
   return finished;
 }
 
-function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = inkCanvas) {
+function renderFrameAndBorder(ctx, model, plan, image, opacity, outlines, makeCanvas = inkCanvas) {
   const trim = artworkTrimSourceId(plan.border);
   const texture = trim ? image(trim) : null;
   const panel = plan.pendulumPanel ? image(plan.pendulumPanel) : null;
@@ -1488,7 +1504,8 @@ function renderFrameAndBorder(ctx, model, plan, image, opacity, makeCanvas = ink
     ? finishEffectBorder(frame, image(plan.effectBorder), model, makeCanvas)
     : frame;
   const protection = plan.frameProtection;
-  const stats = protection?.inkBands.length ? splitFrameStatInk(finished, protection, makeCanvas) : null;
+  const inkBands = bakedStatInkBands(model, plan, outlines);
+  const stats = inkBands.length ? splitFrameStatInk(finished, inkBands, makeCanvas) : null;
   const frameClip = (protection ?? plan.linkProtection)?.frameClip;
   const body = stats?.body ?? finished;
   const regions = plan.frameRegions;
@@ -1555,7 +1572,7 @@ function styledLinkRating(img, makeCanvas = null) {
  * of a frame that prints that rating (donor); a layered Link draws one sprite per visible marker
  * in its C05 box and the independent digit. A hidden marker draws nothing.
  */
-function renderLinkLayer(ctx, plan, images, makeRatingCanvas = null) {
+function renderLinkLayer(ctx, plan, images, outlines, makeRatingCanvas = null) {
   const drawIn = (img, [x, y, width, height]) => ctx.drawImage(img, x, y, width, height);
   if (plan.donor) {
     const [x, y, width, height] = plan.donor.rect;
@@ -1570,7 +1587,9 @@ function renderLinkLayer(ctx, plan, images, makeRatingCanvas = null) {
   if (plan.linkProtection) {
     // Keep the genuine rating and label sprites together so their contrast
     // edges sit below all the original ink, without touching marker pixels.
-    const ink = [plan.digit, ...plan.linkProtection.ink];
+    const plainAtk = outlines.atk !== true
+      ? plan.linkProtection.ink.find(({ assetId }) => assetId === LINK_ATK_LABEL_SOURCE) : null;
+    const ink = [plan.digit, ...plan.linkProtection.ink.filter((entry) => entry !== plainAtk)];
     const left = Math.max(0, Math.min(...ink.map(({ rect }) => rect[0])) - INK_CONTRAST_RADIUS);
     const top = Math.max(0, Math.min(...ink.map(({ rect }) => rect[1])) - INK_CONTRAST_RADIUS);
     const right = Math.min(CARD_WIDTH, Math.max(...ink.map(({ rect }) => rect[0] + rect[2])) + INK_CONTRAST_RADIUS);
@@ -1583,6 +1602,7 @@ function renderLinkLayer(ctx, plan, images, makeRatingCanvas = null) {
     }
     protectInk(inkCtx);
     ctx.drawImage(layer, left, top);
+    if (plainAtk) drawIn(images.get(plainAtk.assetId), plainAtk.rect);
     return;
   }
   if (plan.digit) {
@@ -1614,7 +1634,7 @@ function renderAttributeLabel(ctx, labelText, cfg) {
  * Layer 3c: Attribute and its label, Level/Rank stars (monsters, up to 13, see starRects in
  * js/model.js), or the Spell/Trap header + icon.
  */
-function renderIconsLayer(ctx, model, plan, images, ordinaryView = null) {
+function renderIconsLayer(ctx, model, plan, images, ordinaryView, outlines) {
   // Attribute top-right + localized label overlay. None draws neither; a prelettered badge carries
   // its own word, so only one label ever prints
   if (plan.attribute) {
@@ -1635,7 +1655,8 @@ function renderIconsLayer(ctx, model, plan, images, ordinaryView = null) {
     if (icon) ctx.drawImage(images.get(icon.assetId), icon.x, icon.y, icon.width, icon.height);
   } else if (model.cardCategory === 'spell' || model.cardCategory === 'trap') {
     // Spell / Trap header right-aligned under title bar in Small Caps, with optional icon inside brackets
-    drawSpellTrapHeader(ctx, model.typeLine, plan.spellTrapIcon ? images.get(plan.spellTrapIcon) : null);
+    drawSpellTrapHeader(ctx, model.typeLine, plan.spellTrapIcon ? images.get(plan.spellTrapIcon) : null,
+      outlines.typeLine === true);
   }
   // Skill cards have no attribute, Level or header: the type line goes in the text box.
   // Non-monster Tokens print none of them.
@@ -1647,7 +1668,7 @@ function renderIconsLayer(ctx, model, plan, images, ordinaryView = null) {
  * Words too long for the card are narrowed to start at cfg.leftX; brackets and icon keep their
  * size (mirrors _draw_spell_trap_header in server/renderer.py).
  */
-function drawSpellTrapHeader(ctx, typeLine, iconImg) {
+function drawSpellTrapHeader(ctx, typeLine, iconImg, outlined) {
   const cfg = LAYOUT_CONFIG.spellTrapHeader;
   const useNative = cfg.nativeSmallCaps && isFontLoaded('YGOSmallCapsBold');
   const weightPrefix = cfg.fontWeight ? `${cfg.fontWeight} ` : '';
@@ -1680,41 +1701,47 @@ function drawSpellTrapHeader(ctx, typeLine, iconImg) {
   const squeeze = wordsW > 0 ? Math.min(1, (cfg.rightX - cfg.leftX - fixedW) / wordsW) : 1;
   let x = cfg.rightX - (width(open) + cfg.bracketGap + wordsW * squeeze + tailW + width(close));
 
-  ctx.save();
-  ctx.fillStyle = '#111111';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  const draw = (g, scaleX = 1) => {
-    ctx.font = g.font;
-    if (scaleX === 1) {
-      fillTextWithAccents(ctx, g.ch, x, cfg.y);
-    } else {
-      ctx.save();
-      ctx.translate(x, 0);
-      ctx.scale(scaleX, 1);
-      fillTextWithAccents(ctx, g.ch, 0, cfg.y);
-      ctx.restore();
-    }
-    x += measureTextWithAccents(ctx, g.ch) * scaleX;
-  };
-  draw(open);
-  x += cfg.bracketGap;
-  words.forEach((gs, i) => {
-    if (i) x += (cfg.wordGap + cfg.tracking) * squeeze;
-    gs.forEach((g, j) => {
-      if (j) x += cfg.tracking * squeeze;
-      draw(g, squeeze);
-    });
-  });
-  if (iconImg) {
-    x += cfg.iconGap;
-    ctx.drawImage(iconImg, Math.round(x), cfg.iconY, cfg.iconSize, cfg.iconSize);
-    x += cfg.iconSize + cfg.closingGap;
-  } else {
+  let iconX;
+  // Paint the words and brackets together so the icon never contributes to the outline.
+  const bounds = [0, cfg.y - 2 * cfg.fontSize, CARD_WIDTH, cfg.y + cfg.fontSize];
+  paintTextOutline(ctx, outlined, bounds, (ink) => {
+    ink.save();
+    ink.fillStyle = '#111111';
+    ink.textAlign = 'left';
+    ink.textBaseline = 'alphabetic';
+    const draw = (g, scaleX = 1) => {
+      ink.font = g.font;
+      if (scaleX === 1) {
+        fillTextWithAccents(ink, g.ch, x, cfg.y);
+      } else {
+        ink.save();
+        ink.translate(x, 0);
+        ink.scale(scaleX, 1);
+        fillTextWithAccents(ink, g.ch, 0, cfg.y);
+        ink.restore();
+      }
+      x += measureTextWithAccents(ink, g.ch) * scaleX;
+    };
+    draw(open);
     x += cfg.bracketGap;
-  }
-  draw(close);
-  ctx.restore();
+    words.forEach((gs, i) => {
+      if (i) x += (cfg.wordGap + cfg.tracking) * squeeze;
+      gs.forEach((g, j) => {
+        if (j) x += cfg.tracking * squeeze;
+        draw(g, squeeze);
+      });
+    });
+    if (iconImg) {
+      x += cfg.iconGap;
+      iconX = Math.round(x);
+      x += cfg.iconSize + cfg.closingGap;
+    } else {
+      x += cfg.bracketGap;
+    }
+    draw(close);
+    ink.restore();
+  });
+  if (iconImg) ctx.drawImage(iconImg, iconX, cfg.iconY, cfg.iconSize, cfg.iconSize);
 }
 
 /**
@@ -2436,43 +2463,44 @@ function renderTextLayer(ctx, model, selectedTitle, namePatternImage, plan, fram
   // 3. ATK / DEF (Monsters only)
   if (model.cardCategory === 'monster') {
     const cfg = LAYOUT_CONFIG.stats;
-    paintTextOutline(ctx, protectedInk, [61, 1073, 755, 1118], (ctx) => {
-      ctx.save();
+    ctx.save();
+    try {
       const weightPrefix = cfg.fontWeight ? `${cfg.fontWeight} ` : '';
       ctx.font = `${weightPrefix}${cfg.fontSize}px ${cfg.fontFamily}`;
       ctx.fillStyle = '#111111';
-      ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
 
       // The styled monster/Pendulum panel is shared by the semantic types, including statless
       // Legendary. Its stat ink is a separate pass so the disabled stats leave a clean panel.
       // The styled Link surface already carries its own ATK and LINK- labels and separator.
       if (compositionTitle && model.frameType !== 'link' && model.frameType !== 'legendary') {
-        ctx.fillRect(65, 1075, 684, 2);
         ctx.textAlign = 'right';
-        ctx.fillText('ATK/', cfg.atkValueX - 4, cfg.y);
-        ctx.fillText('DEF/', cfg.defValueX - 4, cfg.y);
-        ctx.textAlign = 'left';
-      }
-
-      if (model.atk !== null) {
-        if (compositionTitle) {
-          // Leave the adjacent DEF/ or LINK- label its own ink space on the styled panel.
-          const width = model.frameType === 'link' ? 84 : 75;
-          ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y, width);
-        } else {
-          ctx.fillText(String(model.atk), cfg.atkValueX, cfg.y);
+        paintTextOutline(ctx, protectedInk, [61, 1073, 755, 1078], (ink) => ink.fillRect(65, 1075, 684, 2));
+        for (const [field, label, x] of [
+          ['atk', 'ATK/', cfg.atkValueX - 4], ['def', 'DEF/', cfg.defValueX - 4],
+        ]) {
+          paintTextOutline(ctx, outlines[field], [x - 90, cfg.y - cfg.fontSize - 8, x + 4, cfg.y + 12],
+            (ink) => ink.fillText(label, x, cfg.y));
         }
       }
-      if (model.def !== null) {
-        if (compositionTitle) {
-          ctx.fillText(String(model.def), cfg.defValueX, cfg.y, 68);
-        } else {
-          ctx.fillText(String(model.def), cfg.defValueX, cfg.y);
-        }
+      ctx.textAlign = 'left';
+      // Leave the adjacent DEF/ or LINK- label its own ink space on the styled panel.
+      for (const [field, x, width] of [
+        ['atk', cfg.atkValueX, model.frameType === 'link' ? 84 : 75],
+        ['def', cfg.defValueX, 68],
+      ]) {
+        if (model[field] === null) continue;
+        const text = String(model[field]);
+        paintTextOutline(ctx, outlines[field],
+          [x - 4, cfg.y - cfg.fontSize - 8, compositionTitle ? x + width + 4 : CARD_WIDTH, cfg.y + 12],
+          (ink) => {
+            if (compositionTitle) ink.fillText(text, x, cfg.y, width);
+            else ink.fillText(text, x, cfg.y);
+          });
       }
+    } finally {
       ctx.restore();
-    });
+    }
   }
 
   // 4. Bottom row from the left: the passcode (Skill cards have none), then on Pendulum frames the
@@ -2876,9 +2904,10 @@ async function prepareCardPaint(
       }
     }
     if (!isCurrent()) throw new Error('Artwork source changed during artwork layer');
-    renderFrameAndBorder(ctx, model, plan, (id) => images.get(id), frameOpacity);
-    renderLinkLayer(ctx, plan, images);
-    renderIconsLayer(ctx, model, plan, images, textView);
+    const outlines = art?.values.textOutlines ?? {};
+    renderFrameAndBorder(ctx, model, plan, (id) => images.get(id), frameOpacity, outlines);
+    renderLinkLayer(ctx, plan, images, outlines);
+    renderIconsLayer(ctx, model, plan, images, textView, outlines);
     renderEffectBoxLogoLayer(ctx, plan.logo ? images.get(plan.logo) : null, watermark);
     if (textView) {
       if (styledStats && model.frameType !== 'legendary' && !needsProtectedInk(plan)) {
@@ -2893,7 +2922,6 @@ async function prepareCardPaint(
     } else {
       const protectedInk = needsProtectedInk(plan);
       const effectOutline = effectTextOutlineFor(art, protectedInk);
-      const outlines = art?.values.textOutlines ?? {};
       const bottomRowFreeX = renderTextLayer(ctx, model, selectedTitle,
         selectedTitle ? images.get(selectedTitle.plan.patternId) : null, plan, frameOpacity, protectedInk, effectOutline, outlines);
       renderWatermarkLayer(ctx, model, watermark, bottomRowFreeX, outlines.watermarkText);
@@ -4354,7 +4382,8 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
   const paintsAfterProtection = ({ result }) => {
     const { role } = result.row.input;
     return result.row.geometry.kind === 'effect' || role === 'typeLine' ||
-      role === 'legacyTitle' || role === 'attributeLabel' || Object.hasOwn(TEXT_OUTLINE_ROLE_FIELDS, role);
+      role === 'legacyTitle' || role === 'attributeLabel' || role === 'statValue' || role === 'statLabel' ||
+      Object.hasOwn(TEXT_OUTLINE_ROLE_FIELDS, role);
   };
   const paintOrder = protectedInk
     ? [...placements.filter((item) => !paintsAfterProtection(item)), ...placements.filter(paintsAfterProtection)]
@@ -4371,8 +4400,9 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
       assertCurrent();
       inkProtected = true;
     }
+    const outlineField = role === 'statValue' || role === 'statLabel' ? result.row.field : TEXT_OUTLINE_ROLE_FIELDS[role];
     const outlined = !measureOnly && (g.kind === 'effect' || role === 'typeLine'
-      ? effectOutline : textOutlines[TEXT_OUTLINE_ROLE_FIELDS[role]] === true);
+      ? effectOutline : textOutlines[outlineField] === true);
     const paintRun = (x, baseline, scale, gaps, runs) => {
       const draw = (ink) => paint(result, x, baseline, scale, gaps, runs, ink);
       if (!outlined) return draw(ctx);
@@ -5206,7 +5236,8 @@ async function composeOwnedCheckedFront(front, material, {
     completeImage(plan.backgroundFrame?.body);
     completeImage(plan.backgroundFrame?.border);
     completeImage(artworkTrimSourceId(plan.backgroundFrame?.border));
-    renderFrameAndBorder(ctx, model, plan, image, frameOpacity, makeCanvas);
+    const outlines = art?.values.textOutlines ?? {};
+    renderFrameAndBorder(ctx, model, plan, image, frameOpacity, outlines, makeCanvas);
     completeImage(plan.frame);
     completeImage(plan.styledNameBox);
     completeImage(plan.pendulumPanel);
@@ -5214,7 +5245,7 @@ async function composeOwnedCheckedFront(front, material, {
     completeImage(artworkTrimSourceId(plan.border));
     completeImage(plan.effectBorder);
     assertCurrent();
-    renderLinkLayer(ctx, plan, new Map([...images].map(([id, handle]) => [id, handle.image])), makeCanvas);
+    renderLinkLayer(ctx, plan, new Map([...images].map(([id, handle]) => [id, handle.image])), outlines, makeCanvas);
     completeImage(plan.donor?.assetId);
     for (const marker of plan.markers) completeImage(marker.assetId);
     completeImage(plan.digit?.assetId);

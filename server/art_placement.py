@@ -58,7 +58,7 @@ BACKGROUND_NAME_STRIP_TOP = 45
 BACKGROUND_NAME_STRIP_HEIGHT = 95
 BACKGROUND_FRAME_BORDERS = ("normal", "foil", "platinum")
 _GROUP_KEYS = ("foreground", "background", "mode", "normal", "overframe")
-_TEXT_OUTLINE_FIELDS = {"pendScale", "edition", "setCode", "passcode", "watermarkText"}
+_TEXT_OUTLINE_FIELDS = {"typeLine", "pendScale", "atk", "def", "edition", "setCode", "passcode", "watermarkText"}
 
 
 def _valid_text_outlines(value):
