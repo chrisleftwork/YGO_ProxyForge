@@ -778,12 +778,12 @@ async function captureConvertedBase(doc, tile, base, { operation, signal, requir
       !attachmentFields.every((key) => Object.hasOwn(attachment, key)) || attachment.mime !== 'image/jpeg') {
     refuse('converted-base-owner');
   }
-  const assertCurrent = () => {
-    requireCurrent();
-    if (base.converted !== receipt || !selectedIsCurrent() || receipt.isCurrent() !== true) {
+  const assertCurrent = (sweep) => {
+    requireCurrent(sweep);
+    if (base.converted !== receipt || !selectedIsCurrent() || receipt.isCurrent(sweep) !== true) {
       throw new ArtStateError('changed', { tileId: tile.tileId, reason: 'converted-base-owner' });
     }
-    requireCurrent();
+    requireCurrent(sweep);
   };
   assertCurrent();
   const bytes = receipt.copyBytes();
@@ -825,9 +825,9 @@ export async function prepareLiveDocumentArt(doc, {
       !doc.copies.every(Object.isFrozen) || !Object.isFrozen(doc.editGroups)) {
     throw new ArtStateError('invalid', { reason: 'live-input' });
   }
-  const requireCurrent = () => {
+  const requireCurrent = (sweep) => {
     if (signal.aborted) throw new ArtStateError('cancelled');
-    const current = isCurrent(doc, operation, signal);
+    const current = isCurrent(doc, operation, signal, sweep);
     if (signal.aborted) throw new ArtStateError('cancelled');
     if (current !== true) throw new ArtStateError('changed', { reason: 'owner-association' });
   };
@@ -841,12 +841,12 @@ export async function prepareLiveDocumentArt(doc, {
   const blanks = new Map();
   const sourceAssertions = [];
   const convertedCatalogRows = [];
-  const requireBlank = (tile, covered) => {
+  const requireBlank = (tile, covered, sweep) => {
     if ((!covered && tile.artworkId !== null) || typeof acceptsBlank !== 'function' ||
         acceptsBlank(tile, doc, operation, signal) !== true) {
       throw new ArtStateError('invalid', { tileId: tile.tileId, reason: 'blank-source-unverified' });
     }
-    requireCurrent();
+    requireCurrent(sweep);
   };
   const store = createArtStore();
   const intake = store.holder(`${label}:intake`);
@@ -1005,22 +1005,36 @@ export async function prepareLiveDocumentArt(doc, {
   const ids = [...new Set(plan.references.map((ref) => ref.attachmentId))];
   Object.freeze(convertedCatalogRows);
   let state = 'prepared';
-  const requireState = (expected) => {
+  const requireState = (expected, sweep) => {
     if (state !== expected) throw new ArtStateError('changed', { reason: 'publication-ownership' });
+    requireCurrent(sweep);
+    for (const { tile, covered } of blanks.values()) requireBlank(tile, covered, sweep);
+    for (const assertCurrent of sourceAssertions) assertCurrent(sweep);
+    if (state !== expected) throw new ArtStateError('changed', { reason: 'publication-ownership' });
+  };
+  // Never share a check across events, awaits, editor calls or other readers.
+  // A fresh ungrouped final check catches changes made by a source assertion.
+  const requireEditorPublication = () => {
+    if (!convertedCatalogRows.length && !blanks.size) return requireState('published');
+    let active = true;
+    const sweep = Object.freeze({ get active() { return active; } });
+    try {
+      requireState('published', sweep);
+    } finally {
+      active = false;
+    }
     requireCurrent();
-    for (const { tile, covered } of blanks.values()) requireBlank(tile, covered);
-    for (const assertCurrent of sourceAssertions) assertCurrent();
-    if (state !== expected) throw new ArtStateError('changed', { reason: 'publication-ownership' });
+    if (state !== 'published') throw new ArtStateError('changed', { reason: 'publication-ownership' });
   };
   const publication = Object.freeze({
     doc,
     operation,
     editorSource(tileId, editGroupId, { convertedPlacement } = {}) {
-      requireState('published');
+      requireEditorPublication();
       return art.editorSource(doc, tileId, editGroupId, {
         operation,
         isCurrent() {
-          requireState('published');
+          requireEditorPublication();
           return true;
         },
         acceptsBlank: (id) => blanks.has(id),
@@ -1642,8 +1656,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   const canEditSources = () => editable() && session.artSource?.kind !== 'converted-placement';
   // Placement changes stay in this opening's draft. Intake, preview and Save
   // still need their checked source. Cancel only retires the opening's own read.
-  const canAdjustPlacement = () => editable() || Boolean(session?.keepPlacementWhileWaiting &&
-    !session.closing && session.isOpeningCurrent() === true);
+  const canAdjustPlacement = () => Boolean(session?.keepPlacementWhileWaiting &&
+    !session.closing && session.isOpeningCurrent() === true) || editable();
   const blocked = (opening) => opening.pending > 0 ? 'pending'
     : opening.failure ? 'failed' : opening.intake.blocked();
   const dest = (m = mode()) => (m === 'overframe' ? [...OVERFRAME_RECT] : [...session.normalRect]);

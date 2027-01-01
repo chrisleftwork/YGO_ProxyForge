@@ -7413,7 +7413,7 @@ async function prepareImageFrame(frame, operation, signal, current) {
         if (base?.kind !== 'catalog') return base;
         if (isConvertedImageSource(base)) {
           const retained = acceptedConvertedBaseOf(base);
-          const isCurrent = () => current(frame.doc, operation, signal) &&
+          const isCurrent = (sweep) => current(frame.doc, operation, signal, sweep) &&
             retained !== null && acceptedConvertedBaseOf(base) === retained;
           if (!isCurrent() || tile.kind !== 'catalog' || row.editGroupId !== tile.editGroupId ||
               row.canonicalId !== tile.canonicalId || row.artworkId !== tile.artworkId ||
@@ -7563,9 +7563,19 @@ async function prepareImageFrame(frame, operation, signal, current) {
 async function prepareImagePublication(attempt) {
   const { frame, operation, controller } = attempt;
   const signal = controller.signal;
-  const current = (doc, ownerOperation, ownerSignal) => doc === frame.doc && ownerOperation === operation &&
-    ownerSignal === signal && !signal.aborted && imageFrameIsCurrent(frame) &&
-    (imagePreparation === attempt || imagePublication?.operation === operation);
+  // A fresh private token groups the editor's synchronous source assertions.
+  // The first and final frame checks stay complete. Each nested assertion
+  // still checks ownership, cancellation and its own retained source.
+  const checkedSweeps = new WeakSet();
+  const current = (doc, ownerOperation, ownerSignal, sweep) => {
+    if (doc !== frame.doc || ownerOperation !== operation || ownerSignal !== signal ||
+        signal.aborted || deckDoc !== frame.doc) return false;
+    const grouped = sweep?.active === true;
+    if (!(grouped && checkedSweeps.has(sweep)) && !imageFrameIsCurrent(frame)) return false;
+    if (imagePreparation !== attempt && imagePublication?.operation !== operation) return false;
+    if (grouped) checkedSweeps.add(sweep);
+    return true;
+  };
   let transferred = null;
   try {
     transferred = await prepareImageFrame(frame, operation, signal, current);

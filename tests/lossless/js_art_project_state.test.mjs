@@ -5,8 +5,10 @@ import {
   ArtStateError,
   documentArtFromRecord,
   prepareCheckedDocumentArt,
+  prepareLiveDocumentArt,
 } from '../../js/art_editor.js';
-import { activeModeValues, checkedArtPlan, cloneGroupImages, defaultGroupImages, framePlanningOpacity, isIdentity, sameGroupImages,
+import { appendTiles, createDeck, sequentialIds, tilesOf } from '../../js/deck_state.js';
+import { CONVERTED_CATALOG_PROVENANCE, activeModeValues, checkedArtPlan, cloneGroupImages, defaultGroupImages, framePlanningOpacity, isIdentity, sameGroupImages,
   validateImagesRecord } from '../../js/art_placement.js';
 import { ArtStoreError, createArtIntake, createArtStore } from '../../js/art_sources.js';
 import { attachmentIdOf } from '../../js/project/attachments.js';
@@ -974,4 +976,76 @@ test('ordinary intake maps typed conflict and malformed admission errors to bloc
   intake.close();
   assert.equal(oldIndependent.has(good.id), true);
   oldIndependent.release();
+});
+
+test('converted editor checks visit every receipt within one synchronous sweep and expire even on refusal', async (t) => {
+  const decode = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');
+  t.after(() => {
+    if (decode) Object.defineProperty(globalThis, 'createImageBitmap', decode);
+    else delete globalThis.createImageBitmap;
+  });
+  globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
+  const { bytes, ...attachment } = await makeOriginal(
+    [0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0, 0xff, 0xd9],
+    { mime: 'image/jpeg', widthPx: 1, heightPx: 1 });
+  Object.freeze(attachment);
+  const { doc } = appendTiles(createDeck(), ['101', '102'].map((id) => ({
+    section: 'main', kind: 'catalog', qty: 1, canonicalId: id, artworkId: id,
+  })), sequentialIds());
+  const tiles = tilesOf(doc);
+  const controller = new AbortController();
+  const operation = {};
+  const visits = new Map();
+  let finalChecks = 0;
+  let stale = null;
+  const prepared = await prepareLiveDocumentArt(doc, {
+    operation, signal: controller.signal, groupOf: () => defaultGroupImages(),
+    isCurrent(owner, token, signal, sweep) {
+      if (sweep) {
+        assert.equal(sweep.active, true);
+        if (!visits.has(sweep)) visits.set(sweep, []);
+      } else if (visits.size) {
+        assert.equal([...visits.keys()].at(-1).active, false);
+        finalChecks++;
+      }
+      return owner === doc && token === operation && signal === controller.signal;
+    },
+    baseOf({ tileId, editGroupId, canonicalId, artworkId, copyIds }) {
+      const address = 'https://example.invalid/' + artworkId;
+      const cardJson = { card_images: [{ id: artworkId, image_url_cropped: address }] };
+      return { kind: 'catalog', cardJson, artworkId, address, selectedId: artworkId,
+        converted: Object.freeze({
+          provenance: CONVERTED_CATALOG_PROVENANCE, doc, operation, signal: controller.signal,
+          tileId, editGroupId, canonicalId, artworkId, copyIds, address, attachment,
+          copyBytes: () => bytes.slice(),
+          isCurrent(sweep) {
+            if (sweep) visits.get(sweep).push(tileId);
+            return stale !== tileId;
+          },
+        }) };
+    },
+  });
+  const publication = prepared.transfer(operation);
+  t.after(() => publication.release());
+  const open = () => publication.editorSource(tiles[0].tileId, tiles[0].editGroupId, {
+    convertedPlacement: { attachment, isCurrent: () => true },
+  });
+  assert.equal(visits.size, 0);
+  open();
+  assert.ok(visits.size > 0);
+  assert.equal(finalChecks, visits.size);
+  for (const [sweep, ids] of visits) {
+    assert.equal(sweep.active, false);
+    assert.deepEqual(ids, tiles.map((tile) => tile.tileId));
+  }
+  visits.clear();
+  publication.capture();
+  assert.equal(visits.size, 0);
+  stale = tiles[1].tileId;
+  assert.throws(open, { code: 'changed' });
+  assert.equal(visits.size, 1);
+  assert.equal([...visits.keys()][0].active, false);
+  stale = null;
+  controller.abort();
+  assert.throws(open, { code: 'cancelled' });
 });
