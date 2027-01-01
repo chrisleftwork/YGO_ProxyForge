@@ -673,6 +673,8 @@ test('LL1-F-004: Refetch Token Stats takes the line, then the Replace import is 
   await arrived(rf);
   await respond(lookup, { status: 503, body: 'down' });
   await page.waitFor(`document.getElementById('replace-confirm-modal').open`, 8000, 'the Replace confirmation');
+  assert.equal(await page.eval(`document.getElementById('replace-confirm-details').textContent`),
+    await words('errorNotLoaded', { cards: String(OTHER) }));
   await respond(rf, json(200, { data: [] }));
   await settle(page);
   await page.eval(`document.getElementById('replace-confirm-cancel-btn').click(), true`);
@@ -680,6 +682,82 @@ test('LL1-F-004: Refetch Token Stats takes the line, then the Replace import is 
   await lineShows([await words('tokenStatsRefetched', { tokens: 0, updated: 0 }), await words('importCancelled')],
     'success', 'cancelled import');
   assert.equal(await page.eval('__h.tiles().length'), 1, 'the list is unchanged');
+});
+
+test('F05: partial Replace asks before dropping an edited split copy with an upload', { skip: SKIP }, async () => {
+  await openDeck();
+  const replacementId = 77777772;
+  const replacement = {
+    ...CARD, id: replacementId, name: 'Replacement Fixture',
+    card_images: [{ ...CARD.card_images[0], id: replacementId }],
+  };
+  await page.eval(`localStorage.setItem('ygopro_en_${replacementId}', ${JSON.stringify(JSON.stringify(replacement))})`);
+  await load(`2 ${CARD.id}`, { replace: true });
+  await idle();
+  await settle(page);
+  await page.eval(`document.querySelector('#preview-grid .btn-split').click()`);
+  const editorReady = `document.getElementById('card-edit-modal').open && !document.getElementById('card-edit-save-btn').disabled`;
+  await page.waitFor(editorReady, 10000, 'the split editor');
+  await page.eval(`__h.setValue(document.getElementById('card-edit-name'), 'Independent edit')`);
+  await page.waitFor(editorReady, 10000, 'the split draft can be saved');
+  await page.eval(`document.getElementById('card-edit-save-btn').click()`);
+  const split = '#preview-grid .proxy-card-item:has(.btn-edit-text.is-on)';
+  await page.waitFor(`!document.getElementById('card-edit-modal').open && __h.tiles().length === 2 && !!document.querySelector('${split}')`,
+    10000, 'the edited copy is split');
+  await page.eval(`(async () => {
+    const input = document.querySelector('${split} input[type=file]');
+    const files = new DataTransfer();
+    files.items.add(await __h.photo());
+    input.files = files.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await page.waitFor(`document.querySelector('${split} .btn-reset-art')?.hidden === false`, 10000, 'the split copy has its upload');
+  await settle(page);
+
+  const deck = () => page.eval(`(async () => ({
+    quantities: [...document.querySelectorAll('#preview-grid .qty-input')].map((el) => el.value),
+    edited: document.querySelectorAll('#preview-grid .btn-edit-text.is-on').length,
+    photos: document.querySelectorAll('#preview-grid .btn-reset-art:not([hidden])').length,
+    fronts: await __h.hashes(),
+  }))()`);
+  const original = await deck();
+  assert.deepEqual(original.quantities, ['1', '1']);
+  assert.equal(original.edited, 1);
+  assert.equal(original.photos, 1);
+  assert.notEqual(original.fronts[0], original.fronts[1]);
+
+  const badArt = `${CARD.id} [999]`;
+  const invalidArt = await words('errorArtOutOfRange', { cards: badArt });
+  const unknown = await words('errorNotFound', { cards: String(MISSING) });
+  for (const [input, reason] of [[badArt, invalidArt], [MISSING, unknown]]) {
+    const partial = `  ${replacementId}\n${input}\n`;
+    await load(partial, { replace: true });
+    await page.waitFor(`document.getElementById('replace-confirm-modal').open`, 10000, 'the partial Replace confirmation');
+    assert.equal(await page.eval(`document.getElementById('replace-confirm-counts').textContent`),
+      await words('replaceConfirmCounts', { loaded: 1, skipped: 1 }));
+    assert.equal(await page.eval(`document.getElementById('replace-confirm-details').textContent`), reason);
+    assert.deepEqual(await deck(), original, 'the deck is untouched while awaiting consent');
+    await page.eval(`document.getElementById('replace-confirm-cancel-btn').click()`);
+    await idle();
+    await lineShows([await words('importCancelled')], 'info', 'partial Replace cancelled');
+    assert.deepEqual(await deck(), original, 'Cancel preserves both fronts, the split edit and the upload');
+    assert.equal(await page.eval(`document.getElementById('deck-input').value`), partial);
+    assert.equal(await page.eval(`document.getElementById('progress-container').hidden`), true);
+  }
+
+  await load(`${badArt}\n${MISSING}`, { replace: true });
+  await idle();
+  await lineShows([invalidArt, unknown], 'error', 'zero accepted entries');
+  assert.deepEqual(await deck(), original);
+  assert.equal(await page.eval(`document.getElementById('progress-container').hidden`), true);
+
+  await load(`${replacementId}\n${CARD.id} [1]`, { replace: true });
+  await idle();
+  await lineShows([await words('loadedSummary', { unique: 2, copies: 2 })], 'success', 'corrected Replace imports each entry once');
+  const corrected = await deck();
+  assert.deepEqual(corrected.quantities, ['1', '1']);
+  assert.equal(corrected.edited, 0);
+  assert.equal(corrected.photos, 0);
 });
 
 test('LL1-F-004: Refetch Token Stats that fails, with a switch to Lo-Fi queued: its error, the summary and the warning, as an error', { skip: SKIP }, async () => {

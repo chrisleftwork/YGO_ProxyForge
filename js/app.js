@@ -908,6 +908,7 @@ function cacheDom() {
 
   dom.replaceConfirmModal = document.getElementById('replace-confirm-modal');
   dom.replaceConfirmCounts = document.getElementById('replace-confirm-counts');
+  dom.replaceConfirmDetails = document.getElementById('replace-confirm-details');
   dom.cardEditModal = document.getElementById('card-edit-modal');
   dom.textFitModal = document.getElementById('text-fit-modal');
   dom.textFitTitle = document.getElementById('text-fit-title');
@@ -12842,12 +12843,13 @@ async function handleEditsChanged(key, editedItem) {
 let onReplaceConfirmClosed = null;
 
 /**
- * Asks before a Replace import that loaded some cards while the card service failed for others.
+ * Asks before applying a Replace import that would omit some requested entries.
  * @returns {Promise<boolean>} true for Replace the list; Cancel, ×, Escape and a click outside the
  *   dialog give false
  */
-function confirmPartialReplace(loaded, failed) {
-  dom.replaceConfirmCounts.textContent = t(state.lang, 'replaceConfirmCounts', { loaded, failed });
+function confirmPartialReplace(loaded, skipped, notices) {
+  dom.replaceConfirmCounts.textContent = t(state.lang, 'replaceConfirmCounts', { loaded, skipped });
+  dom.replaceConfirmDetails.textContent = notices.join(' ');
   dom.replaceConfirmModal.returnValue = '';
   dom.replaceConfirmModal.showModal();
   return new Promise((resolve) => {
@@ -13030,26 +13032,28 @@ async function loadDeck(owner, { replaceList, includeSide, destination, artPref 
       return;
     }
     if (entry.explicitArt && (!entry.isId || own) && entry.artIndex >= (card.card_images?.length ?? 0)) {
-      outOfRange.push(entry.query);
+      outOfRange.push(`${raw} [${entry.artIndex + 1}]`);
       return;
     }
     resolved.push({ entry, textLocale, card, pinned });
   });
-  const artMessages = () => [
+  const notLoaded = unique(failed.map(({ query }) => query));
+  const unknown = unique(notFound.filter((query) => !notLoaded.includes(query)));
+  // Translate at the point of use, since the language can change while the import waits.
+  const importWarnings = () => [
+    unknown.length > 0 ? t(state.lang, 'errorNotFound', { cards: unknown.join(', ') }) : '',
+    notLoaded.length > 0 ? t(state.lang, 'errorNotLoaded', { cards: notLoaded.join(', ') }) : '',
     outOfRange.length > 0 ? t(state.lang, 'errorArtOutOfRange', { cards: unique(outOfRange).join(', ') }) : '',
     missingPinnedArt.length > 0 ? t(state.lang, 'errorPinnedArtUnavailable', { cards: unique(missingPinnedArt).join(', ') }) : '',
     artIgnored.length > 0 ? t(state.lang, 'warnArtNumberIgnored', { cards: unique(artIgnored).join(', ') }) : '',
   ].filter(Boolean);
-  const notLoaded = unique(failed.map(({ query }) => query));
-  const serviceFailureMessage = () => notLoaded.length > 0
-    ? t(state.lang, 'errorNotLoaded', { cards: notLoaded.join(', ') }) : '';
   // A Replace with nothing left to load leaves the list as it is (an Add goes on to say what it found)
   if (resolved.length === 0 && replaceList) {
-    writeStatus(owner, [...artMessages(), serviceFailureMessage()].filter(Boolean).join(' '), 'error');
+    writeStatus(owner, importWarnings().join(' '), 'error');
     return;
   }
-  // Report only entries whose requested artwork is available as loaded in the confirmation.
-  if (replaceList && failed.length > 0 && !(await confirmPartialReplace(resolved.length, failed.length))) {
+  const skipped = entries.length - resolved.length;
+  if (replaceList && skipped > 0 && !(await confirmPartialReplace(resolved.length, skipped, importWarnings()))) {
     writeStatus(owner, t(state.lang, 'importCancelled'), 'info');
     return;
   }
@@ -13146,14 +13150,7 @@ async function loadDeck(owner, { replaceList, includeSide, destination, artPref 
     inEnglish: inEnglishItems,
   });
   refreshOutcome = null;
-  // Cards missing after a confirmed replacement or an append: the ones the service failed for are
-  // told apart from the ones it does not know
-  const unknown = unique(notFound.filter((query) => !notLoaded.includes(query)));
-  const misses = [
-    unknown.length > 0 ? t(state.lang, 'errorNotFound', { cards: unknown.join(', ') }) : '',
-    serviceFailureMessage(),
-    ...artMessages(),
-  ].filter(Boolean);
+  const misses = importWarnings();
   if (language?.type === 'error') {
     writeStatus(owner, [language.text, ...misses].join(' '), 'error');
     return;
@@ -13770,7 +13767,7 @@ function bindEvents() {
   dom.cardEditModal.addEventListener('close', releaseUnusedPhotos);
   initDuplicateDialog();
 
-  // Replace confirmation after an import the card service partly failed (confirmPartialReplace)
+  // Replace confirmation when some requested entries would be skipped (confirmPartialReplace)
   const closeReplaceConfirm = () => dom.replaceConfirmModal.close();
   for (const id of ['replace-confirm-close-btn', 'replace-confirm-cancel-btn']) {
     document.getElementById(id).addEventListener('click', closeReplaceConfirm);
