@@ -2317,7 +2317,9 @@ async function switchProspectiveType(type, artIndex = null, frameStyle) {
     // Another explicit type choice may retry it before asking P02 to replace
     // the source, never while the old independent holder is unsettled.
     const retainedFailure = Boolean(artCleanupFailure);
-    const retired = artOpening ? retireArtOpening() : !retainedFailure;
+    // Keep the inert controls in flow while the replacement is prepared.
+    // Collapsing the pane here would reset its scroll position.
+    const retired = artOpening ? retireArtOpening({ keepLayout: artOpening.ready }) : !retainedFailure;
     if (!retired && !(retainedFailure && retryArtCleanup())) {
       setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
       return;
@@ -2355,6 +2357,10 @@ async function switchProspectiveType(type, artIndex = null, frameStyle) {
     if (!owner.restoring) discardPendingStep(owner);
     if (custom === opened) {
       state.pending = false;
+      if (!artOpening?.ready) {
+        if (dom.artEditorContainer) dom.artEditorContainer.hidden = true;
+        dom.previewControls.hidden = true;
+      }
       selectCustomType(opened.type);
       refreshEditState();
     }
@@ -2490,14 +2496,14 @@ function retryArtCleanup() {
   }
 }
 
-function retireArtOpening() {
+function retireArtOpening({ keepLayout = false } = {}) {
   const bound = artOpening;
   artOpening = null;
-  if (dom.artEditorContainer) dom.artEditorContainer.hidden = true;
+  if (dom.artEditorContainer && !keepLayout) dom.artEditorContainer.hidden = true;
   if (artCleanupFailure) return false;
   if (!bound) return true;
   try {
-    artEditor?.discard();
+    artEditor?.discard({ keepLayout });
     return true;
   } catch (error) {
     artCleanupFailure = error;
@@ -2525,7 +2531,6 @@ function startArtOpening(source, item, base, descriptor = null) {
   try {
     mountArtEditor();
     dom.artSection.hidden = false;
-    dom.artEditorContainer.hidden = true;
     setArtNotice(dom.artCommitNotice, null);
     setArtNotice(dom.artPreviewNotice, null);
     if (!source) throw new ArtStateError('unavailable', { reason: 'editor-owner' });
@@ -2549,7 +2554,10 @@ function startArtOpening(source, item, base, descriptor = null) {
     bound.geometryKey = JSON.stringify(geometry);
     bound.ready = true;
     dom.artEditorContainer.hidden = false;
+    dom.previewControls.hidden = false;
   } catch (error) {
+    if (dom.artEditorContainer) dom.artEditorContainer.hidden = true;
+    dom.previewControls.hidden = true;
     if (artEditor?.open && !artCleanupFailure) artCleanupFailure = error;
     if (dom.artCommitNotice) setArtNotice(dom.artCommitNotice, 'artEditorUnavailable');
     console.warn('[CardEdit] Checked artwork opening unavailable:', error);

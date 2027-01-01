@@ -1608,8 +1608,14 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     translate();
   }
 
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
   function translate() {
-    for (const node of [...container.querySelectorAll('[data-i18n]'), ...(previewControls?.querySelectorAll('[data-i18n]') ?? [])]) node.textContent = t(node.dataset.i18n);
+    for (const node of [...container.querySelectorAll('[data-i18n]'), ...(previewControls?.querySelectorAll('[data-i18n]') ?? [])]) {
+      setText(node, t(node.dataset.i18n));
+    }
     for (const node of container.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', t(node.dataset.i18nAria));
     for (const option of dom.backgroundFrameLabels) {
       const label = backgroundFrameLabel(option.value);
@@ -2509,7 +2515,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     translate();
     const s = session;
     dom.previewControls.hidden = false;
-    dom.scope.textContent = s.shared ? t('artScopeShared', { count: s.copies }) : t('artScopeOwn');
+    setText(dom.scope, s.shared ? t('artScopeShared', { count: s.copies }) : t('artScopeOwn'));
     for (const input of dom.mode.querySelectorAll('input')) input.checked = input.value === s.group.mode;
     const linked = LAYER_LINKS.filter(isLinked).length;
     for (const key of LAYER_LINKS) dom.links[key].checked = isLinked(key);
@@ -2519,14 +2525,14 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.master.setAttribute('aria-label', t(allLinked ? 'artUnlinkAll' : 'artLinkAll'));
     dom.master.title = dom.master.getAttribute('aria-label');
     dom.master.querySelector('.art-ed-chain-connect').style.display = linked ? '' : 'none';
-    dom.linkSummary.textContent = `${t('artLinkedCount')} ${linked}/${LAYER_LINKS.length}`;
+    setText(dom.linkSummary, `${t('artLinkedCount')} ${linked}/${LAYER_LINKS.length}`);
     const movingBoth = isLinked('zoom') && isLinked('position');
     const which = role();
     const activeLayer = which === 'foreground' ? 'Foreground' : 'Background';
-    dom.movementStatus.textContent = `${t(isLinked('position') ? 'artDragBoth' : `artDrag${activeLayer}`)} · ${t(isLinked('zoom') ? 'artZoomBoth' : `artZoom${activeLayer}`)}`;
+    setText(dom.movementStatus, `${t(isLinked('position') ? 'artDragBoth' : `artDrag${activeLayer}`)} · ${t(isLinked('zoom') ? 'artZoomBoth' : `artZoom${activeLayer}`)}`);
     dom.motionButtons.both.hidden = movingBoth;
     dom.inspector.hidden = movingBoth;
-    dom.inspectorTitle.textContent = t(`artImagePosition${activeLayer}`);
+    setText(dom.inspectorTitle, t(`artImagePosition${activeLayer}`));
     const fg = layerValues('foreground');
     const bg = layerValues('background');
     const equal = ['zoom', 'dx', 'dy', 'opacity'].every((key) => fg[key] === bg[key]);
@@ -2542,16 +2548,18 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       const error = s.intake.failure(layer) ?? s.failure;
       const pending = s.intake.pending(layer);
       const v = viewOf(layer);
-      if (pending) panel.status.textContent = t('artStatusLoading');
-      else if (error) panel.status.textContent = failureText(error);
+      let status = '';
+      if (pending) status = t('artStatusLoading');
+      else if (error) status = failureText(error);
       else if (v?.ref && s.store.has(v.ref.attachmentId)) {
         const row = s.store.row(v.ref.attachmentId);
-        panel.status.textContent = t('artStatusLoaded', { type: row.mime.replace('image/', '').toUpperCase(), width: row.widthPx, height: row.heightPx });
-      } else panel.status.textContent = '';
+        status = t('artStatusLoaded', { type: row.mime.replace('image/', '').toUpperCase(), width: row.widthPx, height: row.heightPx });
+      }
+      setText(panel.status, status);
       panel.retryBtn.hidden = !(error && error.retryable);
       panel.dismissBtn.hidden = !error && !pending;
       panel.dismissBtn.dataset.i18n = pending ? 'artCancelLoad' : 'artDismiss';
-      panel.dismissBtn.textContent = t(panel.dismissBtn.dataset.i18n);
+      setText(panel.dismissBtn, t(panel.dismissBtn.dataset.i18n));
       panel.removeBtn.disabled = !s.group[layer] && !pending && !error;
       panel.match.hidden = equal;
       const values = layerValues(layer);
@@ -2580,8 +2588,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     }
     if (size) {
       const [x, y, w, h] = cropOf(dest(), size.w, size.h, values, anchor());
-      dom.crop.textContent = t('artCropSummary', { x: fmt(x), y: fmt(y), w: fmt(w), h: fmt(h), width: size.w, height: size.h });
-    } else dom.crop.textContent = '';
+      setText(dom.crop, t('artCropSummary', { x: fmt(x), y: fmt(y), w: fmt(w), h: fmt(h), width: size.w, height: size.h }));
+    } else setText(dom.crop, '');
     prune();
     if (!movingBoth || (s.legacyUrl && !s.legacySize)) drawView();
     refreshFramePreview();
@@ -2613,7 +2621,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
 
   // ----- Opening, preview, Save and dismissal
 
-  function end() {
+  function end({ keepLayout = false } = {}) {
     if (!session) return;
     const current = session;
     if (current.cleanupFailure) throw current.cleanupFailure;
@@ -2644,7 +2652,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       throw failure;
     }
     session = null;
-    dom.previewControls.hidden = true;
+    if (!keepLayout) dom.previewControls.hidden = true;
     images.clear();
     dom.limit.textContent = '';
   }
