@@ -17,6 +17,7 @@ import path from 'node:path';
 import { losslessAssetPaths } from '../../js/assets.js';
 import { SUPPORTED_LANGS, UI_STRINGS, t as translate } from '../../js/i18n.js';
 import { findChrome, launchChrome, settle, sleep, startApp } from './_app_harness.mjs';
+import { artworkRows, DUPLICATE_CARD, DUPLICATE_RED, duplicateArtwork } from './_two_artwork_fixture.mjs';
 
 const SKIP = findChrome() ? false : 'Chrome or Chromium not found (set CHROME)';
 const FAULT = process.env.PF_UI_FAULT ?? '';
@@ -58,25 +59,10 @@ test('U1: the Hi-Fi help names each language\'s Original YGO back, and no text k
 
 // The card in the deck: one tile, two artworks, a red and a blue one
 const ART = { 88990011: [200, 30, 30], 88990012: [30, 30, 200] };
-const artworkRows = (ids) => ids.map((id) => ({
-  id: Number(id), image_url: `https://images.ygoprodeck.com/images/cards/${id}.jpg`, image_url_small: '',
-  image_url_cropped: `https://images.ygoprodeck.com/images/cards_cropped/${id}.jpg`,
-}));
 const CARD = {
   id: 88990011, name: 'Fixture', type: 'Effect Monster', frameType: 'effect', attribute: 'DARK', race: 'Dragon',
   desc: 'Test', level: 4, atk: 100, def: 200,
   card_images: artworkRows(Object.keys(ART)),
-};
-// Duplicate checks C02 for both the selected and alternate IDs. Use the installed Reborn
-// pair with locally served 64 × 64 RGB PNGs so the two paints remain distinguishable.
-const DUPLICATE_CARD = {
-  id: 83764719, name: 'Wiedergeburt', type: 'Spell Card', frameType: 'spell', race: 'Normal',
-  desc: 'Test', card_images: artworkRows([83764719, 83764718]),
-};
-const DUPLICATE_RED = [200, 30, 30];
-const duplicateArtwork = {
-  83764719: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsEty/aMYywi+hcEKLNO+FgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywLKp0DxvxLbjwAAAABJRU5ErkJggg==', 'base64'),
-  83764718: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsEty/aMYywi+hcEKLO28FgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywKJbEDxSPiIxAAAAABJRU5ErkJggg==', 'base64'),
 };
 const MASTERS = losslessAssetPaths().map((p) => `assets/${p}`);
 const EFFECT_MASTER = 'assets/lossless frames/Card-effect.webp';

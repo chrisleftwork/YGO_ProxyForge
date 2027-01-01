@@ -1696,7 +1696,7 @@ const usedDirectRetries = new WeakSet();
 const recoveredCatalogViews = new WeakSet();
 
 /** One readable, checked original response provides both the drawn image and private bytes. */
-function loadOriginalArtwork(address) {
+export function loadOriginalArtwork(address) {
   const cached = originalArtworkCache.get(address);
   if (cached?.original.isCurrent()) return Promise.resolve(cached);
   if (cached) originalArtworkCache.delete(address);

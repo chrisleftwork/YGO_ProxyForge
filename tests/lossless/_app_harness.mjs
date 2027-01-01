@@ -223,9 +223,9 @@ export function startStatic({ root = REPO, prefix = '/sub/app/' } = {}) {
  * Runs in every page before its own scripts: a jsPDF stand-in that records each document's images
  * by page and its save (the CDN copy is blocked), a count of each canvas's paints (the renderer sets
  * a canvas's size once per finished drawing), and the server path's PDF download captured instead
- * of saved.
+ * of saved. A test with a download directory uses the app's own PDF code and saves its files there.
  */
-const PAGE_INIT = String.raw`
+const pageInit = (downloadPath) => String.raw`
 (() => {
   window.__pdfs = [];
   function FakePDF(opts) {
@@ -242,7 +242,7 @@ const PAGE_INIT = String.raw`
       return new Blob(['%PDF-1.4\n% FakePDF sentinel, not a document\n'], { type: 'application/pdf' });
     };
   }
-  Object.defineProperty(window, 'jspdf', { value: { jsPDF: FakePDF }, writable: false, configurable: false });
+  if (${!downloadPath}) Object.defineProperty(window, 'jspdf', { value: { jsPDF: FakePDF }, writable: false, configurable: false });
   const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
   Object.defineProperty(HTMLCanvasElement.prototype, 'width', {
     configurable: true,
@@ -280,7 +280,10 @@ const PAGE_INIT = String.raw`
   };
   const click = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () {
-    if (this.download) { window.__anchorDownloads = (window.__anchorDownloads || 0) + 1; return; }
+    if (this.download) {
+      window.__anchorDownloads = (window.__anchorDownloads || 0) + 1;
+      if (${!downloadPath}) return;
+    }
     return click.call(this);
   };
 })();
@@ -303,7 +306,7 @@ function exited(proc, ms) {
  * the setup within 10 s), the connection is closed, Chrome stopped and waited for, its profile
  * removed, and the first error thrown.
  */
-export async function launchChrome({ blockExternal = true } = {}) {
+export async function launchChrome({ blockExternal = true, downloadPath } = {}) {
   const chrome = findChrome();
   if (!chrome) throw new Error('Chrome not found (set CHROME)');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'pf3-chrome-'));
@@ -395,7 +398,8 @@ export async function launchChrome({ blockExternal = true } = {}) {
     // Only the local servers: the jsPDF CDN, the card service and the like are out of reach
     if (blockExternal) await send('Network.setBlockedURLs', { urls: ['https://*', 'http://*.com/*', 'http://*.io/*'] });
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_INIT });
+    if (downloadPath) await send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath });
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: pageInit(downloadPath) });
   } catch (err) {
     await close();
     throw err;

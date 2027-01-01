@@ -83,6 +83,7 @@ import {
   ASSET_FETCH_TIMEOUT_MS,
   createConvertedArtworkAdmission,
   isRecoveredCatalogViewCurrent,
+  loadOriginalArtwork,
   retryAssetSources,
   backSource, isKnownSource, resolveSource, sourceGeneration, sourcePath, sourceVariants, variantFor,
 } from './assets.js';
@@ -464,6 +465,7 @@ const DIRECT_CATALOG_ORIGINAL = 'direct-catalog-original';
 const INSTALLED_CATALOG_ORIGINAL = 'installed-catalog-original';
 const INSTALLED_UNRESOLVED_ORIGINAL = 'installed-unresolved-original';
 const CONVERTED_ARTWORK_ACTION_MS = 2 * (ATTEMPT_TIMEOUT_MS + ASSET_FETCH_TIMEOUT_MS) + 5000;
+const CHECKED_CATALOG_ARTWORK_ADDRESS = /^https:\/\/images\.ygoprodeck\.com\/images\/(?:cards|cards_cropped)\/[1-9][0-9]*\.jpg$/;
 // Keep one tile's original restored source when it chooses another retained
 // artwork. The live tile owns this reference; no gallery is written to a project.
 const retainedRestoredArtwork = new WeakMap();
@@ -2679,8 +2681,7 @@ async function renderSelectedCatalogArtwork(items, targets, ready, { directRetry
     const gallery = card.card_images;
     const row = gallery?.[artIndex];
     const address = row?.image_url_cropped || row?.image_url;
-    if (typeof address !== 'string' ||
-        !/^https:\/\/images\.ygoprodeck\.com\/images\/(?:cards|cards_cropped)\/[1-9][0-9]*\.jpg$/.test(address)) continue;
+    if (typeof address !== 'string' || !CHECKED_CATALOG_ARTWORK_ADDRESS.test(address)) continue;
     const artworkUrl = buildCorsSafeImageUrls(address).primary;
     const canvas = item.canvas;
     if (!canvas?.isConnected || item.cardEl?.parentElement !== dom.previewGrid || !item.cardEl.contains(canvas)) continue;
@@ -3616,7 +3617,7 @@ function currentSelectedArtworkMissing(item, missing = item.quality?.missingArtw
 }
 
 function selectedArtworkRetryIsAllowed(item, missing) {
-  if (!missing || !/^https:\/\/images\.ygoprodeck\.com\/images\/(?:cards|cards_cropped)\/[1-9][0-9]*\.jpg$/.test(missing.address)) return false;
+  if (!missing || !CHECKED_CATALOG_ARTWORK_ADDRESS.test(missing.address)) return false;
   const ready = getReferenceState();
   return checkedCatalogArtworkOwner(item, ready, missing.serviceId, missing.artworkId) ||
     unresolvedArtworkRetryOwner(item, ready, missing.serviceId);
@@ -3927,7 +3928,7 @@ function pdfArtCaptureNeeds(tiles) {
  * isTileUnchanged), only the images the PDF prints.
  */
 function takeExportSnapshot(clickDeck = null) {
-  if (photoUploadIsPending()) throw new ProjectError('pending', { operation: t(state.lang, 'cardArtworkLabel') });
+  if (photoChangeIsPending()) throw new ProjectError('pending', { operation: t(state.lang, 'cardArtworkLabel') });
   const doc = deckDoc;
   const revision = projectLiveRevision();
   const tiles = checkedLiveProjectTiles(doc);
@@ -4114,7 +4115,7 @@ function pdfFrontFailureText(error, tiles) {
 function pdfFrontBlock(tiles) {
   const { convertedTiles, retainedArt, captureRequired } = pdfArtCaptureNeeds(tiles);
   if (retainedArt && convertedTiles.length) return convertedPdfFrontBlock(deckDoc, tiles);
-  if (backPicking || photoUploadIsPending()) return { error: null };
+  if (backPicking || photoChangeIsPending()) return { error: null };
   if (imageCleanup.size) return { error: new ProjectError('binding-unavailable', { slot: 'images', reason: 'cleanup' }) };
 
   const published = imagePublication && imageFrameIsCurrent(imagePublication.frame);
@@ -4656,10 +4657,10 @@ async function openProspectiveCreator(item, request, options, duplicate = null) 
 
 // Photos let go of while the edit dialog was open (see releasePhoto)
 const photosToRelease = new Set();
-const photoUploads = new Map();
+const photoChanges = new Map();
 
-function photoUploadIsPending() {
-  return [...photoUploads.values()].some(({ doc, controller }) => doc === deckDoc && !controller.signal.aborted);
+function photoChangeIsPending() {
+  return [...photoChanges.values()].some(({ doc, controller }) => doc === deckDoc && !controller.signal.aborted);
 }
 
 /**
@@ -4714,13 +4715,76 @@ function readPhoto(item) {
   return fetch(item.customArtUrl).then((res) => res.blob());
 }
 
-function groupCanRestorePhotoBase(editGroupId) {
-  return state.deck.filter((item) => item.editKey === editGroupId).every((item) => {
-    const entry = compositionRows.get(item);
-    const base = entry?.imageSource?.base;
-    return Boolean(base && base.kind !== 'uploaded' && compositionBindingIsCurrent(item, entry.binding) &&
-      imageBaseIsAvailable(item, base));
-  });
+function photoBaseIsAvailable(item) {
+  const entry = compositionRows.get(item);
+  const base = entry?.imageSource?.base;
+  return Boolean(base && base.kind !== 'uploaded' && compositionBindingIsCurrent(item, entry.binding) &&
+    imageBaseIsAvailable(item, base));
+}
+
+async function resetGroupPhoto(item) {
+  if (!commitPendingQuantities() || tilesById.get(item.tileId) !== item || !item.customArtUrl ||
+      committedArtGroups.has(item.editKey)) return;
+  const doc = deckDoc;
+  const key = item.editKey;
+  const photo = item.customArtUrl;
+  photoChanges.get(key)?.controller.abort();
+  const members = state.deck.filter((member) => member.editKey === key);
+  const missing = members.filter((member) => !photoBaseIsAvailable(member));
+  const ready = getReferenceState();
+  if (missing.length) {
+    const unavailable = () => setStatus(t(state.lang, 'artRequiredRenderSourceUnavailable'), 'warn');
+    const selections = missing.map((member) => {
+      const entry = compositionRows.get(member);
+      const base = entry?.imageSource?.base;
+      const { cardJson: card, artworkId, artIndex } = member;
+      const address = catalogArtAddress(card, artworkId);
+      if (base?.kind !== 'uploaded' || base.selectedId !== artworkId || base.address !== address ||
+          !compositionBindingIsCurrent(member, entry.binding) || !imageBaseIsAvailable(member, base) ||
+          member.origin !== 'catalog' || kindOf(card) !== 'catalog' || member.restoredSource ||
+          !artworkId || artIndexOfId(card, artworkId) !== artIndex || !address ||
+          !CHECKED_CATALOG_ARTWORK_ADDRESS.test(address) ||
+          !checkedCatalogArtworkOwner(member, ready, String(card.id), artworkId)) return null;
+      return { member, entry, address };
+    });
+    if (selections.includes(null)) return unavailable();
+
+    const controller = new AbortController();
+    const attempt = { doc, controller };
+    const request = editorRequest;
+    photoChanges.set(key, attempt);
+    const current = () => photoChanges.get(key) === attempt && !controller.signal.aborted && doc === deckDoc &&
+      getReferenceState() === ready && state.photosByGroup.get(key) === photo && !committedArtGroups.has(key) &&
+      editorRequest === request && !dom.cardEditModal.open && !pendingSplit &&
+      selections.every(({ member, entry, address }) => compositionRows.get(member) === entry &&
+        compositionBindingIsCurrent(member, entry.binding) && member.customArtUrl === photo &&
+        catalogArtAddress(member.cardJson, member.artworkId) === address);
+    try {
+      // Preflight the same original the checked redraw will use. Keep the
+      // upload in place until every selected base in the group is ready.
+      const sources = await Promise.all(selections.map(({ address }) => loadOriginalArtwork(address)));
+      if (!current()) return;
+      if (!sources.every(({ original }) => original.isCurrent()) ||
+          members.some((member) => !missing.includes(member) && !photoBaseIsAvailable(member))) return unavailable();
+    } catch {
+      if (current()) unavailable();
+      return;
+    } finally {
+      if (photoChanges.get(key) === attempt) {
+        photoChanges.delete(key);
+        scheduleImagePublication();
+      }
+    }
+  }
+
+  const replaced = setGroupPhoto(key, null);
+  touchDeck();
+  try {
+    if (missing.length) await renderSelectedCatalogArtwork(missing, members, ready);
+    else await rerenderItemsWithId(key);
+  } finally {
+    releasePhoto(replaced);
+  }
 }
 
 async function uploadGroupPhoto(item, file) {
@@ -4731,9 +4795,9 @@ async function uploadGroupPhoto(item, file) {
   const previous = item.customArtUrl;
   const controller = new AbortController();
   const attempt = { doc, controller };
-  photoUploads.get(key)?.controller.abort();
-  photoUploads.set(key, attempt);
-  const current = () => photoUploads.get(key) === attempt && !controller.signal.aborted && doc === deckDoc &&
+  photoChanges.get(key)?.controller.abort();
+  photoChanges.set(key, attempt);
+  const current = () => photoChanges.get(key) === attempt && !controller.signal.aborted && doc === deckDoc &&
     tilesById.get(item.tileId) === item && item.editKey === key && item.customArtUrl === previous &&
     !committedArtGroups.has(key) && !dom.cardEditModal.open && !pendingSplit;
   let blob;
@@ -4745,8 +4809,8 @@ async function uploadGroupPhoto(item, file) {
     if (noticeKey && current()) setStatus(t(state.lang, noticeKey, error?.details), 'warn');
     return;
   } finally {
-    if (photoUploads.get(key) === attempt) {
-      photoUploads.delete(key);
+    if (photoChanges.get(key) === attempt) {
+      photoChanges.delete(key);
       scheduleImagePublication();
     }
   }
@@ -5357,22 +5421,7 @@ function createCardElement(item, prepared = null) {
   resetArtBtn.textContent = '↺';
   resetArtBtn.hidden = !item.customArtUrl;
   item.resetArtBtn = resetArtBtn;
-  resetArtBtn.addEventListener('click', async () => {
-    if (!commitPendingQuantities() || !state.deck.includes(item) || !item.customArtUrl ||
-        committedArtGroups.has(item.editKey)) return;
-    photoUploads.get(item.editKey)?.controller.abort();
-    if (!groupCanRestorePhotoBase(item.editKey)) {
-      setStatus(t(state.lang, 'artRequiredRenderSourceUnavailable'), 'warn');
-      return;
-    }
-    const photo = setGroupPhoto(item.editKey, null);
-    touchDeck();
-    try {
-      await rerenderItemsWithId(item.editKey);
-    } finally {
-      releasePhoto(photo);
-    }
-  });
+  resetArtBtn.addEventListener('click', () => resetGroupPhoto(item));
 
   const editBtn = document.createElement('button');
   editBtn.type = 'button';
@@ -11351,7 +11400,7 @@ function initProject() {
       };
     },
     artworkPending(settlingArtwork = null) {
-      return photoUploadIsPending() || state.deck.some((item) => photoOriginals.get(item.customArtUrl)?.pending) ||
+      return photoChangeIsPending() || state.deck.some((item) => photoOriginals.get(item.customArtUrl)?.pending) ||
         Boolean((imagePreparation && imagePreparation !== settlingArtwork) ||
           (liveFrontPreparation && liveFrontPreparation !== settlingArtwork) ||
           (deckDoc.copies.length === 0 && imagePublication) || imageCleanup.size);
@@ -11398,7 +11447,7 @@ function initProject() {
         throw new ProjectError('pending', { operation: t(state.lang, 'busyChangingHistory') });
       }
       if (historyProjectionFailed) throw new ProjectError('binding-unavailable', { slot: 'text', reason: 'projection' });
-      if (photoUploadIsPending() || imagePreparation || liveFrontPreparation || (deckDoc.copies.length === 0 && imagePublication)) {
+      if (photoChangeIsPending() || imagePreparation || liveFrontPreparation || (deckDoc.copies.length === 0 && imagePublication)) {
         throw new ProjectError('pending', { operation: t(state.lang, 'cardArtworkLabel') });
       }
       if (imageCleanup.size) throw new ProjectError('binding-unavailable', { slot: 'images', reason: 'cleanup' });
