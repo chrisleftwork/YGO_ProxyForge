@@ -354,6 +354,25 @@ test('background frame changes identity, clones independently, and restricts the
   }
 });
 
+test('background frame linking round-trips independently of its border and placement mode', () => {
+  const group = defaultGroupImages();
+  group.normal.backgroundFrame = { frame: 'effect', border: 'platinum' };
+  group.overframe.backgroundFrame = { frame: 'link', border: 'foil', showNameBox: true };
+  group.normal.backgroundFrameLinked = false;
+  group.overframe.backgroundFrameLinked = true;
+  group.overframe.backgroundBorderLinked = false;
+  const restored = cloneGroupImages(JSON.parse(JSON.stringify(group)));
+  assert.deepEqual(restored, group);
+  const record = { byEdit: [{ editGroupId: 'group', ...restored }] };
+  assert.deepEqual(validateImagesRecord(record), []);
+  restored.overframe.backgroundFrameLinked = false;
+  assert.equal(sameGroupImages(restored, group), false);
+  restored.overframe.backgroundFrameLinked = 'yes';
+  assert.deepEqual(validateImagesRecord(record), [
+    { path: 'data.byEdit[0].overframe.backgroundFrameLinked', reason: 'value', editGroupId: 'group' },
+  ]);
+});
+
 test('accepted blank, unaccepted blank, generated named base, and uncaptured base stay distinct', async () => {
   const generated = await makeOriginal([51, 52, 53]);
   const group = {

@@ -1397,6 +1397,7 @@ let editorIds = 0;
  */
 export function createArtEditor({ container, t, store, getDocument, onChange = () => {}, previewSurface = null,
   backgroundFrameLabel = (frame) => frame, onMainBorderChange = () => {}, linkOptions = {},
+  canChangeMainFrame = () => false, onMainFrameChange = () => {},
   previewControls = null, onBeforeChange = () => {} }) {
   const uid = `art-ed-${(editorIds += 1)}`;
   const dom = {};
@@ -1533,12 +1534,20 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     dom.backgroundBorderSelect = make('select', { id: `${uid}-background-border`, disabled: '' },
       BACKGROUND_FRAME_BORDERS.map((value) => make('option', { value, text: borderLabels[value] })));
     dom.backgroundBorderLinked = make('input', { id: `${uid}-background-border-linked`, type: 'checkbox', disabled: '' });
+    dom.backgroundFrameLinked = make('input', { id: `${uid}-background-frame-linked`, type: 'checkbox', disabled: '' });
+    dom.backgroundFrameLinkHint = make('p', { id: `${uid}-background-frame-link-hint`, class: 'art-ed-scope',
+      text: 'artBackgroundFrameLinkHint', hidden: '' });
+    dom.backgroundFrameSelect.setAttribute('aria-describedby', dom.backgroundFrameLinkHint.id);
     dom.backgroundShowNameBox = make('input', { id: `${uid}-background-show-name-box`, type: 'checkbox', disabled: '' });
     dom.backgroundFrameHint = make('p', { class: 'art-ed-scope', text: 'artBackgroundFrameHint', hidden: '' });
     dom.backgroundFrame = make('div', { class: 'art-ed-background-frame' }, [
       make('label', { class: 'form-group', for: dom.backgroundFrameSelect.id }, [
         make('span', { text: 'artBackgroundFrame' }), dom.backgroundFrameSelect,
       ]),
+      make('label', { class: 'art-ed-choice', for: dom.backgroundFrameLinked.id }, [
+        dom.backgroundFrameLinked, make('span', { text: 'artBackgroundFrameLinked' }),
+      ]),
+      dom.backgroundFrameLinkHint,
       make('label', { class: 'form-group', for: dom.backgroundBorderSelect.id }, [
         make('span', { text: 'editBorderLabel' }), dom.backgroundBorderSelect,
       ]),
@@ -1664,6 +1673,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     values.backgroundFrame = {
       frame: session.backgroundFrame ?? 'normal', border: session.mainBorder, showNameBox: true,
     };
+    values.backgroundFrameLinked = session.backgroundFrame !== null;
   }
 
   function changeMode(next) {
@@ -2218,9 +2228,25 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     }
   }
 
+  function applyMainFrame(frame) {
+    session.backgroundFrame = frame;
+    if (frame === null) return;
+    for (const mode of MODES) {
+      const values = session.group[mode];
+      if (values.backgroundFrameLinked === true && values.backgroundFrame) values.backgroundFrame.frame = frame;
+    }
+  }
+
   function renderBackgroundFrame() {
-    const { backgroundFrame: selection, backgroundBorderLinked } = modeValues();
+    const { backgroundFrame: selection, backgroundBorderLinked, backgroundFrameLinked } = modeValues();
+    const linked = selection !== undefined && backgroundFrameLinked === true;
+    for (const option of dom.backgroundFrameLabels) {
+      option.disabled = linked && option.value !== selection.frame && !canChangeMainFrame(option.value);
+    }
     dom.backgroundFrameSelect.value = selection?.frame ?? '';
+    dom.backgroundFrameLinked.checked = linked;
+    dom.backgroundFrameLinked.disabled = selection === undefined || (session.backgroundFrame === null && !linked);
+    dom.backgroundFrameLinkHint.hidden = !dom.backgroundFrameLabels.some((option) => option.disabled);
     dom.backgroundBorderSelect.value = selection?.border ?? (backgroundBorderLinked === false ? 'normal' : session.mainBorder);
     dom.backgroundBorderSelect.disabled = selection === undefined;
     dom.backgroundBorderLinked.checked = backgroundBorderLinked !== false;
@@ -2242,17 +2268,30 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     const values = modeValues();
     const current = values.backgroundFrame;
     if (input === dom.backgroundFrameSelect) {
-      if (input.value === '') {
+      const frame = input.value;
+      if (frame === '') {
         if (!current) return;
         onBeforeChange();
         delete values.backgroundFrame;
+        delete values.backgroundFrameLinked;
       } else {
-        if (!BACKGROUND_FRAME_IDS.includes(input.value)) return renderBackgroundFrame();
-        if (current?.frame === input.value) return;
+        if (!BACKGROUND_FRAME_IDS.includes(frame)) return renderBackgroundFrame();
+        if (current?.frame === frame) return;
+        if (current && values.backgroundFrameLinked === true) {
+          renderBackgroundFrame();
+          if (canChangeMainFrame(frame)) onMainFrameChange(frame);
+          return;
+        }
         onBeforeChange();
         const border = values.backgroundBorderLinked === false ? 'normal' : session.mainBorder;
-        values.backgroundFrame = { border, ...current, frame: input.value };
+        values.backgroundFrame = { border, ...current, frame };
+        if (!current) values.backgroundFrameLinked = frame === session.backgroundFrame;
       }
+    } else if (input === dom.backgroundFrameLinked) {
+      if (!current || (input.checked && session.backgroundFrame === null)) return renderBackgroundFrame();
+      onBeforeChange();
+      values.backgroundFrameLinked = input.checked;
+      if (input.checked) current.frame = session.backgroundFrame;
     } else if (input === dom.backgroundBorderLinked) {
       if (!current) return renderBackgroundFrame();
       onBeforeChange();
@@ -2297,7 +2336,8 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     });
     dom.backgroundPicker.addEventListener('input', (event) => setBackgroundColor(event.target));
     dom.backgroundPicker.addEventListener('change', (event) => setBackgroundColor(event.target));
-    for (const input of [dom.backgroundFrameSelect, dom.backgroundBorderSelect, dom.backgroundBorderLinked, dom.backgroundShowNameBox]) {
+    for (const input of [dom.backgroundFrameSelect, dom.backgroundFrameLinked, dom.backgroundBorderSelect,
+      dom.backgroundBorderLinked, dom.backgroundShowNameBox]) {
       input.addEventListener('change', () => setBackgroundFrame(input));
     }
     for (const input of [dom.backgroundHex, ...dom.backgroundRGB]) {
@@ -2327,7 +2367,10 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     if (!container.contains(dom.previewControls)) dom.previewControls.addEventListener('click', onAction);
     for (const which of LAYERS) {
       const panel = dom.panels[which];
-      panel.body.addEventListener('pointerdown', () => {
+      panel.body.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 || (event.target !== panel.body &&
+            !event.target.matches('.art-ed-source, .art-ed-placement, .art-ed-row, .art-ed-actions'))) return;
+
         if (canAdjustPlacement() && !(isLinked('zoom') && isLinked('position'))) selectLayer(which);
       });
       panel.fileInput.addEventListener('change', (event) => {
@@ -2628,9 +2671,13 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       const docArt = source ? null : getDocument();
       const initial = cloneGroupImages(source ? source.group : context.initial ?? docArt.groupOf(context.editGroupId));
       const mainBorder = context.mainBorder ?? 'normal';
+      const mainFrame = BACKGROUND_FRAME_IDS.includes(context.backgroundFrame) ? context.backgroundFrame : null;
       // A legacy frame with a deliberate difference keeps that border when the main border changes.
       for (const mode of MODES) {
         const values = initial[mode];
+        if (values.backgroundFrameLinked === undefined && values.backgroundFrame) {
+          values.backgroundFrameLinked = values.backgroundFrame.frame === mainFrame;
+        }
         if (values.backgroundBorderLinked === undefined && values.backgroundFrame && values.backgroundFrame.border !== mainBorder) {
           values.backgroundBorderLinked = false;
         }
@@ -2668,7 +2715,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         group: initial,
         urls: { foreground: '', background: '' },
         openedExtended: initial.mode === 'overframe',
-        backgroundFrame: BACKGROUND_FRAME_IDS.includes(context.backgroundFrame) ? context.backgroundFrame : 'normal',
+        backgroundFrame: mainFrame,
         // Neutral frames show Separate parts without adding a saved artwork edit.
         wholeFrameModes: new Set(MODES.filter((m) => !initial[m].frameRegionOpacity && initial[m].frameOpacity !== 1)),
         inactiveFrameRegions: new Map(),
@@ -2694,6 +2741,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       };
       session = opening;
       try {
+        applyMainFrame(mainFrame);
         applyMainBorder(mainBorder);
         if (source) {
           // Independently retain the hidden reset base and both named layers
@@ -2745,7 +2793,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       current.gesture = null;
       return 'current';
     },
-    /** The dialog's card type or Pendulum size changed: reproject, never rewrite the values */
+    /** Update the artwork window and bring linked background frames along with the card. */
     setGeometry({ normalRect, isPendulum, backgroundFrame }) {
       if (!session) return;
       const nextPendulum = Boolean(isPendulum);
@@ -2753,7 +2801,11 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
           session.normalRect.some((value, i) => value !== normalRect[i])) session.gesture = null;
       session.normalRect = [...normalRect];
       session.isPendulum = nextPendulum;
-      if (BACKGROUND_FRAME_IDS.includes(backgroundFrame)) session.backgroundFrame = backgroundFrame;
+      const nextFrame = BACKGROUND_FRAME_IDS.includes(backgroundFrame) ? backgroundFrame : null;
+      if (nextFrame !== session.backgroundFrame) {
+        applyMainFrame(nextFrame);
+        session.revision++;
+      }
       render();
     },
     refreshFramePreview,

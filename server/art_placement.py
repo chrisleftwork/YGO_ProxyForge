@@ -42,7 +42,8 @@ _LAYER_KEYS = ("zoom", "dx", "dy", "opacity")
 _MODE_KEYS = frozenset(("foreground", "background", "frameOpacity"))
 _LAYER_LINKS = {"zoom", "position", "opacity"}
 _ALLOWED_MODE_KEYS = _MODE_KEYS | {
-    "frameRegionOpacity", "backgroundColor", "backgroundFrame", "backgroundBorderLinked", "layerLinks", "extendedInitialized",
+    "frameRegionOpacity", "backgroundColor", "backgroundFrame", "backgroundFrameLinked",
+    "backgroundBorderLinked", "layerLinks", "extendedInitialized",
 }
 
 BACKGROUND_FRAME_IDS = (
@@ -150,6 +151,7 @@ def is_mode_values(value: Any) -> bool:
         and ("frameRegionOpacity" not in value or is_frame_region_opacity(value["frameRegionOpacity"]))
         and ("backgroundColor" not in value or is_background_color(value["backgroundColor"]))
         and ("backgroundFrame" not in value or is_background_frame(value["backgroundFrame"]))
+        and ("backgroundFrameLinked" not in value or type(value["backgroundFrameLinked"]) is bool)
         and ("backgroundBorderLinked" not in value or type(value["backgroundBorderLinked"]) is bool)
         and ("layerLinks" not in value or _is_layer_links(value["layerLinks"]))
         and ("extendedInitialized" not in value or value["extendedInitialized"] is True)
@@ -234,6 +236,8 @@ def validate_group(group: Any) -> list[str]:
             problems.append(f"{mode}.backgroundColor")
         if "backgroundFrame" in values and not is_background_frame(values["backgroundFrame"]):
             problems.append(f"{mode}.backgroundFrame")
+        if "backgroundFrameLinked" in values and type(values["backgroundFrameLinked"]) is not bool:
+            problems.append(f"{mode}.backgroundFrameLinked")
         if "layerLinks" in values and not _is_layer_links(values["layerLinks"]):
             problems.append(f"{mode}.layerLinks")
         if "extendedInitialized" in values and values["extendedInitialized"] is not True:

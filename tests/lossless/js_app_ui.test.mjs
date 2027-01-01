@@ -660,6 +660,51 @@ test('U3: in-place editor keeps changes local and Undo spans both panels', { ski
   assert.deepEqual(page.errors, []);
 });
 
+test('linked background frame follows Card Type, can change it, and has one Undo step', { skip: SKIP }, async () => {
+  await openDeck();
+  const add = '#add-custom-card-btn';
+  const type = '#card-edit-card-type';
+  const frame = 'select[id$="-background-frame"]';
+  const link = 'input[id$="-background-frame-linked"]';
+  const click = (selector) => page.eval(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const select = (selector, value) => page.eval(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)});
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  const expectPair = (cardType, background) => page.waitFor(`(() => {
+    const type = document.querySelector(${JSON.stringify(type)});
+    const frame = document.querySelector(${JSON.stringify(frame)});
+    return type.value === ${JSON.stringify(cardType)} && !type.disabled && frame?.value === ${JSON.stringify(background)};
+  })()`, 10000, `Card Type ${cardType} with background frame ${background}`);
+
+  await openWith(add, EDIT);
+  await click('#card-edit-artwork-tab');
+  assert.equal(await fieldValue(frame), '', 'a Normal artwork starts with no background frame');
+  await click('input[id$="-mode-overframe"]');
+  assert.equal(await page.eval(`document.querySelector(${JSON.stringify(link)}).checked`), true);
+  await select(type, 'pendulum-effect');
+  await expectPair('pendulum-effect', 'pendulum-effect');
+  await select(frame, 'link');
+  await expectPair('link', 'link');
+  await click('#card-edit-undo');
+  await expectPair('pendulum-effect', 'pendulum-effect');
+
+  await click(link);
+  await select(frame, 'fusion');
+  await expectPair('pendulum-effect', 'fusion');
+  await select(type, 'spell');
+  await expectPair('spell', 'fusion');
+  await click(link);
+  await expectPair('spell', 'spell');
+  await click('input[id$="-mode-normal"]');
+  await expectPair('spell', '');
+  await click('input[id$="-mode-overframe"]');
+  await expectPair('spell', 'spell');
+  await cancel(EDIT, add, 1);
+  assert.deepEqual(page.errors, []);
+});
+
 /** Saved value S, then a typed one dropped by Escape: the editor opens on S again. */
 async function assertDraftDropped(t, context, opener, count) {
   await openWith(opener, EDIT);

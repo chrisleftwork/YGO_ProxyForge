@@ -52,7 +52,8 @@ const LAYER_KEYS = ['zoom', 'dx', 'dy', 'opacity'];
 const MODE_KEYS = ['foreground', 'background', 'frameOpacity'];
 export const LAYER_LINKS = Object.freeze(['zoom', 'position', 'opacity']);
 const OPTIONAL_MODE_KEYS = [
-  'frameRegionOpacity', 'backgroundColor', 'backgroundFrame', 'backgroundBorderLinked', 'layerLinks', 'extendedInitialized',
+  'frameRegionOpacity', 'backgroundColor', 'backgroundFrame', 'backgroundFrameLinked',
+  'backgroundBorderLinked', 'layerLinks', 'extendedInitialized',
 ];
 
 export const LEGACY_BACKGROUND_FRAME_IDS = Object.freeze([
@@ -165,6 +166,7 @@ export function isModeValues(value) {
     (!Object.hasOwn(value, 'frameRegionOpacity') || isFrameRegionOpacity(value.frameRegionOpacity)) &&
     (!Object.hasOwn(value, 'backgroundColor') || isBackgroundColor(value.backgroundColor)) &&
     (!Object.hasOwn(value, 'backgroundFrame') || isBackgroundFrame(value.backgroundFrame)) &&
+    (!Object.hasOwn(value, 'backgroundFrameLinked') || typeof value.backgroundFrameLinked === 'boolean') &&
     (!Object.hasOwn(value, 'backgroundBorderLinked') || typeof value.backgroundBorderLinked === 'boolean') &&
     (!Object.hasOwn(value, 'layerLinks') || isLayerLinks(value.layerLinks)) &&
     (!Object.hasOwn(value, 'extendedInitialized') || value.extendedInitialized === true);
@@ -217,6 +219,7 @@ const copyMode = (mode) => ({
   ...(Object.hasOwn(mode, 'frameRegionOpacity') ? { frameRegionOpacity: { ...mode.frameRegionOpacity } } : {}),
   ...(Object.hasOwn(mode, 'backgroundColor') ? { backgroundColor: mode.backgroundColor } : {}),
   ...(Object.hasOwn(mode, 'backgroundFrame') ? { backgroundFrame: { ...mode.backgroundFrame } } : {}),
+  ...(Object.hasOwn(mode, 'backgroundFrameLinked') ? { backgroundFrameLinked: mode.backgroundFrameLinked } : {}),
   ...(Object.hasOwn(mode, 'backgroundBorderLinked') ? { backgroundBorderLinked: mode.backgroundBorderLinked } : {}),
   ...(mode.layerLinks === undefined ? {} : { layerLinks: { ...mode.layerLinks } }),
   ...(mode.extendedInitialized === true ? { extendedInitialized: true } : {}),
@@ -240,6 +243,7 @@ export function sameGroupImages(a, b) {
   const sameMode = (x, y) =>
     sameLayer(x.foreground, y.foreground) && sameLayer(x.background, y.background) &&
     x.backgroundColor === y.backgroundColor && sameBackgroundFrame(x.backgroundFrame, y.backgroundFrame) &&
+    x.backgroundFrameLinked === y.backgroundFrameLinked &&
     x.backgroundBorderLinked === y.backgroundBorderLinked && x.extendedInitialized === y.extendedInitialized &&
     (x.layerLinks === undefined || y.layerLinks === undefined ? x.layerLinks === y.layerLinks :
       LAYER_LINKS.every((key) => x.layerLinks[key] === y.layerLinks[key])) && sameFrameOpacity(x, y);
@@ -509,6 +513,9 @@ export function validateImagesRecord(data, { projectVersion, settingsRevision } 
       }
       if (Object.hasOwn(values, 'backgroundFrame') && !isBackgroundFrame(values.backgroundFrame)) {
         bad(`${path}.${mode}.backgroundFrame`, editGroupId);
+      }
+      if (Object.hasOwn(values, 'backgroundFrameLinked') && typeof values.backgroundFrameLinked !== 'boolean') {
+        bad(`${path}.${mode}.backgroundFrameLinked`, editGroupId);
       }
       if (Object.hasOwn(values, 'layerLinks') && !isLayerLinks(values.layerLinks)) {
         bad(`${path}.${mode}.layerLinks`, editGroupId);

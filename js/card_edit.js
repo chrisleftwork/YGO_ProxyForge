@@ -955,14 +955,39 @@ function draftPendulumSize(base) {
   return Object.hasOwn(source, 'pendulumSize') ? source.pendulumSize : 'large';
 }
 
+function backgroundFrameFor(frameType) {
+  if (frameType === 'legendary-stats') return 'legendary';
+  if (frameType === 'token-no-stats') return 'token';
+  if (frameType === 'spell-icon') return 'spell';
+  if (frameType === 'trap-icon') return 'trap';
+  return frameType;
+}
+
 function draftArtGeometry(model) {
   const style = composition.draft.effective().frameStyle;
   const frame = style && style !== 'auto' && model.cardCategory === 'monster' ? style : model.frameType;
   return {
-    backgroundFrame: frame === 'legendary-stats' ? 'legendary' : frame,
+    backgroundFrame: backgroundFrameFor(frame),
     normalRect: artRect({ ...model, pendulumSize: draftPendulumSize(model) }),
     isPendulum: isPendulum(model),
   };
+}
+
+function linkedMainFrameChoice(frame) {
+  const base = dialogBase();
+  if (Object.hasOwn(FRAME_STYLE_LABELS, frame)) {
+    return base.cardCategory === 'monster' ? { frameStyle: frame } : null;
+  }
+  if (backgroundFrameFor(base.frameType) === frame) return { frameStyle: 'auto' };
+  // A catalog card's rendering style can change. Its printed Card Type cannot.
+  if (!(custom?.checkedType || custom?.prospective) || !Object.hasOwn(CUSTOM_CARD_TYPES, frame)) return null;
+  return { type: frame, frameStyle: 'auto' };
+}
+
+function setLinkedFrameStyle(frameStyle) {
+  if (frameStyle === undefined || composition.draft.effective().frameStyle === frameStyle) return;
+  composition.draft.apply({ type: 'set', key: 'frameStyle', value: frameStyle });
+  composition.ui.render();
 }
 
 function syncDraftArtBorder(bound) {
@@ -2135,9 +2160,10 @@ function syncProspectiveControls() {
   dom.resetAllBtn.disabled = true;
 }
 
-function switchCustomType(type) {
-  if (!custom || !Object.hasOwn(custom.bases, type)) return;
-  if (custom.prospective) return switchProspectiveType(type);
+function switchCustomType(type, frameStyle) {
+  if (!custom || !Object.hasOwn(CUSTOM_CARD_TYPES, type)) return;
+  if (custom.prospective) return switchProspectiveType(type, null, frameStyle);
+  if (!Object.hasOwn(custom.bases, type)) return;
   if (saving || (artOpening && (!custom.checkedType || !artOpening.ready ||
       !ensureCurrentArtOpening() || artOpening.waiting))) {
     if (custom) selectCustomType(custom.type);
@@ -2146,6 +2172,8 @@ function switchCustomType(type) {
   if (type === custom.type) return;
   rememberChange();
   applyCustomType(type);
+  setLinkedFrameStyle(frameStyle);
+  selectCustomType(custom.type);
   refreshEditState();
 }
 
@@ -2189,7 +2217,7 @@ async function prepareCreatorArt(state, card, choice = null) {
   }
 }
 
-async function switchProspectiveType(type, artIndex = null) {
+async function switchProspectiveType(type, artIndex = null, frameStyle) {
   const opened = custom;
   const state = opened.prospective;
   if (saving || state.pending || (artIndex === null && type === opened.type && artOpening?.ready)) {
@@ -2275,6 +2303,7 @@ async function switchProspectiveType(type, artIndex = null) {
     state.descriptor = result;
     state.selected = true;
     applyCustomType(type, result.proposal.base);
+    setLinkedFrameStyle(frameStyle);
     if (choice) {
       opened.artIndex = result.proposal.artIndex;
       syncArtSwitch();
@@ -2379,6 +2408,20 @@ function mountArtEditor() {
     previewRail: dom.previewRail,
     previewControls: dom.previewControls,
     onBeforeChange: rememberChange,
+    canChangeMainFrame: (frame) => Boolean(editingItem && composition && linkedMainFrameChoice(frame)),
+    onMainFrameChange(frame) {
+      if (saving || !artOpening?.ready || !artOpening.current() || artOpening.waiting ||
+          custom?.prospective?.pending) return;
+      const choice = linkedMainFrameChoice(frame);
+      if (!choice) return;
+      if (choice.type) {
+        switchCustomType(choice.type, choice.frameStyle);
+      } else {
+        rememberChange();
+        setLinkedFrameStyle(choice.frameStyle);
+        refreshEditState();
+      }
+    },
     onMainBorderChange(border) {
       if (saving || !artOpening?.ready || !artOpening.current()) return false;
       composition.draft.apply({ type: 'set', key: 'border', value: border });
