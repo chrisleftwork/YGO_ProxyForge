@@ -85,6 +85,7 @@ export class ServerOutdatedError extends TextFitCheckError {
 const LOSSLESS_ASSETS_UNAVAILABLE = 'lossless_assets_unavailable';
 const REQUIRED_ASSET_UNAVAILABLE = 'required_asset_unavailable';
 const ASSET_PLAN_CHANGED = 'asset_plan_changed';
+const ARTWORK_UNAVAILABLE = 'artwork_unavailable';
 
 /**
  * The pre-job (API 2) error for a refused lossless pack. No PDF path throws it any more (PDF jobs
@@ -209,10 +210,8 @@ const VARIANTS = new Set(['lossless', 'standard', 'shared']);
 const REASONS = new Set(['missing', 'load', 'decode', 'invalid', 'timeout']);
 
 /**
- * The local server could not make a job's PDF for a reason that says nothing about the card
- * images: no answer in time, a network or server error, a refused request or an answer that is
- * not what was asked for. It never counts as a failed Hi-Fi file (C04 v1): the user can retry or
- * cancel. kind: 'timeout', 'network', 'server', 'request' or 'protocol'.
+ * The local server could not make a job's PDF. Network, request and protocol errors, and
+ * a validated missing-picture refusal, are treated separately from Hi-Fi source results.
  */
 export class ServerJobError extends Error {
   constructor(kind, message, options) {
@@ -277,6 +276,28 @@ function checkedIssues(detail, job, copyIds) {
       failures: failures.map(({ variant, reason }) => ({ variant, reason })),
       standardUsable,
     });
+  }
+  return issues;
+}
+
+/** Validate reported missing illustrations against the ordered items sent to the JSON route. */
+function checkedArtworkIssues(detail, job, items) {
+  if (detail.jobId !== job.jobId || detail.attempt !== job.attempt ||
+      !dense(detail.issues) || !detail.issues.length) return null;
+
+  const issues = [];
+  let last = -1;
+  for (const issue of detail.issues) {
+    const index = issue?.itemIndex;
+    if (!Number.isInteger(index) || index <= last || index >= items.length) return null;
+    const item = items[index];
+    if (!item.model.artworkUrl && !item.model.artworkFallbackUrl) return null;
+    const name = item.model.name ?? '';
+    if (typeof name !== 'string') return null;
+    const expected = { itemIndex: index, name, quantity: item.qty, reason: 'unavailable', copyIds: [...item.copyIds] };
+    if (!sameWireValue(issue, expected)) return null;
+    issues.push(expected);
+    last = index;
   }
   return issues;
 }
@@ -1192,6 +1213,14 @@ export async function requestServerPdf(job, items, options, control = {}) {
       detail = JSON.parse(body)?.detail;
     } catch {
       // not JSON: not a source result
+    }
+    if (detail?.code === ARTWORK_UNAVAILABLE) {
+      const issues = checkedArtworkIssues(detail, wireJob, payloadItems);
+      if (issues !== null) {
+        const error = new ServerJobError('missing-picture', 'Local PDF could not load requested artwork');
+        error.detail = { code: ARTWORK_UNAVAILABLE, jobId: wireJob.jobId, attempt: wireJob.attempt, issues };
+        throw error;
+      }
     }
     const issues = checkedIssues(detail, wireJob, copyIds);
     if (issues !== null) {

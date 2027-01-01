@@ -25,7 +25,7 @@ from . import assets
 from .config import (CLIENT_DIR, NATIVE_OPTIONAL_DECLARATION_SHA256, NATIVE_OPTIONAL_EXPECTATION_SHA256,
                      AssetModeError, AssetPlanError, lossless_assets_available, normalize_asset_mode)
 from .deviantart import router as deviantart_router
-from .pdf_builder import (Job, NativeServerOperations, PAPER_SIZES_MM, PdfRequestError, _checked_freeze, _checked_plain,
+from .pdf_builder import (ArtworkUnavailableError, Job, NativeServerOperations, PAPER_SIZES_MM, PdfRequestError, _checked_freeze, _checked_plain,
                           _unique_json_object, build_deck_pdf, parse_job)
 from .art_placement import (IMAGE_MIMES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS,
                             frame_is_opaque, is_image_source, is_mode_values)
@@ -2530,6 +2530,11 @@ def api_export_pdf(payload: dict[str, Any]) -> Response:
         pdf_bytes = build_deck_pdf(payload)
     except AssetPlanError as exc:
         raise _asset_conflict(exc, job) from exc
+    except ArtworkUnavailableError as exc:
+        detail = {"code": exc.code, "message": exc.message, "issues": exc.issues}
+        if job:
+            detail.update(jobId=job.job_id, attempt=job.attempt)
+        raise HTTPException(status_code=409, detail=detail) from exc
     except (PdfRequestError, AssetModeError, CompositionModelError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:

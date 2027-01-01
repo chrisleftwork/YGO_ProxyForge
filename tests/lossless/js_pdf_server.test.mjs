@@ -406,6 +406,44 @@ test('T04-4 requestServerPdf: only a typed 409 for this job and attempt is a sou
   }
 });
 
+test('requestServerPdf classifies missing artwork only for the exact ordered requested copies', async () => {
+  const requested = { ...JOB, policy: 'requested', approved: [] };
+  const items = [
+    { qty: 2, copyIds: ['a', 'b'], model: { name: 'A', artworkUrl: 'https://example.invalid/primary' } },
+    { qty: 1, copyIds: ['c'], model: { name: 'C', artworkFallbackUrl: 'https://example.invalid/fallback' } },
+    { qty: 1, copyIds: ['d'], model: { name: 'D' } },
+  ];
+  const first = { itemIndex: 0, name: 'A', quantity: 2, reason: 'unavailable', copyIds: ['a', 'b'] };
+  const second = { itemIndex: 1, name: 'C', quantity: 1, reason: 'unavailable', copyIds: ['c'] };
+  const detail = { code: 'artwork_unavailable', jobId: requested.jobId, attempt: requested.attempt, issues: [first, second] };
+  const rejectWith = (answer) => {
+    stubJobServer(HEALTH_V3, () => json({ detail: answer }, 409));
+    return requestServerPdf(requested, items, JOB_OPTIONS);
+  };
+
+  await assert.rejects(rejectWith({ ...detail, message: 'Server detail is for diagnostics' }), (error) => {
+    assert.ok(error instanceof ServerJobError);
+    assert.equal(error.kind, 'missing-picture');
+    assert.deepEqual(error.detail, detail);
+    return true;
+  });
+  for (const answer of [
+    { ...detail, jobId: 'other' },
+    { ...detail, attempt: requested.attempt - 1 },
+    { ...detail, issues: [] },
+    { ...detail, issues: [null] },
+    { ...detail, issues: [second, first] },
+    { ...detail, issues: [first, first] },
+    ...[
+      { itemIndex: -1 }, { itemIndex: items.length }, { name: 'Different card' }, { quantity: 1 },
+      { reason: 'decode' }, { copyIds: ['b', 'a'] }, { copyIds: ['a', 'c'] }, { address: 'unexpected' },
+      { itemIndex: 2, name: 'D', quantity: 1, copyIds: ['d'] },
+    ].map((patch) => ({ ...detail, issues: [{ ...first, ...patch }] })),
+  ]) {
+    await assert.rejects(rejectWith(answer), { name: 'ServerJobError', kind: 'protocol' });
+  }
+});
+
 // ---- T04-4 · the asset mode on both adapters (moved from the pre-job exports) -----------------
 // exportDeckViaPythonServer and exportDeckToPdf are gone: one controller drives both engines
 // (B04b, C04 v1). Their mode checks stay, on the adapters (T04-1 ledger). An unknown mode is a

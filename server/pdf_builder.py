@@ -47,6 +47,7 @@ from .renderer import (
     composition_source_entries,
     composition_sources,
     decode_data_url_image,
+    load_artwork_image,
     prepare_source,
     render_card_image,
     validate_composition_model,
@@ -73,6 +74,17 @@ _COPY_ID = re.compile(r"[^\x00-\x1f\x7f-\x9f]{1,128}")
 
 class PdfRequestError(ValueError):
     """A request this builder cannot use; the message is safe to show."""
+
+
+class ArtworkUnavailableError(Exception):
+    """Requested artwork could not be resolved for the listed deck entries."""
+
+    code = "artwork_unavailable"
+    message = "Requested artwork could not be loaded for one or more cards."
+
+    def __init__(self, issues: list[dict[str, Any]]):
+        super().__init__(self.message)
+        self.issues = issues
 
 
 def _decode_sealed_image(data_url: str) -> Image.Image | None:
@@ -1734,23 +1746,33 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
     models = [item.get("model") or {} for item in items]
     for model in models:
         validate_composition_model(model)
-    # The card's own photo arrives as sealed bytes (a data URL). A job that cannot read them is a request
-    # error that no quality choice can help, so it is found before any pack image is looked at. A blob: URL
-    # is a browser handle the server can never open, so it is the same error. A catalog URL that cannot be
-    # fetched keeps the old behaviour: render_card_image logs it and draws the card without art.
-    photos: dict[str, Image.Image] = {}
-    if job:
-        for model in models:
-            url = model.get("artworkUrl")
-            if not isinstance(url, str):
-                continue
-            if url.startswith("blob:"):
-                raise PdfRequestError("The photo of a card could not be read.")
-            if url.startswith("data:image/") and url not in photos:
+    # Local job photos must be decoded before the pack is checked, as before. Remote
+    # sources are resolved in the bounded render pool and live only for their group.
+    sealed_photos: dict[str, Image.Image] = {}
+    groups: list[tuple[str, str, list[int]]] = []
+    remote_groups: dict[tuple[str, str], list[int]] = {}
+    for index, model in enumerate(models):
+        url = model.get("artworkUrl") or ""
+        fallback = model.get("artworkFallbackUrl") or ""
+        if not isinstance(url, str) or not isinstance(fallback, str):
+            raise PdfRequestError("The artwork of a card is not valid.")
+        if job and url.startswith("blob:"):
+            raise PdfRequestError("The photo of a card could not be read.")
+        if job and url.startswith("data:image/"):
+            if url not in sealed_photos:
                 photo = _decode_sealed_image(url)
                 if photo is None:
                     raise PdfRequestError("The photo of a card could not be read.")
-                photos[url] = photo
+                sealed_photos[url] = photo
+            groups.append((url, fallback, [index]))
+        elif url or fallback:
+            key = (url, fallback)
+            if key not in remote_groups:
+                remote_groups[key] = []
+                groups.append((url, fallback, remote_groups[key]))
+            remote_groups[key].append(index)
+        else:
+            groups.append((url, fallback, [index]))
     needed = assets.requirements(
         [(composition_sources(model, watermark), ids) for model, ids in zip(models, copy_ids)], back_mode
     )
@@ -1774,15 +1796,52 @@ def build_deck_pdf(payload: dict[str, Any]) -> bytes:
             img = apply_bleed(img, bleed_px)
         return _to_jpeg_reader(img, quality=94)
 
-    # Render unique cards in parallel
-    def _render_one(model: dict[str, Any]) -> ImageReader:
-        card = render_card_image(
-            model, watermark, asset_mode, load=images.__getitem__, artwork=photos.get(model.get("artworkUrl"))
-        )
-        return _to_print_reader(card)
+    # An absent source is an intentional blank; a failed source is never one.
+    # Reuse a decoded remote source only for entries sharing the same source pair.
+    def _render_group(group: tuple[str, str, list[int]]) -> tuple[list[tuple[int, ImageReader]], list[int]]:
+        url, fallback, indices = group
+        photo = None
+        for candidate in (url, fallback):
+            if not candidate:
+                continue
+            if candidate.startswith("blob:"):
+                if job:
+                    raise PdfRequestError("The photo of a card could not be read.")
+                continue
+            if candidate.startswith("data:"):
+                if job:
+                    photo = sealed_photos.get(candidate) or _decode_sealed_image(candidate)
+                    if photo is None:
+                        raise PdfRequestError("The photo of a card could not be read.")
+                else:
+                    photo = decode_data_url_image(candidate)
+            else:
+                photo = load_artwork_image(candidate)
+            if photo is not None:
+                break
+        if (url or fallback) and photo is None:
+            return [], indices
+        readers = []
+        for index in indices:
+            card = render_card_image(
+                models[index], watermark, asset_mode, load=images.__getitem__, artwork=photo
+            )
+            readers.append((index, _to_print_reader(card)))
+        return readers, []
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        front_readers = list(pool.map(_render_one, models))
+        results = list(pool.map(_render_group, groups))
+    missing_indices = sorted(index for _, missing in results for index in missing)
+    if missing_indices:
+        issues = []
+        for index in missing_indices:
+            issue = {"itemIndex": index, "name": str(models[index].get("name") or ""),
+                     "quantity": quantities[index], "reason": "unavailable"}
+            if job:
+                issue["copyIds"] = copy_ids[index]
+            issues.append(issue)
+        raise ArtworkUnavailableError(issues)
+    front_readers = [reader for _, reader in sorted(pair for readers, _ in results for pair in readers)]
 
     # Optional back image
     back_reader: ImageReader | None = None
