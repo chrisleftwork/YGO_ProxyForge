@@ -642,17 +642,18 @@ test('U3: in-place editor keeps changes local and Undo spans both panels', { ski
   await click(master);
   await click('#card-edit-undo');
   assert.equal(await canRedo(), true);
-  // Both the generated original and the uploaded fixture are PNGs.
+  // Both the original and the replacement are PNGs. The Restore button
+  // indicates whether the foreground has a replacement.
   const foreground = () => evaluate(() => {
     const panel = document.querySelector('[data-layer-panel="foreground"]');
     return {
       status: panel.querySelector('.art-ed-status').textContent,
-      override: !panel.querySelector('.art-ed-override').hidden,
+      canRestore: !panel.querySelector('[data-art-action="use-card"]').disabled,
     };
   });
   const original = await foreground();
-  assert.equal(original.override, false);
-  const uploaded = { status: translate('en', 'artStatusLoaded', { type: 'PNG', width: 320, height: 320 }), override: true };
+  assert.equal(original.canRestore, false);
+  const uploaded = { status: translate('en', 'artStatusLoaded', { type: 'PNG', width: 320, height: 320 }), canRestore: true };
   await page.eval(`(async () => {
     const input = document.querySelector('.art-ed-source input[type=file]');
     const transfer = new DataTransfer();
@@ -668,8 +669,11 @@ test('U3: in-place editor keeps changes local and Undo spans both panels', { ski
   assert.equal(await canRedo(), false, 'pending upload blocks both directions');
   await page.eval('finishPhoto()');
   await page.waitFor(`!document.getElementById('card-edit-undo').disabled &&
-    !document.querySelector('[data-layer-panel="foreground"] .art-ed-override').hidden`, 10000, 'upload recorded');
+    !document.querySelector('[data-layer-panel="foreground"] [data-art-action="use-card"]').disabled`, 10000, 'upload recorded');
   assert.deepEqual(await foreground(), uploaded);
+  const foregroundPanel = '[data-layer-panel="foreground"]';
+  assert.equal(await evaluate((selector) => document.querySelector(`${selector} [data-art-action="use-card"]`).textContent, foregroundPanel), 'Restore card art');
+  assert.doesNotMatch(await evaluate((selector) => document.querySelector(selector).textContent, foregroundPanel), /The replacement covers the card's selected artwork/);
   assert.equal(await canRedo(), false, 'a new upload discards the undone link change');
   await click('#card-edit-undo');
   assert.deepEqual(await foreground(), original, 'Undo restores the generated artwork');

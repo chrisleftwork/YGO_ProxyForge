@@ -1460,12 +1460,11 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     panel.status = make('p', { role: 'status', 'aria-live': 'polite', class: 'art-ed-status' });
     panel.retryBtn = button('artRetry', 'retry');
     panel.dismissBtn = button('artDismiss', 'dismiss');
-    panel.removeBtn = button(foreground ? 'artUseCardArt' : 'artRemoveBackground', foreground ? 'use-card' : 'remove-background');
-    panel.override = make('p', { class: 'art-ed-override', text: 'artOverrideHides' });
+    panel.removeBtn = button(foreground ? 'artRestoreCardArt' : 'artRemoveBackground', foreground ? 'use-card' : 'remove-background');
     panel.match = button(foreground ? 'artMatchBackground' : 'artMatchForeground', 'match');
     panel.source = make('div', { class: 'art-ed-source' }, [
       panel.fileInput, panel.fileBtn, panel.linkLabel, panel.linkInput, panel.loadBtn, panel.status,
-      make('div', { class: 'art-ed-actions' }, [panel.retryBtn, panel.dismissBtn, panel.removeBtn]), panel.override,
+      make('div', { class: 'art-ed-actions' }, [panel.retryBtn, panel.dismissBtn, panel.removeBtn]),
     ]);
     panel.body = make('section', { class: 'art-ed-panel', 'data-layer-panel': which }, [
       make('h4', { text: roleLabels[which] }), panel.source,
@@ -2554,7 +2553,6 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       panel.dismissBtn.dataset.i18n = pending ? 'artCancelLoad' : 'artDismiss';
       panel.dismissBtn.textContent = t(panel.dismissBtn.dataset.i18n);
       panel.removeBtn.disabled = !s.group[layer] && !pending && !error;
-      panel.override.hidden = !(layer === 'foreground' && s.group.foreground && s.base);
       panel.match.hidden = equal;
       const values = layerValues(layer);
       const size = sizeOf(layer);

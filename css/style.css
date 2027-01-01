@@ -1265,7 +1265,6 @@ select:focus {
 
 .art-ed-scope,
 .art-ed-status,
-.art-ed-override,
 .art-ed-crop,
 .art-ed-limit,
 .card-edit-art > p {
@@ -1386,8 +1385,7 @@ select:focus {
 .art-ed-source > label,
 .art-ed-source > [data-art-action='file'],
 .art-ed-source > .art-ed-status,
-.art-ed-source > .art-ed-actions,
-.art-ed-source > .art-ed-override {
+.art-ed-source > .art-ed-actions {
   grid-column: 1 / -1;
 }
 
@@ -2535,6 +2533,27 @@ select:focus {
   background: color-mix(in srgb, var(--primary) 6%, var(--bg-panel));
 }
 .art-ed-panel .art-ed-placement { margin-top: auto; }
+@supports (grid-template-rows: subgrid) {
+  @container (width > 530px) {
+    /* Share the heading, source, and six placement rows between layers.
+       Taller notices and wrapped buttons then leave matching sliders aligned. */
+    .art-ed-panel {
+      display: grid;
+      grid-row: span 8;
+      grid-template-rows: subgrid;
+    }
+    .art-ed-panel > h4 { grid-row: 1; }
+    .art-ed-panel > .art-ed-source {
+      grid-row: 2;
+      align-content: start;
+    }
+    .art-ed-panel > .art-ed-placement {
+      grid-row: 3 / span 6;
+      grid-template-rows: subgrid;
+      margin-top: 0;
+    }
+  }
+}
 .card-edit-art .art-ed-master {
   position: absolute;
   top: 28px;
