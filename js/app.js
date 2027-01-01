@@ -1623,7 +1623,7 @@ function retainSelectedBytes(retained, facts) {
   });
 }
 
-function bindSelectedArtworkOwner(item, state, doc, source) {
+function bindSelectedArtworkOwner(item, state, doc, source, paintOwner = {}) {
   if (state.owner?.source !== source) {
     if (!source.acquire()) return;
     clearSelectedArtworkOwner(state);
@@ -1631,7 +1631,7 @@ function bindSelectedArtworkOwner(item, state, doc, source) {
     abortSelectedArtworkRead(state);
   }
   const owner = Object.freeze({ doc, tileId: item.tileId, editGroupId: item.editKey,
-    copyIds: Object.freeze([...item.copyIds]), source });
+    copyIds: Object.freeze([...item.copyIds]), source, paintOwner });
   state.owner = owner;
   return owner;
 }
@@ -1712,7 +1712,21 @@ function rebindSelectedArtwork(item, previous, next) {
     clearSelectedArtworkOwner(state);
     return;
   }
-  scheduleSelectedArtworkRedraw(item, state, bindSelectedArtworkOwner(item, state, next, prior.source));
+  // A deck revision invalidates a pending read, but not an accepted picture
+  // whose tile, copy scope, composition and selected source all still match.
+  const entry = compositionRows.get(item);
+  const reusePaint = prior.copyIds.length === item.copyIds.length && !item.drawn && !item.qualityRefreshing &&
+    !item.drawFailure && !item.historyDrawFailed && !item.quality?.unavailable && !item.quality?.missingArtwork &&
+    entry?.imageSource?.base?.kind === 'catalog' && compositionBindingIsCurrent(item, entry.binding);
+  let owner = bindSelectedArtworkOwner(item, state, next, prior.source, reusePaint ? prior.paintOwner : undefined);
+  if (owner && reusePaint) {
+    if (imageBaseIsAvailable(item, entry.imageSource.base)) {
+      state.drawDoc = next;
+      return;
+    }
+    owner = bindSelectedArtworkOwner(item, state, next, prior.source);
+  }
+  scheduleSelectedArtworkRedraw(item, state, owner);
 }
 
 function scheduleSelectedArtworkRedraw(item, state, owner) {
@@ -1882,8 +1896,12 @@ function retainedCatalogDraw(item, state, owner, canvas, model, paintCurrent) {
       scheduleImagePublication();
     }
   });
-  const isCurrent = () => selectedOwnerIsCurrent(item, state, owner) && item.model === model &&
-    item.canvas === canvas && canvas.isConnected && Boolean(item.painted) && paintCurrent() && watch.isCurrent();
+  const isCurrent = () => {
+    const current = state.owner;
+    return current?.paintOwner === owner.paintOwner && selectedOwnerIsCurrent(item, state, current) &&
+      item.model === model && item.canvas === canvas && canvas.isConnected && Boolean(item.painted) &&
+      paintCurrent() && watch.isCurrent();
+  };
   const retained = Object.freeze({
     attachment, copyIds, isCurrent, release: watch.release,
     copyBytes() {

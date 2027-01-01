@@ -23,7 +23,7 @@
  */
 
 import { t, translateRace, translateSubtype, MONSTER_RACES } from './i18n.js';
-import { renderEditorCard, fitApprovalLayout, fitApprovals, usesEffectSyntax } from './renderer.js';
+import { renderEditorCard, releaseEditorTextLayer, fitApprovalLayout, fitApprovals, usesEffectSyntax } from './renderer.js';
 import { NAME_PATTERNS, NAME_PRESETS, NAME_FONTS, PENDULUM_SIZES,
   normalizeEditionChoice, resolveEdition, parseEffectText, OrdinaryTextUnavailable } from './typography.js';
 import { mountNameStyleControls, mountPendulumSizeControl } from './typography_controls.js';
@@ -447,11 +447,12 @@ export function applyCardText(model, sidebar, edits = {}) {
 // the sources needed to reproduce a step, independently of the current type.
 let workspace = null;
 
-function syncEditHistory() {
+function syncEditHistory(artBlocked) {
   // Neither direction can cancel intake or consume a step while the
   // current artwork source is being renewed.
   const busy = !workspace || workspace.restoring || saving || custom?.prospective?.pending ||
-    custom?.upload || (artOpening?.ready && ['pending', 'stale'].includes(artEditor.blocked()));
+    custom?.upload || (artOpening?.ready &&
+      ['pending', 'stale'].includes(artBlocked === undefined ? artEditor.blocked() : artBlocked));
   dom.undo.disabled = Boolean(busy || !workspace.undo.length);
   dom.redo.disabled = Boolean(busy || !workspace.redo.length);
 }
@@ -1271,13 +1272,15 @@ function checkedPreviewReady(base = null) {
 }
 
 function syncSaveButton() {
-  syncEditHistory();
-  dom.nameStyle.inert = saving || Boolean(custom?.prospective?.pending);
-  dom.previewControls.inert = dom.nameStyle.inert;
-  dom.pendulumSize.inert = dom.nameStyle.inert;
-  dom.saveBtn.disabled = dom.nameStyle.inert || Boolean(custom?.upload) ||
-    Boolean(custom?.prospective && !artOpening?.ready) ||
-    Boolean(artOpening && (!artOpening.ready || artEditor.blocked())) || !checkedPreviewReady();
+  const inert = saving || Boolean(custom?.prospective?.pending);
+  const unavailable = inert || Boolean(custom?.upload) || Boolean(custom?.prospective && !artOpening?.ready);
+  const artBlocked = !unavailable && artOpening?.ready ? artEditor.blocked() : null;
+  syncEditHistory(artBlocked);
+  dom.nameStyle.inert = inert;
+  dom.previewControls.inert = inert;
+  dom.pendulumSize.inert = inert;
+  dom.saveBtn.disabled = unavailable ||
+    Boolean(artOpening && (!artOpening.ready || artBlocked)) || !checkedPreviewReady();
 }
 
 // The composition source family of each image-bearing picker.
@@ -1453,6 +1456,7 @@ function ensureCurrentArtOpening() {
     syncSaveButton();
     return false;
   }
+  releaseEditorTextLayer(bound);
   bound.source = next;
   draftRevision++;
   return true;
@@ -1659,7 +1663,8 @@ async function drawPreview() {
           choice: normalizeEditionChoice(sidebar.editionChoice), custom: sidebar.editionCustom ?? '',
         }) : null;
         // A Hi-Fi file that fails is replaced by its own Lo-Fi file in this preview only (C04 view)
-        const { results, fit, assertCurrent } = await renderEditorCard(previewCanvas, model, watermark, assetMode, editionPlan);
+        const { results, fit, assertCurrent } = await renderEditorCard(
+          previewCanvas, model, watermark, assetMode, editionPlan, bound?.ready ? bound : null);
         // Left behind meanwhile, its picture and fit are not shown: the dialog was closed or opened
         // again since (the same card can be opened again: see stillOpen), or the draft changed
         // (the drawing that follows shows it)
@@ -2479,8 +2484,10 @@ function mountArtEditor() {
     onChange() {
       // The artwork snapshot and the composition (including its linked border)
       // must be back together before the dialog can request its next paint.
-      syncEditHistory();
-      if (workspace?.restoring || !artOpening?.ready || !artOpening.current()) return;
+      if (workspace?.restoring || !artOpening?.ready || !artOpening.current()) {
+        syncEditHistory();
+        return;
+      }
       setArtNotice(dom.artCommitNotice, null);
       refreshEditState();
     },
@@ -2502,6 +2509,7 @@ function retryArtCleanup() {
 function retireArtOpening({ keepLayout = false } = {}) {
   const bound = artOpening;
   artOpening = null;
+  if (bound) releaseEditorTextLayer(bound);
   if (dom.artEditorContainer && !keepLayout) dom.artEditorContainer.hidden = true;
   if (artCleanupFailure) return false;
   if (!bound) return true;

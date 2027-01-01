@@ -3330,13 +3330,34 @@ export async function renderCard(
   return draw.results;
 }
 
+// One ordinary text raster per live artwork opening. A draw takes exclusive
+// ownership until its last await: closing, rebinding or starting another draw
+// revokes its right to put the raster back. No artwork or paint receipt is reused.
+const editorTextLayers = new WeakMap();
+
+export function releaseEditorTextLayer(opening) {
+  const slot = editorTextLayers.get(opening);
+  editorTextLayers.delete(opening);
+  slot?.layer?.release();
+}
+
 /** The editor previews overflow and per-box Shrink with the checked front's
  * ordinary role layout. Checked output independently requires a no-loss fit.
  */
-export async function renderEditorCard(canvas, model, watermark, assetMode, editionPlan = null) {
+export async function renderEditorCard(canvas, model, watermark, assetMode, editionPlan = null, opening = null) {
   const syntax = usesEffectSyntax(model);
-  const ordinaryView = (editionPlan || syntax) &&
-    await prepareOrdinaryView(model, watermark, assetMode, editionPlan, { requirePlan: syntax });
+  const slot = opening && { previous: editorTextLayers.get(opening)?.layer, layer: null };
+  if (slot) editorTextLayers.set(opening, slot);
+  let ordinaryView;
+  try {
+    ordinaryView = (editionPlan || syntax) &&
+      await prepareOrdinaryView(model, watermark, assetMode, editionPlan, { requirePlan: syntax, slot });
+  } finally {
+    if (slot?.previous) {
+      slot.previous.release();
+      slot.previous = null;
+    }
+  }
   if (!ordinaryView) {
     const results = await renderCard(canvas, model, watermark, assetMode, { policy: 'view' });
     return { results, fit: await measureCardText(model), assertCurrent: null };
@@ -3344,6 +3365,7 @@ export async function renderEditorCard(canvas, model, watermark, assetMode, edit
   try {
     const draw = await prepareCard(ordinaryView.model, watermark, assetMode, { policy: 'view', ordinaryView });
     draw(canvas);
+    if (slot && editorTextLayers.get(opening) === slot) slot.layer = ordinaryView;
     return { results: draw.results, fit: ordinaryView.fit, assertCurrent() {
       try {
         draw.assertTypographyCurrent();
@@ -3354,7 +3376,7 @@ export async function renderEditorCard(canvas, model, watermark, assetMode, edit
   } catch (error) {
     throw ordinaryViewSourceError(error, assetMode);
   } finally {
-    ordinaryView.release();
+    if (slot?.layer !== ordinaryView) ordinaryView.release();
   }
 }
 
@@ -3367,7 +3389,7 @@ function ordinaryViewSourceError(error, assetMode) {
 }
 
 async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
-  requirePlan = false, measureOnly = false,
+  requirePlan = false, measureOnly = false, slot = null,
 } = {}) {
   if (editionPlan == null || watermark == null) {
     throw new OrdinaryTextUnavailable('ordinary', 'missing-preview-plan');
@@ -3400,6 +3422,31 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
     throw error;
   }
   const projection = planned.ordinary;
+  const protectedInk = needsProtectedInk(planned.front.drawPlan);
+  // Replan every draft. Compare the exact projected roles (including geometry),
+  // checked faces, paint treatment and fit inputs. Placement, artwork and
+  // selected title pixels remain the responsibility of this draft's prepareCard.
+  const layouts = textFitLayouts(effective);
+  const effectOutline = effectTextOutlineFor(effective.art, protectedInk);
+  const textOutlines = effective.art?.values.textOutlines;
+  const layerKey = slot && JSON.stringify([projection, getModelFrameStyle(effective), protectedInk,
+    effectOutline, textOutlines, effective.nameOutline, layouts, assetMode, watermark,
+    editionPlan, effective.art?.mode, effective.art?.values.frameOpacity,
+    effective.art?.values.frameRegionOpacity, effective.art?.values.backgroundFrame]);
+  if (slot?.previous && slot.previous.layerKey === layerKey) {
+    const previous = slot.previous;
+    try {
+      previous.assertLayerCurrent();
+      slot.previous = null;
+      return { ...previous, model: effective };
+    } catch {
+      // A lost canvas or retired font must go through normal preparation again.
+    }
+  }
+  if (slot?.previous) {
+    slot.previous.release();
+    slot.previous = null;
+  }
   const layer = document.createElement('canvas');
   layer.width = measureOnly ? 1 : CARD_WIDTH;
   layer.height = measureOnly ? 1 : CARD_HEIGHT;
@@ -3423,12 +3470,9 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
     };
     const faceError = (fontId, reason, cause) =>
       new AssetSourceError(fontId, [{ variant: VARIANT_SHARED, reason }], { cause });
-    const protectedInk = needsProtectedInk(planned.front.drawPlan);
     const { fits, headerIcon } = renderOrdinaryProjection(ctx, effective, projection,
       protectedInk, ready.faceFor, assertLayerCurrent, faceError,
-      { allowPreviewOverflow: true, measureOnly, effectOutline: effectTextOutlineFor(effective.art, protectedInk),
-        textOutlines: effective.art?.values.textOutlines });
-    const layouts = textFitLayouts(effective);
+      { allowPreviewOverflow: true, measureOnly, effectOutline, textOutlines });
     const fit = fits.map(({ fit }) => {
       const { signature } = layouts.find(({ key }) => key === fit.key);
       const approval = fitApproval(signature, fit);
@@ -3436,7 +3480,7 @@ async function prepareOrdinaryView(model, watermark, assetMode, editionPlan, {
     });
     const sourceResults = projection.sourceEntries.map(({ assetId }) => ({ assetId, role: 'font',
       requested: normalizeAssetMode(assetMode), drawn: VARIANT_SHARED, failures: [] }));
-    return { model: effective, headerIcon, fit, sourceResults, assertCurrent: ready.assertCurrent, release,
+    return { model: effective, headerIcon, fit, sourceResults, layerKey, assertLayerCurrent, assertCurrent: ready.assertCurrent, release,
       paintTo(target) {
         assertLayerCurrent();
         if (target.isContextLost?.()) throw new OrdinaryTextUnavailable('ordinary', 'target-context-lost');
@@ -4151,6 +4195,21 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
     }
     return { ready, font: ctx.font };
   };
+  // Wrapping tries each successively longer line prefix, often at several
+  // sizes. Identical words in those trials have identical shaping inputs.
+  // Reuse only metrics within this synchronous measurement pass on this context.
+  // Each new measurement still selects its checked face. Every candidate span
+  // and final painted run still verifies ownership, fonts and context.
+  const metrics = new Map();
+  const measureRun = (fontId, size, text) => {
+    const key = JSON.stringify([fontId, size, text]);
+    const prior = metrics.get(key);
+    if (prior) return prior;
+    const selected = selectFont(fontId, size);
+    const result = { ...selected, m: ctx.measureText(text) };
+    if (metrics.size < 2048) metrics.set(key, result);
+    return result;
+  };
   const measureSelectedRuns = (clusters, size, metricFontIds, row) => {
     const { geometry, input: { role } } = row;
     const trackedHeader = geometry.kind === 'header' && geometry.partKind === 'word';
@@ -4178,8 +4237,7 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
       // The paired Pillow face lease takes integer pixels. Both checked
       // engines round this existing small-cap ratio in the same direction.
       const runSize = first.styleId === SMALL_CAPS_ACCENT_STYLE ? Math.round(size * geometry.smallCapsRatio) : size;
-      const { ready, font } = selectFont(first.fontId, runSize);
-      const m = ctx.measureText(paintText);
+      const { ready, font, m } = measureRun(first.fontId, runSize, paintText);
       const runLeft = -m.actualBoundingBoxLeft - strokeRadius;
       const runRight = m.actualBoundingBoxRight + strokeRadius;
       const ascent = m.actualBoundingBoxAscent + strokeRadius;
@@ -4200,8 +4258,7 @@ function renderOrdinaryProjection(ctx, model, projection, protectedInk, faceFor,
     if (metricFontIds.length) {
       if (metricFontIds.length !== 1) throw new TypeError('Unsupported ordinary metric faces');
       const fontId = metricFontIds[0];
-      selectFont(fontId, size);
-      const m = ctx.measureText('');
+      const { m } = measureRun(fontId, size, '');
       const ascent = m.fontBoundingBoxAscent, descent = m.fontBoundingBoxDescent;
       if (![ascent, descent].every(ordinaryFinite) || ascent < 0 || descent < 0 || ascent + descent <= 0) {
         throw new TypeError('Unmeasurable ordinary font baseline');

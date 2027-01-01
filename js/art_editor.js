@@ -2100,7 +2100,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   };
 
   function startGesture(kind, event, extra = {}) {
-    if (!canAdjustPlacement() || event.button > 0) return;
+    if (event.button > 0 || !canAdjustPlacement()) return;
     const size = sizeOf();
     if (!size) return;
     event.preventDefault();
@@ -2402,13 +2402,22 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         if (canEditSources()) loadLink(which);
       });
     }
-    container.addEventListener('keydown', (event) => canAdjustPlacement() && onValueKey(event));
-    container.addEventListener('input', (event) => canAdjustPlacement() && onValueInput(event));
-    container.addEventListener('focusout', (event) => canAdjustPlacement() && onValueBlur(event));
+    container.addEventListener('keydown', (event) => {
+      if ((event.key === 'Enter' || (event.target.type === 'range' && event.target.dataset?.artValue)) &&
+          canAdjustPlacement()) onValueKey(event);
+    });
+    container.addEventListener('input', (event) => {
+      if (event.target.dataset?.artValue && canAdjustPlacement()) onValueInput(event);
+    });
+    container.addEventListener('focusout', (event) => {
+      if (event.target.type === 'number' && event.target.dataset?.artValue && canAdjustPlacement()) onValueBlur(event);
+    });
     container.addEventListener('change', (event) => {
-      if (!canAdjustPlacement()) return;
       const input = event.target;
       const link = LAYER_LINKS.find((key) => dom.links[key] === input);
+      if (!link && input !== dom.effectTextOutline && input.name !== `${uid}-mode` &&
+          input.name !== `${uid}-frame-scope` && !input.dataset?.artValue) return;
+      if (!canAdjustPlacement()) return;
       if (link) setLinks({ [link]: input.checked });
       else if (input === dom.effectTextOutline && mode() === 'overframe') {
         const values = modeValues();
@@ -2422,7 +2431,7 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
       else onValueChange(event);
     });
     previewSurface?.addEventListener('wheel', (event) => {
-      if (!canAdjustPlacement() || event.ctrlKey || !event.deltaY || !sizeOf()) return;
+      if (event.ctrlKey || !event.deltaY || !canAdjustPlacement() || !sizeOf()) return;
       const bounds = previewSurface.getBoundingClientRect();
       if (!bounds.width || !bounds.height) return;
       event.preventDefault();
@@ -2438,11 +2447,11 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     }, { passive: false });
     dom.view.addEventListener('pointerdown', (event) => canAdjustPlacement() && onViewDown(event));
     for (const target of [dom.view, previewSurface].filter(Boolean)) {
-      target.addEventListener('pointermove', (event) => canAdjustPlacement() && moveGesture(event));
+      target.addEventListener('pointermove', moveGesture);
       target.addEventListener('pointerup', endGesture);
       target.addEventListener('pointercancel', endGesture);
     }
-    previewSurface?.addEventListener('pointerdown', (event) => canAdjustPlacement() && startGesture('pan', event));
+    previewSurface?.addEventListener('pointerdown', (event) => startGesture('pan', event));
     document.addEventListener('keydown', onEscape, true);
   }
 
@@ -2526,9 +2535,11 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
   }
 
   function syncTextOutlineControls() {
+    if (!textOutlineControls.length) return;
+    const disabled = !canAdjustPlacement();
     for (const input of textOutlineControls) {
       input.checked = session?.group.textOutlines?.[input.dataset.textOutline] === true;
-      input.disabled = !canAdjustPlacement();
+      input.disabled = disabled;
     }
   }
 
@@ -2735,8 +2746,13 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
         if (opening?.closing) return false;
         if (!source) return context.isCurrent ? context.isCurrent() : true;
         try {
-          const owner = editorSources.get(opening?.artSource ?? token);
-          return owner?.isCurrent() === true && context.isCurrent() === true && owner.isCurrent();
+          const sourceToken = opening?.artSource ?? token;
+          const owner = editorSources.get(sourceToken);
+          const sameOpening = () => !opening?.closing && (opening?.artSource ?? token) === sourceToken;
+          // Check the local opening first, then the current publication once.
+          // Both checks are synchronous and no result survives this call.
+          return Boolean(owner && context.isCurrent() === true && sameOpening() &&
+            owner.isCurrent() === true && sameOpening());
         } catch {
           return false;
         }
@@ -2857,14 +2873,14 @@ export function createArtEditor({ container, t, store, getDocument, onChange = (
     refreshFramePreview,
     /** Sync the linked frames after a composition border choice or Reset. */
     setMainBorder(border) {
-      if (!canAdjustPlacement() || session.mainBorder === border) return;
+      if (!session || session.mainBorder === border || !canAdjustPlacement()) return;
       applyMainBorder(border);
       session.revision++;
       renderBackgroundFrame();
     },
     /** The Details reset already captured Undo and will refresh the preview. */
     resetTextOutlines(field) {
-      if (!canAdjustPlacement() || !session.group.textOutlines) return;
+      if (!session?.group.textOutlines || !canAdjustPlacement()) return;
       const choices = session.group.textOutlines;
       if (field !== undefined && !Object.hasOwn(choices, field)) return;
       if (field !== undefined) delete choices[field];
