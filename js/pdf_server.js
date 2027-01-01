@@ -319,8 +319,8 @@ const MAX_NATIVE_CONTROL_BYTES = 64 * 1024;
 const NATIVE_CAPABILITY = Object.freeze({
   version: 2,
   cookieRecovery: true,
-  declarationSha256: '7d899ec8c376eff9440250bb14bab4de6d3a86e30aee797285dcec72d57abc9d',
-  optionalAuthoritySha256: '005e9d14a4a4b41a9136c9e70426ce68ae0a2001ab5a7ba0dc8d23b07924ba70',
+  declarationSha256: '1af51e4761d4d65428a8089e71cade7613a637d63eb337fa83d6d16b15c54eab',
+  optionalAuthoritySha256: 'd18ea6a815311663437d0f05501320154cf57190dc61952efed9798a9a85c004',
 });
 const NATIVE_PRINT_CAPABILITY = Object.freeze({
   version: 1,

@@ -1094,7 +1094,7 @@ const ARTWORK_TRIM_APERTURES = [
   [26, 28, 728, 553],
   [26, 28, 728, 594],  // small
 ];
-// tools/gen_pendulum_panels.py packs the paper styles, wide finish strips and narrow stock-Large strips.
+// tools/gen_pendulum_panels.py packs paper styles, styled finishes and stock finishes.
 const PENDULUM_PANEL_RECT = [27, 726, 759, 160];
 const PENDULUM_PANEL_BOTTOM = PENDULUM_PANEL_RECT[1] + PENDULUM_PANEL_RECT[3];
 const PENDULUM_PANEL_SIZE_SLOTS = { large: 0, medium: 1, small: 2 };
@@ -1106,7 +1106,7 @@ function paintPendulumPanel(ctx, atlas, style, pendulumSize, border) {
   ctx.drawImage(atlas, 0, (styleSlot * 3 + size) * h, w, h, x, y, w, h);
   if (border === 'border:foil' || border === 'border:platinum') {
     const finish = border === 'border:foil' ? 0 : 1;
-    const slot = styleSlot === 0 && size === 0 ? 24 + finish : (6 + finish) * 3 + size;
+    const slot = ((styleSlot === 0 ? 8 : 6) + finish) * 3 + size;
     ctx.drawImage(atlas, 0, slot * h, w, h, x, y, w, h);
   }
 }
@@ -1122,6 +1122,67 @@ function artworkTrimCoordinate(position, start, end, sourceStart, sourceEnd) {
   if (position >= end - corner) return sourceEnd + position - end;
   return sourceStart + corner + Math.round(
     (position - start - corner) * (sourceEnd - sourceStart - 2 * corner) / (end - start - 2 * corner));
+}
+
+// Stock Large has an artwork opening of roughly [55, 757). Its legacy
+// Medium and Small sheets baked the rails at [48, 765). Remap the side
+// bevels and the adjoining corner runs in the frame only. Underlying
+// artwork keeps its destination and placement values.
+const STOCK_PENDULUM_RAIL_TOP = 198;
+const STOCK_PENDULUM_RAIL_BOTTOM = { medium: 780, small: 804 };
+const STOCK_PENDULUM_RAIL_COLUMNS = [
+  [36, Array.from({ length: 44 }, (_, index) => {
+    const x = 36 + index;
+    if (x < 44) return 0;
+    if (x < 71) return index - 7;
+    return 28 + Math.floor((x - 71 + 0.5) * 16 / 9);
+  })],
+  [733, Array.from({ length: 45 }, (_, index) => {
+    if (index < 8) return 2 * index + 1;
+    if (index < 35) return index + 8;
+    return index;
+  })],
+];
+
+function alignStockPendulumArtwork(ctx, size) {
+  const railHeight = STOCK_PENDULUM_RAIL_BOTTOM[size] - STOCK_PENDULUM_RAIL_TOP;
+  const height = railHeight + 12;
+  for (const [left, samples] of STOCK_PENDULUM_RAIL_COLUMNS) {
+    const outgoingLeft = left === 36;
+    const width = samples.length;
+    const strip = ctx.getImageData(left, STOCK_PENDULUM_RAIL_TOP, width, height);
+    const original = strip.data.slice();
+    const originalPixels = new Uint32Array(original.buffer);
+    const pixels = new Uint32Array(strip.data.buffer);
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      // Fade only the surrounding frame texture at the ends of the splice.
+      const feather = Math.min(1, y / 7, (height - y - 1) / 12);
+      for (let x = 0; x < width; x++) {
+        const outside = outgoingLeft ? x < 11 : x >= 33;
+        if (!outside && y >= railHeight) continue;
+        const position = row + x;
+        const source = row + samples[x];
+        const gap = outgoingLeft ? x > 0 && x < 8 : x >= 35 && x < 44;
+        if (!gap && (!outside || feather === 1)) {
+          pixels[position] = originalPixels[source];
+          continue;
+        }
+        // Stretch the existing paper through the space vacated by the rail.
+        const from = row + (outgoingLeft ? 0 : 42);
+        const to = row + (outgoingLeft ? 1 : 44);
+        const tween = outgoingLeft ? x / 8 : (x - 34) / 10;
+        for (let channel = 0; channel < 4; channel++) {
+          const index = position * 4 + channel;
+          const fill = gap
+            ? original[from * 4 + channel] * (1 - tween) + original[to * 4 + channel] * tween
+            : original[source * 4 + channel];
+          strip.data[index] = Math.round(original[index] * (1 - feather) + fill * feather);
+        }
+      }
+    }
+    ctx.putImageData(strip, left, STOCK_PENDULUM_RAIL_TOP);
+  }
 }
 
 function paintNameBox(ctx, atlas) {
@@ -1148,6 +1209,9 @@ function finishFrameSurface(frame, texture, pendulumSize, {
   const ctx = finished.getContext('2d', { willReadFrequently: true });
   if (backgroundBody) ctx.drawImage(frame, ...OVERFRAME_RECT, ...OVERFRAME_RECT);
   else ctx.drawImage(frame, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+  if (panel && (!style || style === 'auto') && Object.hasOwn(STOCK_PENDULUM_RAIL_BOTTOM, pendulumSize)) {
+    alignStockPendulumArtwork(ctx, pendulumSize);
+  }
   if (texture) {
     const pixels = ctx.getImageData(0, ARTWORK_TRIM_TOP, CARD_WIDTH, ARTWORK_TRIM_SAMPLE_HEIGHT);
     let samples = artworkTrimTextures.get(texture);

@@ -660,7 +660,7 @@ _ARTWORK_TRIM_APERTURES = (
 )
 _ARTWORK_TRIM_GROUPS = {"large": 1, "medium": 2, "small": 3}
 _BACKGROUND_FRAME_SIZE = (CARD_WIDTH, CARD_HEIGHT + BACKGROUND_NAME_STRIP_HEIGHT)
-# tools/gen_pendulum_panels.py packs the paper styles, wide finish strips and narrow stock-Large strips.
+# tools/gen_pendulum_panels.py packs paper styles, styled finishes and stock finishes.
 _PENDULUM_PANEL_RECT = (27, 726, 759, 160)
 _PENDULUM_PANEL_BOTTOM = _PENDULUM_PANEL_RECT[1] + _PENDULUM_PANEL_RECT[3]
 
@@ -674,7 +674,7 @@ def _paint_pendulum_panel(target, atlas, style, pendulum_size, border):
         target.alpha_composite(body, (x, y))
     if border in ("border:foil", "border:platinum"):
         finish = 0 if border == "border:foil" else 1
-        finish_slot = 24 + finish if style_slot == 0 and size == 0 else (6 + finish) * 3 + size
+        finish_slot = ((8 if style_slot == 0 else 6) + finish) * 3 + size
         with atlas.crop((0, finish_slot * h, w, (finish_slot + 1) * h)) as finish:
             target.alpha_composite(finish, (x, y))
 _ARTWORK_TRIM_CACHE = OrderedDict()
@@ -751,6 +751,55 @@ def _paint_artwork_trim(pixels, samples, group, baked_link, repair_lip):
     return True
 
 
+# Match the browser stock rail remap. Only frame pixels move, and the art
+# container that defines an existing placement keeps the same geometry.
+_STOCK_PENDULUM_RAIL_TOP = 198
+_STOCK_PENDULUM_RAIL_BOTTOM = {"medium": 780, "small": 804}
+_STOCK_PENDULUM_RAIL_COLUMNS = (
+    (36, tuple(0 if x < 44 else x - 43 if x < 71 else 28 + math.floor((x - 71 + .5) * 16 / 9)
+               for x in range(36, 80))),
+    (733, tuple(2 * i + 1 if i < 8 else i + 8 if i < 35 else i for i in range(45))),
+)
+
+
+def _align_stock_pendulum_artwork(frame, size):
+    rail_height = _STOCK_PENDULUM_RAIL_BOTTOM[size] - _STOCK_PENDULUM_RAIL_TOP
+    height = rail_height + 12
+    for left, samples in _STOCK_PENDULUM_RAIL_COLUMNS:
+        outgoing_left = left == 36
+        width = len(samples)
+        bounds = (left, _STOCK_PENDULUM_RAIL_TOP, left + width, _STOCK_PENDULUM_RAIL_TOP + height)
+        with frame.crop(bounds) as strip:
+            original = memoryview(strip.tobytes())
+            pixels = bytearray(original)
+            whole_original = original.cast("I")
+            whole_pixels = memoryview(pixels).cast("I")
+            for y in range(height):
+                row = y * width
+                # The feather touches the surrounding paper and preserves the rail.
+                feather = min(1, y / 7, (height - y - 1) / 12)
+                for x, sample in enumerate(samples):
+                    outside = x < 11 if outgoing_left else x >= 33
+                    if not outside and y >= rail_height:
+                        continue
+                    position = row + x
+                    source = row + sample
+                    gap = 0 < x < 8 if outgoing_left else 35 <= x < 44
+                    if not gap and (not outside or feather == 1):
+                        whole_pixels[position] = whole_original[source]
+                        continue
+                    start = (row + (0 if outgoing_left else 42)) * 4
+                    end = (row + (1 if outgoing_left else 44)) * 4
+                    tween = x / 8 if outgoing_left else (x - 34) / 10
+                    for channel in range(4):
+                        index = position * 4 + channel
+                        fill = (original[start + channel] * (1 - tween) + original[end + channel] * tween
+                                if gap else original[source * 4 + channel])
+                        pixels[index] = math.floor(original[index] * (1 - feather) + fill * feather + .5)
+            with Image.frombytes("RGBA", strip.size, bytes(pixels)) as aligned:
+                frame.paste(aligned, bounds[:2])
+
+
 def _paint_name_box(target, atlas):
     with atlas.crop((0, CARD_HEIGHT, CARD_WIDTH, _BACKGROUND_FRAME_SIZE[1])) as panel:
         target.alpha_composite(panel, (0, BACKGROUND_NAME_STRIP_TOP))
@@ -768,20 +817,19 @@ def _finish_frame_surface(frame, texture, *, pendulum_size=None, baked_link=Fals
         if cached is not None:
             _ARTWORK_TRIM_CACHE.move_to_end(key)
             return cached[-1]
-    bounds = (0, _ARTWORK_TRIM_TOP, CARD_WIDTH, _ARTWORK_TRIM_TOP + _ARTWORK_TRIM_SAMPLE_HEIGHT)
-    pixels = None
-    if texture is not None:
-        with frame.crop(bounds) as strip:
-            pixels = bytearray(strip.tobytes())
-        if not _paint_artwork_trim(pixels, texture.tobytes(), group, baked_link, repair_lip):
-            if name_box is None and panel is None:
-                return frame.crop(OVERFRAME_RECT) if background_body else frame
-            pixels = None
-
     finished = frame.crop(OVERFRAME_RECT) if background_body else frame.copy()
-    if pixels is not None:
-        with Image.frombytes("RGBA", (CARD_WIDTH, _ARTWORK_TRIM_SAMPLE_HEIGHT), bytes(pixels)) as painted:
-            finished.paste(painted, bounds[:2])
+    if panel is not None and style in (None, "auto") and pendulum_size in _STOCK_PENDULUM_RAIL_BOTTOM:
+        _align_stock_pendulum_artwork(finished, pendulum_size)
+    if texture is not None:
+        bounds = (0, _ARTWORK_TRIM_TOP, CARD_WIDTH, _ARTWORK_TRIM_TOP + _ARTWORK_TRIM_SAMPLE_HEIGHT)
+        with finished.crop(bounds) as strip:
+            pixels = bytearray(strip.tobytes())
+        if _paint_artwork_trim(pixels, texture.tobytes(), group, baked_link, repair_lip):
+            with Image.frombytes("RGBA", (CARD_WIDTH, _ARTWORK_TRIM_SAMPLE_HEIGHT), bytes(pixels)) as painted:
+                finished.paste(painted, bounds[:2])
+        elif name_box is None and panel is None:
+            finished.close()
+            return frame.crop(OVERFRAME_RECT) if background_body else frame
     if name_box is not None:
         _paint_name_box(finished, name_box)
     if panel is not None:

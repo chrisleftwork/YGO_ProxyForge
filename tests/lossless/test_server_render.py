@@ -101,19 +101,32 @@ class FittedTextTest(unittest.TestCase):
                 self.assertEqual(renderer.measure_card_text(rendered)[0]["lost"], lost)
                 self.assertEqual(renderer.measure_card_text(dict(rendered, pendDescShrink=True))[0]["lost"], 0)
 
-    def test_pendulum_finish_rails_meet_both_wide_artwork_edges(self):
+    def test_pendulum_panel_width_and_corner_extent_match_each_large_frame(self):
         atlas = renderer.load_composition_source(renderer.PENDULUM_PANEL_SOURCE)
-        for size, size_slot in (("medium", 1), ("small", 2)):
-            for path in (f"frame:pendulum-effect/{size}", f"frame:style/raviel/pendulum/{size}"):
-                with self.subTest(asset=path):
-                    frame = renderer.load_composition_source(path, "lossless")
-                    art = [x for x in range(30, 783) if frame.getpixel((x, 525))[3] < 128]
-                    self.assertEqual((art[0], art[-1] + 1), (48, 765))
-                    for finish in (6, 7):
-                        tile_y = (finish * 3 + size_slot) * 160 + 94
+        for style, bounds, opening in (("auto", (47, 766), (55, 757)), ("raviel", (39, 773), (48, 765))):
+            for size_slot, size in enumerate(("large", "medium", "small")):
+                with self.subTest(style=style, size=size):
+                    model = {"frameType": "pendulum-effect", "frameStyle": style, "pendulumSize": size,
+                             "cardCategory": "monster", "isPendulum": True, "border": "normal"}
+                    plan = renderer.composition_draw_plan(model)
+                    frame = renderer.load_composition_source(plan["frame"], "lossless")
+                    surface = renderer._ordinary_frame_surface(frame, None, plan, model, None, atlas)
+                    art = [x for x in range(30, 783) if surface.getpixel((x, 525))[3] < 128]
+                    self.assertEqual((art[0], art[-1] + 1), opening)
+
+                    style_slot = renderer.FRAME_STYLE_KEYS.index(style)
+                    slots = [style_slot * 3 + size_slot]
+                    finish = 8 if style == "auto" else 6
+                    slots.extend((finish + offset) * 3 + size_slot for offset in range(2))
+                    for slot in slots:
+                        with atlas.crop((0, slot * 160, 759, (slot + 1) * 160)) as tile:
+                            left, _, right, _ = tile.getchannel("A").getbbox()
+                            self.assertEqual((left + 27, right + 27), bounds)
+                    for slot in slots[1:]:
+                        tile_y = slot * 160 + 118
                         left = [x for x in range(35, 60) if atlas.getpixel((x - 27, tile_y))[3] >= 160]
                         right = [x for x in range(753, 775) if atlas.getpixel((x - 27, tile_y))[3] >= 160]
-                        self.assertEqual((left[-1] + 1, right[0]), (art[0], art[-1] + 1))
+                        self.assertEqual((left[-1] + 1, right[0]), opening)
 
     def test_minimum_size_overflow_and_tight_spacing(self):
         base = {"cardCategory": "monster", "frameType": "pendulum-effect", "isPendulum": True,

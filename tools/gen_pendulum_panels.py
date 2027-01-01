@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LEFT, TOP, WIDTH, HEIGHT = 27, 726, 759, 160
 # Source art opening [56,758) and the installed wide Pendulum opening [48,765).
 LEFT_RAIL_SHIFT, RIGHT_RAIL_SHIFT = 8, 7
+EXTERIOR = {False: (47, 766), True: (39, 773)}
 SIZES = ("large", "medium", "small")
 # Reference panel edge, end of the unscaled gem area, divider, and our panel edge.
 GEOMETRY = {"large": (738, 828, 909, 737), "medium": (738, 813, 877, 759),
@@ -22,17 +23,25 @@ DIVIDER = 877
 STYLES = ("auto", "raviel", "uria", "hamon", "zarc", "rebirth")
 
 
-def wide_rail(band: Image.Image) -> Image.Image:
-    # Keep the bevel thickness and the corner squares 1:1. Fit the short
-    # horizontal runs outside the scale columns between the fixed middle and
-    # the artwork edges. The scale columns and inner dividers do not move.
-    segments = (
-        (LEFT + LEFT_RAIL_SHIFT, 64, LEFT, 64 - LEFT_RAIL_SHIFT),
-        (64, 73, 64 - LEFT_RAIL_SHIFT, 73),
-        (73, 740, 73, 740),
-        (740, 749, 740, 749 + RIGHT_RAIL_SHIFT),
-        (749, LEFT + WIDTH - RIGHT_RAIL_SHIFT, 749 + RIGHT_RAIL_SHIFT, LEFT + WIDTH),
-    )
+def align_rail(band: Image.Image, wide: bool) -> Image.Image:
+    # Keep the styled bevel and corners 1:1. Fit the short runs around the
+    # stock Large reference, with interior edges at x55 and x757.
+    if wide:
+        segments = (
+            (LEFT + LEFT_RAIL_SHIFT, 64, LEFT, 64 - LEFT_RAIL_SHIFT),
+            (64, 73, 64 - LEFT_RAIL_SHIFT, 73),
+            (73, 740, 73, 740),
+            (740, 749, 740, 749 + RIGHT_RAIL_SHIFT),
+            (749, LEFT + WIDTH - RIGHT_RAIL_SHIFT, 749 + RIGHT_RAIL_SHIFT, LEFT + WIDTH),
+        )
+    else:
+        segments = (
+            (47, 56, 47, 55),
+            (56, 66, 55, 66),
+            (66, 748, 66, 748),
+            (748, 758, 748, 757),
+            (758, 766, 757, 766),
+        )
     aligned = Image.new("RGBA", band.size)
     for start, end, left, right in segments:
         with band.crop((start - LEFT, 0, end - LEFT, HEIGHT)) as strip:
@@ -62,11 +71,17 @@ def panel_rail(repo: Path, size: str, finish: str, *, wide: bool = False) -> Ima
                        (0, unscaled_end + shift - TOP))
         with rail.crop((left, divider - 185, left + WIDTH, divider + TOP + HEIGHT - DIVIDER - 185)) as end:
             band.paste(end, (0, DIVIDER - TOP))
-        if not wide:
-            return band
-        aligned = wide_rail(band)
+        aligned = align_rail(band, wide)
         band.close()
         return aligned
+
+
+def clip_exterior(tile: Image.Image, wide: bool) -> None:
+    # The cap keeps its inside face and ends level with the artwork and
+    # Monster effect side rails. The outside overhang includes soft shadows.
+    left, right = EXTERIOR[wide]
+    tile.paste((0, 0, 0, 0), (0, 0, left - LEFT, HEIGHT))
+    tile.paste((0, 0, 0, 0), (right - LEFT, 0, WIDTH, HEIGHT))
 
 
 def panel_body(frames: Path, style: str, size: str, gems: Image.Image,
@@ -81,32 +96,36 @@ def panel_body(frames: Path, style: str, size: str, gems: Image.Image,
     _, _, _, y = GEOMETRY[size]
     left = 45 - LEFT_RAIL_SHIFT if wide else 45
     right = 769 + RIGHT_RAIL_SHIFT if wide else 769
-    with paper.resize((right - left, TOP + HEIGHT - y), Image.Resampling.LANCZOS) as fill:
-        tile.paste(fill, (left - LEFT, y - TOP))
+    # Match the inside faces of the side rails and sit the paper between
+    # the eight-pixel top rail and the shared Monster-effect divider.
+    inside_left, inside_right = (48, 765) if wide else (55, 757)
+    with paper.resize((right - left, TOP + HEIGHT - y), Image.Resampling.LANCZOS) as fill, \
+            fill.crop((inside_left - left, 8, inside_right - left, DIVIDER - y)) as inside:
+        tile.paste(inside, (inside_left - LEFT, y + 8 - TOP))
     tile.alpha_composite(gems, (-LEFT, 750 - TOP))
     tile.alpha_composite(base)
     tile.alpha_composite(normal)
+    clip_exterior(tile, wide)
     return tile
 
 
 def generate(repo: Path, frames: Path, output: Path) -> None:
-    # Eighteen base cells, then six wide finish cells and two narrow
-    # stock-Large finish cells. Both renderers share these slot positions.
-    atlas = Image.new("RGBA", (WIDTH, HEIGHT * (len(STYLES) * len(SIZES) + 2 * len(SIZES) + 2)))
+    # Eighteen base cells, then six styled and six stock finish cells.
+    # Both renderers share these slot positions.
+    atlas = Image.new("RGBA", (WIDTH, HEIGHT * (len(STYLES) + 4) * len(SIZES)))
     for index, size in enumerate(SIZES):
         with source(repo, f"frame-pendulum/pendulum-scale-{size}.png") as gems:
             for style_slot, style in enumerate(STYLES):
-                wide = style != "auto" or size != "large"
+                wide = style != "auto"
                 with panel_rail(repo, size, "base", wide=wide) as base, \
                         panel_rail(repo, size, "normal", wide=wide) as normal, \
                         panel_body(frames, style, size, gems, base, normal, wide=wide) as body:
                     atlas.paste(body, (0, (style_slot * len(SIZES) + index) * HEIGHT))
-        for finish_slot, finish in enumerate(("gold", "platinum"), len(STYLES)):
-            with panel_rail(repo, size, finish, wide=True) as overlay:
-                atlas.paste(overlay, (0, (finish_slot * len(SIZES) + index) * HEIGHT))
-            if size == "large":
-                with panel_rail(repo, size, finish) as overlay:
-                    atlas.paste(overlay, (0, (24 + finish_slot - len(STYLES)) * HEIGHT))
+        for first_slot, wide in ((6, True), (8, False)):
+            for finish_slot, finish in enumerate(("gold", "platinum"), first_slot):
+                with panel_rail(repo, size, finish, wide=wide) as overlay:
+                    clip_exterior(overlay, wide)
+                    atlas.paste(overlay, (0, (finish_slot * len(SIZES) + index) * HEIGHT))
     output.parent.mkdir(parents=True, exist_ok=True)
     atlas.save(output, lossless=True, exact=True, method=6)
 
