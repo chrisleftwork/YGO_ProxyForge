@@ -117,11 +117,13 @@ O Hi-Fi usa molduras, atributos, ícones e o verso “YGO Original” sem perda 
 
 ### Arquivos do projeto e texto de cartas salvo
 
-**Salvar projeto** baixa um arquivo `.pfproject` com o deck, as edições, as imagens e as configurações do projeto. **Abrir projeto** pede confirmação antes de substituir o projeto atual. As preferências salvas e o tema continuam iguais. Ao abrir o projeto, você vê o texto exato que salvou, inclusive as traduções do catálogo online. O projeto registra o idioma do texto e identifica os textos online que diferem do catálogo instalado.
+**Salvar projeto** salva um arquivo `.pfproject` com o deck, as edições, as imagens e as configurações do projeto. **Abrir projeto** pede confirmação antes de substituir o projeto atual. As preferências salvas e o tema continuam iguais. Ao abrir o projeto, você vê o texto exato que salvou, inclusive as traduções do catálogo online. O projeto registra o idioma do texto e identifica os textos online que diferem do catálogo instalado.
+
+**Abrir projeto** preenche o campo **Nome do projeto** com base no nome do arquivo. Você pode editá-lo antes de salvar. Se o navegador oferecer **Salvar como**, escolha um novo arquivo ou confirme a substituição. Caso contrário, o app inicia um download e numera as cópias conhecidas nesta aba antes da extensão, como em `Deck-2.pfproject`. O navegador define o nome final. Você também pode abrir `Deck.pfproject-2` diretamente. O nome do projeto será `Deck-2`.
 
 Depois de abrir o projeto, o app pode consultar online o texto das cartas elegíveis do catálogo no idioma do projeto. Se houver diferenças, um aviso mostra quantas cartas mudaram. **Manter o texto salvo** preserva o texto. Somente **Atualizar** altera o nome, o texto do efeito e o efeito Pêndulo de base. Sem internet, em caso de falha na consulta ou sem uma tradução utilizável, o texto salvo permanece intacto.
 
-Suas edições manuais no nome, na linha de tipo, no texto do efeito e no efeito Pêndulo são preservadas ao atualizar ou mudar de idioma, inclusive os campos deixados em branco de propósito. Ao redefinir um campo, você vê o texto de base com as atualizações aceitas. As cartas personalizadas, os textos históricos e as ilustrações permanecem iguais. Use **Salvar projeto** de novo para baixar uma cópia atualizada. O arquivo original permanece intacto.
+Suas edições manuais no nome, na linha de tipo, no texto do efeito e no efeito Pêndulo são preservadas ao atualizar ou mudar de idioma, inclusive os campos deixados em branco de propósito. Ao redefinir um campo, você vê o texto de base com as atualizações aceitas. As cartas personalizadas, os textos históricos e as ilustrações permanecem iguais. Para manter o arquivo original, salve a versão atualizada com outro nome.
 
 **Offline:** com o app local em execução, restaurar um projeto salvo, editá-lo e exportar PDFs não precisam de internet. Buscar cartas e carregar artes do YGOPRODeck, sincronizar o catálogo e baixar artes do DeviantArt ou Imgur precisam de internet.
 

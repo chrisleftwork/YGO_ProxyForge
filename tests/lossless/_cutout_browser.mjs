@@ -86,7 +86,8 @@ export async function saveAndReopenProject(page) {
   const tileCount = "document.querySelectorAll('#preview-grid .proxy-card-item').length";
   const count = await page.eval(tileCount);
   // Capture the project in memory. Reopen in a fresh document with providers blocked.
-  await page.eval(`const previous = HTMLAnchorElement.prototype.click;
+  await page.eval(`window.showSaveFilePicker = undefined;
+    const previous = HTMLAnchorElement.prototype.click;
     HTMLAnchorElement.prototype.click = function() {
       if (!this.download.endsWith('.pfproject')) return previous.call(this);
       window.saved = fetch(this.href).then(r => r.blob());

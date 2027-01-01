@@ -186,6 +186,8 @@ test('F06/F01: resetting a split alternate preserves the shared upload in the pr
   const authoring = path.join(directory, 'authoring');
   let projectPath;
   await withPage(staticApp.base, authoring, { fixtures: true }, async (page) => {
+    // This fixture reopens the browser's download from the private test directory.
+    await page.eval('window.showSaveFilePicker = undefined');
     await page.eval(`__h.setValue(document.querySelector('#lang-select'), 'en', ['change']);
       document.querySelector('input[name="art-pref"][value="standard"]').click();
       document.querySelector('#deck-input').value = '${DUPLICATE_CARD.id}'; true`);

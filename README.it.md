@@ -137,11 +137,13 @@ La scelta Hi-Fi usa cornici, attributi, icone e il retro «YGO Originale» senza
 
 ### File del progetto e testo delle carte salvato
 
-**Salva progetto** scarica un file `.pfproject` con il mazzo, le modifiche, le immagini e le impostazioni del progetto. **Apri progetto** chiede conferma prima di sostituire il progetto attuale. Le preferenze salvate e il tema restano invariati. All’apertura ritrovi il testo esatto che hai salvato, comprese le traduzioni del catalogo online. Il progetto conserva la lingua del testo e identifica i testi online che differiscono dal catalogo installato.
+**Salva progetto** salva un file `.pfproject` con il mazzo, le modifiche, le immagini e le impostazioni del progetto. **Apri progetto** chiede conferma prima di sostituire il progetto attuale. Le preferenze salvate e il tema restano invariati. All’apertura ritrovi il testo esatto che hai salvato, comprese le traduzioni del catalogo online. Il progetto conserva la lingua del testo e identifica i testi online che differiscono dal catalogo installato.
+
+**Apri progetto** compila il campo **Nome del progetto** in base al file. Puoi modificarlo prima di salvare. Se il browser offre **Salva con nome**, scegli un nuovo file o conferma la sostituzione. Altrimenti l’app avvia un download e numera i duplicati già noti in questa scheda prima dell’estensione, ad esempio `Deck-2.pfproject`. Il browser decide il nome finale. Puoi anche aprire direttamente `Deck.pfproject-2`. Il progetto si chiamerà `Deck-2`.
 
 Dopo l’apertura, l’app può verificare online, nella lingua del progetto, il testo delle carte del catalogo che supportano questa funzione. Se il testo è cambiato, un avviso indica il numero di carte interessate. **Mantieni il testo salvato** lascia il testo invariato. Solo **Aggiorna** modifica il nome, il testo dell’effetto e l’effetto Pendulum di base. Il testo salvato resta invariato se sei offline, se la verifica fallisce o se manca una traduzione utilizzabile.
 
-Le modifiche manuali a nome, riga tipo, testo effetto ed effetto Pendulum restano anche dopo un aggiornamento o un cambio di lingua, inclusi i campi lasciati vuoti di proposito. Reimpostando un campo vedi il testo di base con gli aggiornamenti accettati. Le carte personalizzate, i testi storici e le immagini restano invariati. Usa di nuovo **Salva progetto** per scaricare una copia aggiornata. Il file originale resta intatto.
+Le modifiche manuali a nome, riga tipo, testo effetto ed effetto Pendulum restano anche dopo un aggiornamento o un cambio di lingua, inclusi i campi lasciati vuoti di proposito. Reimpostando un campo vedi il testo di base con gli aggiornamenti accettati. Le carte personalizzate, i testi storici e le immagini restano invariati. Per conservare il file originale, salva la versione aggiornata con un altro nome.
 
 **Uso offline:** una volta avviata l'app locale, ripristinare un progetto salvato, modificarlo ed esportare PDF non richiede internet. Cercare carte e caricare artwork da YGOPRODeck, sincronizzare il catalogo e scaricare artwork da DeviantArt o Imgur richiedono internet.
 

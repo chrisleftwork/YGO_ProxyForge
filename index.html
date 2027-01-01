@@ -440,12 +440,13 @@
         <div id="project-mount" class="toolbar-mount">
           <label class="project-name-control">
             <span data-i18n="projectNameLabel">Project name</span>
-            <input id="project-name-input" type="text" maxlength="240" placeholder="project" />
+            <input id="project-name-input" type="text" autocomplete="off" maxlength="240" placeholder="project" />
           </label>
           <button id="project-save-btn" type="button" class="btn btn-secondary btn-compact" data-i18n="projectSaveBtn">Save Project</button>
           <button id="project-open-btn" type="button" class="btn btn-secondary btn-compact" data-i18n="projectOpenBtn"
             aria-haspopup="dialog">Open Project</button>
-          <input id="project-file-input" type="file" accept=".pfproject" hidden />
+          <!-- Browsers can append numbers after .pfproject. Open validates the archive itself. -->
+          <input id="project-file-input" type="file" hidden />
           <p id="project-status" class="project-status" role="status" aria-live="polite"></p>
           <div id="project-text-update" hidden>
             <p class="project-status" role="status" aria-live="polite"></p>

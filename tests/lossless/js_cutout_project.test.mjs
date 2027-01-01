@@ -111,15 +111,37 @@ async function fixture(t, converted) {
   };
   const checkedLiveSave = converted ? {
     bind: (capture) => Object.freeze({ capture, cohort: Object.freeze({}) }),
-    assertCurrent: (binding) => binding, notifyStarted() {},
-    submit: (submission, activate) => activate(submission, () => {
-      state.file = submission.blob;
-      return submission;
-    }),
+    assertCurrent: (binding) => binding,
+    notifyStarted: (submission) => { state.notified = submission; },
+    submit: (submission, activate) => activate(submission, (requestSave) =>
+      requestSave() === false ? false : submission),
   } : null;
   const controller = createProjectController(host, { ui, checkedLiveSave, allowConvertedOpen: true });
-  return { state, targets, bytes, controller };
+  return { state, targets, bytes, controller, host };
 }
+
+test('Converted Save As writes the checked v4 submission once, with no notice or download on cancel', async (t) => {
+  const { state, controller, host } = await fixture(t, true);
+  const suggestions = [];
+  let written;
+  host.projectName = () => 'Studio.2';
+  host.pickSaveFile = async ({ suggestedName }) => {
+    suggestions.push(suggestedName);
+    if (suggestions.length === 1) throw new DOMException('dismissed', 'AbortError');
+    return { name: suggestedName, createWritable: async () => ({
+      write: async (blob) => { written = blob; }, close: async () => {},
+    }) };
+  };
+  assert.equal(await controller.save(), false);
+  assert.equal(state.notified, undefined);
+  assert.equal(await controller.save(), true);
+  assert.equal(state.file, undefined, 'no anchor download');
+  assert.deepEqual(suggestions, ['Studio.2.pfproject', 'Studio.2.pfproject']);
+  assert.equal(state.notified.blob, written);
+  assert.equal(state.notified.name, suggestions[1]);
+  assert.equal(await controller.open(written), true);
+  assert.equal(state.installed.parts.version, 4);
+});
 
 for (const converted of [false, true]) {
   test(`Existing v${converted ? 4 : 2} still opens without Studio metadata`, async (t) => {

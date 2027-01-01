@@ -11244,7 +11244,7 @@ function createMarkedProjectSaveFacet() {
       }
       owner.submission = submission;
       owner.phase = 'setup';
-      const start = () => {
+      const start = (requestSave) => {
         if (owner.phase !== 'setup') return false;
         try {
           requireCurrent(binding);
@@ -11254,13 +11254,9 @@ function createMarkedProjectSaveFacet() {
         }
 
         owner.phase = 'unconfirmed';
-        const requested = downloadBlob(blob, name, {
-          keepAliveMs: 60_000,
-          requireCurrent: () => requireCurrent(binding),
-        });
+        const requested = requestSave();
         if (requested === false) return;
-        // Match the ordinary status. This receipt acknowledges the guarded
-        // download request, with file completion owned by the browser.
+        // Acknowledge initiation only. The controller awaits native file completion.
         owner.phase = 'started';
         return submission;
       };
@@ -11277,7 +11273,7 @@ function createMarkedProjectSaveFacet() {
         owner.phase = 'notice-rejected';
         throw new ProjectError('changed');
       }
-      // P13 publishes the localized projectSaveStarted status for this receipt.
+      // The controller publishes the localized delivery status for this receipt.
       owner.phase = 'noticed';
     },
   });
@@ -11486,6 +11482,11 @@ function initProject() {
     },
     t: (key, params) => t(state.lang, key, params),
     projectName: () => projectNameInput?.value,
+    setProjectName: (name) => { projectNameInput.value = name; },
+    get pickSaveFile() {
+      return typeof window.showSaveFilePicker === 'function' ? window.showSaveFilePicker.bind(window) : null;
+    },
+    hasSaveActivation: () => navigator.userActivation?.isActive !== false,
     live: () => ({ instance: deckDoc.instance, revision: projectLiveRevision() }),
     // Initial project readiness still allows C01 to validate existing drafts. After that
     // preflight, the controller can ask for the strict input fence at later operation gates.

@@ -1025,3 +1025,277 @@ test('Save requests a safe project filename and reports the same name', async ()
     assert.equal(archive.manifest.records.settings.data.destination, records.settings.destination);
   }
 });
+
+function namedProject(name) {
+  return new File([emptyProjectFile()], name);
+}
+
+function namingFixture() {
+  const state = { name: 'Previous', downloads: [] };
+  const f = fixture({
+    host: {
+      projectName: () => state.name,
+      setProjectName: (name) => { state.name = name; },
+      env: { validators: {}, assetRequirements: () => [], readFile: async () => { throw new Error('no declaration'); } },
+      capture: () => ({
+        ...f.live,
+        deck: { version: 1, copies: [], editGroups: {} },
+        records: emptyRecords(), originals: new Map(),
+      }),
+      download: (blob, name) => state.downloads.push({ blob, name }),
+    },
+    ui: { dialog: async ({ title }) => title === 'projectOpenTitle' ? 'replace' : 'close' },
+  });
+  return { ...f, state };
+}
+
+test('Open sets the input after install and preserves digits, dots and Unicode on the next Save', async () => {
+  const long = '界'.repeat(81);
+  for (const [file, stem, expected] of [
+    ['test3 copy.pfproject', 'test3 copy', 'test3 copy-2'],
+    ['test3 copy.pfproject-2', 'test3 copy-2', 'test3 copy-2'],
+    ['2026.v2  Café-03.PFPROJECT-007-2', '2026.v2  Café-03-007-2', '2026.v2  Café-03-007-2'],
+    ['12.a-2.pfproject', '12.a-2', '12.a-2-2'],
+    ['v.pfproject-2.pfproject', 'v.pfproject-2', 'v.pfproject-2-2'],
+    ['deck.pfproject-notes', 'deck.pfproject-notes', 'deck.pfproject-notes'],
+    [long + '.pfproject-2', long + '-2', '界'.repeat(75) + '-2'],
+    [long + '界.pfproject-02', long + '界-02', '界'.repeat(75) + '-02'],
+  ]) {
+    const { host, controller, state } = namingFixture();
+    let atInstall;
+    host.install = () => { atInstall = state.name; };
+    assert.equal(await controller.open(namedProject(file)), true);
+    assert.equal(atInstall, 'Previous');
+    assert.equal(state.name, stem);
+    assert.equal(await controller.save(), true);
+    assert.equal(state.downloads[0].name, expected + '.pfproject');
+    assert.ok(Buffer.byteLength(state.downloads[0].name) <= 239);
+    assert.equal(state.name, stem);
+  }
+});
+
+test('Rejected, canceled, failed and stale Opens keep the input and reserve no download name', async () => {
+  for (const reason of ['invalid', 'cancel', 'install', 'changed']) {
+    const { controller, host, ui, state, live } = namingFixture();
+    const file = reason === 'invalid' ? new File(['invalid'], 'Incoming.pfproject') : namedProject('Incoming.pfproject');
+    if (reason === 'install') host.install = () => { throw new Error('install refused'); };
+    if (reason === 'cancel') ui.dialog = async () => 'cancel';
+    if (reason === 'changed') {
+      ui.dialog = async () => { live.revision++; return 'replace'; };
+    }
+    assert.equal(await controller.open(file), false, reason);
+    assert.equal(state.name, 'Previous');
+    state.name = 'Incoming';
+    assert.equal(await controller.save(), true);
+    assert.equal(state.downloads[0].name, 'Incoming.pfproject');
+  }
+});
+
+test('Superseded staging cannot publish a name after a newer Open', async () => {
+  const { controller, host, state } = namingFixture();
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  host.prepare = () => { started.resolve(); return release.promise; };
+  const first = controller.open(namedProject('first.pfproject'));
+  await started.promise;
+  host.prepare = async () => ({});
+  assert.equal(await controller.open(namedProject('winner.pfproject-2')), true);
+  release.resolve({});
+  assert.equal(await first, false);
+  assert.equal(state.name, 'winner-2');
+});
+
+test('Save first uses the old name until Replace, and fallback requests skip known names in this tab', async () => {
+  const { controller, state, ui } = namingFixture();
+  let choices = ['save-first', 'replace'];
+  ui.dialog = async () => choices.shift();
+  assert.equal(await controller.open(namedProject('Café.PFPROJECT')), true);
+  assert.equal(state.name, 'Café');
+  state.name = 'cafe\u0301';
+  assert.equal(await controller.save(), true);
+  assert.equal(await controller.save(), true);
+  state.name = 'Edited 123';
+  assert.equal(await controller.save(), true);
+  assert.deepEqual(state.downloads.map(({ name }) => name), [
+    'Previous.pfproject', 'cafe\u0301-2.pfproject', 'cafe\u0301-3.pfproject', 'Edited 123.pfproject',
+  ]);
+});
+
+test('Native Save As suggests the exact name, waits for close, and adopts a confirmed rename', async () => {
+  const { controller, host, state, calls } = namingFixture();
+  assert.equal(await controller.open(namedProject('test3 copy.pfproject')), true);
+  const picked = [];
+  const written = [];
+  const closing = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  host.pickSaveFile = async (options) => {
+    picked.push(options);
+    return {
+      name: 'Save.2.pfproject',
+      createWritable: async () => ({
+        write: async (blob) => written.push(blob),
+        close: () => { closing.resolve(); return finish.promise; },
+      }),
+    };
+  };
+  const saving = controller.save();
+  await closing.promise;
+  assert.equal(controller.busy(), true);
+  assert.equal(await controller.save(), false);
+  assert.equal(state.name, 'test3 copy');
+  assert.deepEqual(picked[0].types[0].accept, { 'application/octet-stream': ['.pfproject'] });
+  finish.resolve();
+  assert.equal(await saving, true);
+  assert.equal(state.name, 'Save.2');
+  assert.equal(calls.status.at(-1).text, 'projectSaved');
+  const second = controller.save();
+  state.name = 'Edited while saving';
+  assert.equal(await second, true);
+  assert.deepEqual(picked.map(p => p.suggestedName), ['test3 copy.pfproject', 'Save.2.pfproject']);
+  assert.equal(state.name, 'Edited while saving');
+  assert.deepEqual(state.downloads, []);
+  assert.equal(written.length, 2);
+  for (const blob of written) assert.equal((await openArchive(blob)).manifest.format, PROJECT_FORMAT);
+});
+
+test('A slow or canceled build never opens Save As for a refused snapshot', async () => {
+  for (const reason of ['cancel', 'changed', 'unsupported']) {
+    const { controller, host, live } = namingFixture();
+    let picks = 0;
+    host.pickSaveFile = () => { picks++; throw new Error('must not select a file'); };
+    host.env.readFile = async () => {
+      await Promise.resolve();
+      if (reason === 'cancel') controller.cancel();
+      if (reason === 'changed') live.revision++;
+      throw new Error('no declaration');
+    };
+    if (reason === 'unsupported') {
+      const snapshot = host.capture();
+      snapshot.records.settings.destination = 'invalid';
+      host.capture = () => snapshot;
+    }
+    assert.equal(await controller.save(), false, reason);
+    assert.equal(picks, 0, reason);
+  }
+});
+
+test('Renew activation only when needed, then finish an authorized write despite a later revision', async () => {
+  for (const choice of ['cancel', 'changed', 'choose']) {
+    const { controller, host, live, ui, state, calls } = namingFixture();
+    const steps = [];
+    let written;
+    host.hasSaveActivation = () => false;
+    ui.dialog = async ({ title }) => {
+      steps.push(title);
+      if (choice === 'changed') live.revision++;
+      return choice === 'cancel' ? 'cancel' : 'choose';
+    };
+    host.pickSaveFile = async () => {
+      steps.push('picker');
+      live.revision++;
+      controller.cancel();
+      return { name: 'Other.pfproject', createWritable: async () => ({
+        write: async (blob) => { written = blob; },
+        close: async () => steps.push('close'),
+      }) };
+    };
+    assert.equal(await controller.save(), choice === 'choose');
+    assert.deepEqual(steps, choice === 'choose' ? ['projectSaveBtn', 'picker', 'close'] : ['projectSaveBtn']);
+    assert.equal(state.name, choice === 'choose' ? 'Other' : 'Previous');
+    assert.deepEqual(state.downloads, []);
+    if (choice === 'choose') {
+      assert.equal((await openArchive(written)).manifest.format, PROJECT_FORMAT);
+      assert.equal(calls.status.at(-1).text, 'projectSaved');
+    }
+  }
+});
+
+test('Only an unavailable picker falls back once. Dismissal cancels and stream failures report an incomplete file', async () => {
+  for (const phase of ['blocked', 'dismissed', 'create', 'write', 'close']) {
+    const { controller, host, calls, state } = namingFixture();
+    const abort = () => { throw new DOMException('operation aborted', 'AbortError'); };
+    let cleanup = 0;
+    host.pickSaveFile = async () => {
+      if (phase === 'blocked') throw new DOMException('blocked', 'SecurityError');
+      if (phase === 'dismissed') abort();
+      return { name: 'Other.pfproject', createWritable: async () => {
+        if (phase === 'create') abort();
+        return {
+          write: async () => { if (phase === 'write') abort(); },
+          close: async () => { if (phase === 'close') abort(); },
+          abort: async () => { cleanup++; },
+        };
+      } };
+    };
+    assert.equal(await controller.save(), phase === 'blocked');
+    assert.equal(state.downloads.length, phase === 'blocked' ? 1 : 0);
+    assert.equal(calls.status.at(-1).text, phase === 'blocked' ? 'projectSaveStarted'
+      : phase === 'dismissed' ? 'projectSaveCancelled' : 'projectWriteFailed');
+    assert.equal(cleanup, ['write', 'close'].includes(phase) ? 1 : 0);
+    assert.equal(state.name, 'Previous');
+    assert.equal(controller.busy(), false);
+  }
+});
+
+test('Save first must warn about an incomplete file before a fresh Replace choice', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  for (const outcome of ['cancel', 'replace', 'stale', 'warning failed']) {
+    const { controller, host, state, live, ui, calls } = namingFixture();
+    const dialogs = [];
+    const failure = new Error('write failed');
+    host.pickSaveFile = async () => ({
+      name: 'Earlier.pfproject',
+      createWritable: async () => ({
+        write: async () => {
+          if (outcome === 'stale') live.revision++;
+          throw failure;
+        },
+        abort: async () => {},
+      }),
+    });
+    ui.dialog = async (dialog) => {
+      dialogs.push(dialog);
+      if (dialogs.length === 1) return 'save-first';
+      if (dialogs.length === 2) {
+        if (outcome === 'warning failed') throw new Error('no dialog available');
+        return 'close';
+      }
+      return outcome;
+    };
+    const replaced = outcome === 'replace';
+    assert.equal(await controller.open(namedProject('Incoming.pfproject')), replaced);
+    const titles = ['projectOpenTitle', 'projectSaveErrorTitle'];
+    if (outcome === 'cancel' || replaced) titles.push('projectOpenTitle');
+    assert.deepEqual(dialogs.map(d => d.title), titles);
+    assert.deepEqual(dialogs[1].lines, ['projectWriteFailed']);
+    assert.deepEqual(dialogs[1].buttons.map(b => b.value), ['close']);
+    assert.equal(calls.install, replaced ? 1 : 0);
+    assert.equal(state.name, replaced ? 'Incoming' : 'Previous');
+    assert.deepEqual(state.downloads, []);
+    assert.ok(warn.mock.calls.some(c => c.arguments.includes(failure)));
+    if (outcome === 'stale' || outcome === 'warning failed') {
+      assert.equal(calls.status.at(-1).text, 'projectWriteFailed');
+    }
+  }
+});
+
+test('Save first keeps the write receipt when the pending Open becomes stale', async () => {
+  for (const changed of ['revision', 'instance']) {
+    const { controller, host, live, state, calls, ui } = namingFixture();
+    ui.dialog = async () => 'save-first';
+    host.pickSaveFile = async () => ({
+      name: 'Panel rename.pfproject',
+      createWritable: async () => ({
+        write: async () => {
+          if (changed === 'instance') live.instance = {};
+          else live.revision++;
+        },
+        close: async () => {},
+      }),
+    });
+    assert.equal(await controller.open(namedProject('Incoming.pfproject')), false);
+    assert.equal(calls.install, 0);
+    assert.equal(calls.status.at(-1).text, 'projectSaved');
+    assert.equal(state.name, changed === 'revision' ? 'Panel rename' : 'Previous');
+  }
+});

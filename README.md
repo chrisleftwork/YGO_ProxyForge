@@ -264,11 +264,13 @@ Browsers keep saved settings separately for each address. The local app runs on 
 
 ### Project files and saved card text
 
-**Save Project** downloads a `.pfproject` file with the deck, edits, images and project settings. **Open Project** asks before replacing your project. Your saved preferences and theme stay the same. The project opens with the exact wording you saved, including localized text from the online catalog. The project keeps the text’s language and identifies online wording that differs from the installed catalog.
+**Save Project** saves a `.pfproject` file with the deck, edits, images and project settings. **Open Project** asks before replacing your project. Your saved preferences and theme stay the same. The project opens with the exact wording you saved, including localized text from the online catalog. The project keeps the text’s language and identifies online wording that differs from the installed catalog.
+
+**Open Project** fills in **Project name** from the file. Edit it before saving to suggest a different name. If the browser offers **Save As**, choose a new file or confirm replacement. Otherwise the app requests a download and numbers known duplicates in this tab before the extension, as in `Deck-2.pfproject`. The browser controls the final name. You can also open `Deck.pfproject-2` directly. Its project name will be `Deck-2`.
 
 After opening the project, the app can check eligible catalog cards online in the project’s language. If the current wording differs, a notice shows how many cards changed. **Keep saved text** leaves the wording as it is. Only **Update** changes the underlying name, effect text and Pendulum effect. The saved wording stays in place if you’re offline, the check fails or no usable translation is available.
 
-Updates and language changes preserve your manual name, type line, effect text and Pendulum effect, even when you deliberately leave a field blank. Resetting a field reveals its underlying text, including any update you accepted. Custom cards, historical text and artwork stay unchanged. Use **Save Project** again to download a copy with the update. The original file stays unchanged.
+Updates and language changes preserve your manual name, type line, effect text and Pendulum effect, even when you deliberately leave a field blank. Resetting a field reveals its underlying text, including any update you accepted. Custom cards, historical text and artwork stay unchanged. To keep the original file, save the update under a different name.
 
 ### Offline use
 

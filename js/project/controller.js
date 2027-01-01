@@ -3,7 +3,7 @@
  * document, separate from deck exchange.
  *
  * Save captures one immutable committed revision, checks it by the same rules as Open, writes one
- * project.pfproject and hands it to the browser's download. Open stages a separate candidate from
+ * .pfproject file via Save As or a download. Open stages a separate candidate from
  * the chosen file, checks the container, every record, join, original, installed resource and
  * catalog claim, lets the app prepare it without live callbacks, asks before replacing, then swaps
  * once. Anything refused, cancelled, superseded or overtaken by a newer live revision discards only
@@ -57,6 +57,9 @@
  *   install(prepared)              synchronous single swap; all or nothing (throws with the old root
  *                                  still in place)
  *   discard(prepared)              releases what prepare made (never the live root's handles)
+ *   projectName(), setProjectName(name)  optional editable filename stem, outside the saved records
+ *   pickSaveFile(options)          optional native Save As picker, requested only for a checked Blob
+ *   hasSaveActivation()            whether a picker can open without another gesture
  *   download(blob, filename, requireCurrent) requests one download synchronously;
  *                                           returns false if the request is unconfirmed
  *   labelOf(owner)                 pure live owner label only for a same-current captured binding:
@@ -104,17 +107,61 @@ export const PROJECT_EXTENSION = '.pfproject';
 export const DECLARATION_PATH = 'assets/runtime-resources.json';
 const PROJECT_MIME = 'application/octet-stream';
 
-function projectFilename(value) {
+// Strip only the final project extension. Some downloads put one or more
+// copy numbers after it. Keep the actual digits, including leading zeroes.
+function openedProjectName(name) {
+  return (name || PROJECT_FILENAME).replace(/\.pfproject((?:-[0-9]+)*)$/iu, '$1') || 'project';
+}
+
+const filenameKey = (name) => name.normalize('NFC').toLowerCase();
+
+function projectFilename(value, copy = '') {
   const ending = /(?:\.pfproject[.\s]*)+$|[.\s]+$/iu;
   const enteredStem = (value ?? '')
     .replace(/[<>:"/\\|?*\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, '-')
     .replace(ending, '')
     .replace(/^[.\s]+/u, '');
-  const stem = [...enteredStem].slice(0, 60).join('').replace(ending, '');
-  if (!stem) return PROJECT_FILENAME;
   // Windows treats device names as reserved even when they have an extension.
   const reserved = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\s*\.|$)/iu;
-  return `${reserved.test(stem) ? `_${stem}` : stem}${PROJECT_EXTENSION}`;
+  let stem = enteredStem || 'project';
+  if (reserved.test(stem)) stem = '_' + stem;
+  const encoder = new TextEncoder();
+  // Leave room for a numbered browser swap file (e.g. .1.crswap) as well
+  // as the extension, without cutting a UTF-8 sequence or a copy suffix.
+  const budget = 255 - 16 - PROJECT_EXTENSION.length - copy.length;
+  if (encoder.encode(stem).length > budget) {
+    const number = (stem.match(/(?:-[0-9]+)+$/u)?.[0] ?? '').slice(-budget);
+    const prefix = new Uint8Array(budget - number.length);
+    const { written } = encoder.encodeInto(stem, prefix);
+    stem = (new TextDecoder().decode(prefix.subarray(0, written)) + number).replace(ending, '');
+  }
+  return `${stem || 'project'}${copy}${PROJECT_EXTENSION}`;
+}
+
+async function pickProjectFile(picker, suggestedName) {
+  try {
+    return await picker({
+      suggestedName,
+      types: [{ accept: { [PROJECT_MIME]: [PROJECT_EXTENSION] } }],
+      excludeAcceptAllOption: true,
+    });
+  } catch (error) {
+    // An unavailable API may still be exposed in a restricted context.
+    // Never turn a dismissed panel or failed write into a second save.
+    if (['SecurityError', 'NotSupportedError', 'TypeError'].includes(error?.name)) return null;
+    throw error;
+  }
+}
+
+async function writeProjectFile(handle, blob) {
+  const stream = await handle.createWritable();
+  try {
+    await stream.write(blob);
+    await stream.close();
+  } catch (error) {
+    try { await stream.abort(); } catch { /* stream already closed or errored */ }
+    throw error;
+  }
 }
 
 // Only this controller can authorize the final checked candidate for host preparation.
@@ -159,6 +206,9 @@ export const MESSAGE_KEYS = Object.freeze([
   'projectBusyOpening',
   'projectBusyOther',
   'projectSaveStarted',
+  'projectSaveChoose',
+  'projectSaved',
+  'projectWriteFailed',
   'projectSaveCancelled',
   'projectOpenCancelled',
   'projectPending',
@@ -310,6 +360,16 @@ export function createProjectController(host, {
   let seq = 0;
   let current = null; // { id, kind, abort, parent }
   let clearArtworkPending = null;
+  // A download exposes neither the target directory nor the resulting name.
+  // Avoid known collisions in this tab without persisting a file history.
+  const usedFilenames = new Set();
+  function downloadName(value) {
+    let name = projectFilename(value);
+    for (let n = 2; usedFilenames.has(filenameKey(name)); n++) {
+      name = projectFilename(value, '-' + n);
+    }
+    return name;
+  }
 
   const env = () => host.env || {};
   const readFile = () => env().readFile || readInstalledFile;
@@ -408,7 +468,7 @@ export function createProjectController(host, {
     throw SUPERSEDED;
   }
   function cancelOperation(op) {
-    if (!owned(op)) return;
+    if (!owned(op) || op.committing) return;
     op.userCancelled = true;
     effect('cancel', () => op.abort.abort());
   }
@@ -514,6 +574,11 @@ export function createProjectController(host, {
     let committed = null;
     const currentBinding = () => hasCurrentBinding(op, committed);
     try {
+      effect('project name', () => {
+        if (!owned(op)) return;
+        if (file.name) usedFilenames.add(filenameKey(file.name));
+        host.setProjectName?.(openedProjectName(file.name));
+      });
       effect('binding', () => {
         if (!owned(op)) return;
         const { instance, revision } = host.live();
@@ -640,7 +705,7 @@ export function createProjectController(host, {
     gate(op);
   }
 
-  function submitCheckedSave(op, binding, blob) {
+  function submitCheckedSave(op, binding, blob, requestSave) {
     const submission = Object.freeze({ binding, blob, name: binding.capture.name });
     let open = true;
     let claimed = false;
@@ -656,7 +721,7 @@ export function createProjectController(host, {
           // App invokes this callback after setup. Its starter must go straight to the owned
           // activation and echo the exact submission only for definite synchronous initiation.
           activation = 'unconfirmed';
-          const outcome = start();
+          const outcome = start(requestSave);
           if (outcome === submission) activation = 'started';
           else if (outcome === false) activation = 'refused';
           return activation === 'started';
@@ -682,7 +747,7 @@ export function createProjectController(host, {
   /**
    * Saves the committed document. With `parent` (Save first, from the Replace confirmation) it is a
    * child action pinned to that parent's live revision and never approves the replacement.
-   * Resolves with true when a download was started.
+   * Resolves with true when a file was saved or a download was started.
    */
   async function save({ invoker = null, parent = null } = {}) {
     const op = begin('save', parent);
@@ -692,7 +757,8 @@ export function createProjectController(host, {
     let focusBinding = null;
     let draftInvalid = false;
     let draftFocus = null;
-    let downloaded = false;
+    let delivered = false;
+    let savedFile = null;
     let checkedSaveBinding = null;
     let checkedCaptureRefusal = null;
     let checkedSubmission = null;
@@ -703,7 +769,8 @@ export function createProjectController(host, {
     const parentBase = parent?.base ?? null;
     let filename = PROJECT_FILENAME;
     try {
-      filename = projectFilename(host.projectName?.());
+      const enteredName = host.projectName?.();
+      filename = projectFilename(enteredName);
       if (op.preparation) {
         clearSaveProgress = busy(op, 'projectCheckingArtwork');
         await op.preparation.settle(op.abort.signal);
@@ -863,20 +930,95 @@ export function createProjectController(host, {
       if (reread.names.length !== images.length + 1) throw new ProjectError('zip-structure', { reason: 'written' });
       requireReady(op);
       requireSameLive(op, snap);
-      if (checkedSaveBinding) {
-        requireCheckedSaveCurrent(op, checkedSaveBinding);
-        checkedSubmission = submitCheckedSave(op, checkedSaveBinding, blob);
-      } else {
-        const requested = host.download(blob, filename, () => {
+      const requireCurrent = () => {
+        if (checkedSaveBinding) requireCheckedSaveCurrent(op, checkedSaveBinding);
+        else {
           requireReady(op);
           requireSameLive(op, snap);
-        });
-        if (requested === false) {
+        }
+      };
+      const picker = host.pickSaveFile;
+      if (picker) {
+        // A confirmed Replace can truncate the file as soon as the picker
+        // resolves. Verify the whole archive BEFORE offering that choice.
+        view.idle();
+        if (host.hasSaveActivation?.() === false) {
+          const choice = await ask(op, () => ({
+            title: host.t('projectSaveBtn'),
+            lines: [filename],
+            items: [],
+            buttons: [
+              { value: 'cancel', label: host.t('projectCancelBtn'), focus: true },
+              { value: 'choose', label: host.t('projectSaveChoose'), primary: true },
+            ],
+          }), snap);
+          if (choice !== 'choose') throw new ProjectError('cancelled');
+        }
+      }
+
+      const download = () => {
+        filename = downloadName(enteredName);
+        requireCurrent();
+        const requested = host.download(blob, filename, requireCurrent);
+        usedFilenames.add(filenameKey(filename));
+        return requested;
+      };
+      let selection = null;
+      const requestSave = () => {
+        if (!picker) return download();
+        // The native dialog owns Cancel from here. After Replace, finish
+        // writing this checked snapshot even if the live deck changes.
+        op.committing = true;
+        selection = pickProjectFile(picker, filename);
+        return true;
+      };
+      requireCurrent();
+      if (checkedSaveBinding) {
+        checkedSubmission = submitCheckedSave(op, checkedSaveBinding, blob, requestSave);
+      } else if (requestSave() === false) {
+        downloadUnconfirmed = true;
+        return false;
+      }
+      if (selection) {
+        const handle = await selection;
+        if (handle) {
+          if (parent) parent.nativeSaveAttempted = true;
+          try {
+            await writeProjectFile(handle, blob);
+          } catch (error) {
+            diagnostic('file write', error);
+            operationStatus(op, 'projectWriteFailed', { name: handle.name }, { error: true });
+            if (parent) {
+              // The next Replace dialog would cover the status. If the
+              // warning itself cannot be shown, abandon this Open instead.
+              parent.writeWarningPending = true;
+              try {
+                await ask(op, () => ({
+                  title: host.t('projectSaveErrorTitle'),
+                  lines: [host.t('projectWriteFailed', { name: handle.name })],
+                  items: [],
+                  buttons: [{ value: 'close', label: host.t('projectCloseBtn'), focus: true }],
+                }));
+                parent.writeWarningPending = false;
+              } catch (warningError) {
+                diagnostic('file write warning', warningError);
+              }
+            }
+            return false;
+          }
+          savedFile = handle;
+          usedFilenames.add(filenameKey(handle.name));
+          effect('saved project name', () => {
+            if (host.live().instance === snap.instance && owned(op) && host.projectName?.() === enteredName) {
+              host.setProjectName?.(openedProjectName(handle.name));
+            }
+          });
+        } else if (download() === false) {
           downloadUnconfirmed = true;
           return false;
         }
       }
-      downloaded = true;
+      delivered = true;
       return true;
     } catch (error) {
       if (error === CHECKED_DOWNLOAD_UNCONFIRMED) {
@@ -941,9 +1083,9 @@ export function createProjectController(host, {
       }
       return false;
     } finally {
-      // A returned download handoff is irrevocable for this operation. Status/focus exceptions
+      // A completed write or returned download handoff is irrevocable. Status/focus exceptions
       // cannot change it into a project refusal or implicitly approve a parent's Replace.
-      if (downloaded && checkedSubmission) {
+      if (delivered && checkedSubmission) {
         const noticeIsCurrent = () => {
           try {
             requireCheckedSaveCurrent(op, checkedSubmission.binding);
@@ -955,10 +1097,11 @@ export function createProjectController(host, {
         effect('checked Save started notice', () => {
           if (noticeIsCurrent()) checkedSaveAdapter.notifyStarted(checkedSubmission);
         });
-        showStatus(noticeIsCurrent, 'projectSaveStarted', { name: filename });
-      } else if (downloaded) {
+        if (!savedFile) showStatus(noticeIsCurrent, 'projectSaveStarted', { name: filename });
+      } else if (delivered && !savedFile) {
         showStatus(() => hasCurrentBinding(op, snap), 'projectSaveStarted', { name: filename });
       }
+      if (savedFile) operationStatus(op, 'projectSaved', { name: savedFile.name });
       // The view clears only this busy message if a later status has not replaced it.
       if ((downloadUnconfirmed || checkedSubmission) && owned(op) && typeof clearSaveProgress === 'function') {
         effect('Save progress text', clearSaveProgress);
@@ -1145,6 +1288,7 @@ export function createProjectController(host, {
         if (choice === 'save-first') {
           requireReady(op);
           await save({ parent: op });
+          if (op.writeWarningPending) return false;
           requireReady(op);
           requireSameLive(op, op.base);
           continue;
@@ -1170,7 +1314,9 @@ export function createProjectController(host, {
         return false;
       }
       if (error instanceof ProjectError && error.code === 'changed') {
-        operationStatus(op, 'projectChanged', undefined, { error: true });
+        // A native Save first may have written the previous revision.
+        // Preserve its outcome instead of claiming nothing was saved.
+        if (!op.nativeSaveAttempted) operationStatus(op, 'projectChanged', undefined, { error: true });
         return false;
       }
       if (error instanceof ProjectError && error.code === 'pending') {

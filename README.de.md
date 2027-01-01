@@ -117,11 +117,13 @@ Hi-Fi verwendet Rahmen, Eigenschaften, Symbole und die Rückseite „Original YG
 
 ### Projektdateien und gespeicherter Kartentext
 
-**Projekt speichern** lädt eine `.pfproject`-Datei mit Deck, Änderungen, Bildern und Projekteinstellungen herunter. **Projekt öffnen** fragt nach, bevor es dein Projekt ersetzt. Gespeicherte Einstellungen und Farbschema bleiben erhalten. Beim Öffnen siehst du genau den gespeicherten Wortlaut, auch bei übersetzten Texten aus dem Online-Katalog. Das Projekt speichert die Sprache und kennzeichnet Online-Texte, die vom installierten Katalog abweichen.
+**Projekt speichern** speichert eine `.pfproject`-Datei mit Deck, Änderungen, Bildern und Projekteinstellungen. **Projekt öffnen** fragt nach, bevor es dein Projekt ersetzt. Gespeicherte Einstellungen und Farbschema bleiben erhalten. Beim Öffnen siehst du genau den gespeicherten Wortlaut, auch bei übersetzten Texten aus dem Online-Katalog. Das Projekt speichert die Sprache und kennzeichnet Online-Texte, die vom installierten Katalog abweichen.
+
+**Projekt öffnen** übernimmt den **Projektnamen** aus dem Dateinamen. Du kannst ihn vor dem Speichern ändern. Bietet der Browser **Speichern unter** an, wähle eine neue Datei oder bestätige das Ersetzen. Andernfalls startet die App einen Download und nummeriert bekannte Duplikate in diesem Tab vor der Dateiendung, etwa `Deck-2.pfproject`. Der Browser bestimmt den endgültigen Namen. Du kannst auch `Deck.pfproject-2` direkt öffnen. Das Projekt heißt dann `Deck-2`.
 
 Nach dem Öffnen kann die App geeignete Katalogkarten online in der Projektsprache prüfen. Bei Abweichungen zeigt ein Hinweis, wie viele Karten betroffen sind. **Gespeicherten Text behalten** lässt den Wortlaut unverändert. Nur **Aktualisieren** ändert die zugrunde liegenden Namen, Effekttexte und Pendeleffekte. Offline, bei einem Fehler oder ohne passende Übersetzung bleibt der gespeicherte Text erhalten.
 
-Manuelle Eingaben für Name, Typzeile, Effekttext und Pendeleffekt bleiben bei Aktualisierungen und Sprachwechseln erhalten, auch absichtlich leere Felder. Wenn du ein Feld zurücksetzt, siehst du den zugrunde liegenden Text mit allen angenommenen Änderungen. Eigene Karten, historische Texte und Bilder bleiben unverändert. Mit **Projekt speichern** lädst du eine aktualisierte Kopie herunter. Die ursprüngliche Datei bleibt erhalten.
+Manuelle Eingaben für Name, Typzeile, Effekttext und Pendeleffekt bleiben bei Aktualisierungen und Sprachwechseln erhalten, auch absichtlich leere Felder. Wenn du ein Feld zurücksetzt, siehst du den zugrunde liegenden Text mit allen angenommenen Änderungen. Eigene Karten, historische Texte und Bilder bleiben unverändert. Um das Original zu behalten, speichere die aktualisierte Version unter einem anderen Namen.
 
 **Offline:** Ist die lokale App gestartet, brauchen das Wiederherstellen eines gespeicherten Projekts, das Bearbeiten und der PDF-Export kein Internet. Kartensuche und das Laden von Artwork über YGOPRODeck, die Katalogsynchronisation und das Laden von Artwork von DeviantArt oder Imgur brauchen Internet.
 
